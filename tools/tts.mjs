@@ -1,0 +1,63 @@
+// Google Cloud Chirp 3 HD text-to-speech (ko-KR) through the gcloud login, like the anki-korean skill.
+// Results are cached on disk by sha1(voice + text); characters sent are logged to out/usage.jsonl.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { OUT_DIR, logUsage, noteCacheHit } from './usage.mjs';
+
+export const DEFAULT_VOICE = 'Leda';
+const PROJECT = 'alex-tts-261208';
+const URL_ = 'https://texttospeech.googleapis.com/v1/text:synthesize';
+export const CACHE_DIR = path.join(OUT_DIR, 'tts-cache');
+
+let token = null;
+function accessToken() {
+  if (!token) token = execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim();
+  return token;
+}
+
+export const cachePath = (text, voice = DEFAULT_VOICE) =>
+  path.join(CACHE_DIR, crypto.createHash('sha1').update(voice + text).digest('hex') + '.mp3');
+
+/** synthesize(text, voice) -> mp3 Buffer. */
+export async function synthesize(text, voice = DEFAULT_VOICE) {
+  const file = cachePath(text, voice);
+  if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+    noteCacheHit();
+    return fs.readFileSync(file);
+  }
+  const body = {
+    input: { text },
+    voice: { languageCode: 'ko-KR', name: `ko-KR-Chirp3-HD-${voice}` },
+    audioConfig: { audioEncoding: 'MP3' },
+  };
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(URL_, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken()}`, 'x-goog-user-project': PROJECT, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      const audio = Buffer.from((await res.json()).audioContent, 'base64');
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+      fs.writeFileSync(file, audio);
+      logUsage({ kind: 'tts', voice, characters: [...text].length });
+      return audio;
+    }
+    // 403 USER_PROJECT_DENIED comes and goes for a while after IAM changes, so retry it too.
+    if (![403, 429, 500, 503].includes(res.status) || attempt >= 9) {
+      throw new Error(`TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    }
+    console.error(`  TTS HTTP ${res.status}, retrying in 15 s`);
+    if (res.status === 403) token = null;
+    await new Promise((r) => setTimeout(r, 15000));
+  }
+}
+
+// `node tts.mjs "문장" [Voice]` writes out/sample.mp3
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()) && process.argv[2]) {
+  const audio = await synthesize(process.argv[2], process.argv[3] || DEFAULT_VOICE);
+  fs.writeFileSync(path.join(OUT_DIR, 'sample.mp3'), audio);
+  console.log('out/sample.mp3', audio.length, 'bytes');
+}

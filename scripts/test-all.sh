@@ -5,3 +5,6 @@ cd "$(dirname "$0")/.."
 
 echo "== server =="
 (cd server && npm test)
+
+echo "== tools =="
+(cd tools && node --test test/*.test.mjs)

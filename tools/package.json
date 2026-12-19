@@ -1,0 +1,9 @@
+{
+  "name": "korean-srs-tools",
+  "version": "1.0.0",
+  "description": "Malmun generation pipeline and Anki import (runs on the Mac)",
+  "type": "module",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": { "@google/genai": "^3.2.0" },
+  "private": true
+}
