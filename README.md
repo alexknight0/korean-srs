@@ -1,0 +1,189 @@
+# Malmun (말문)
+
+A spaced-repetition app for Korean vocabulary, built around Alex's vocabulary API
+(https://vocab-api.alexknight0.workers.dev, the single source of truth for which words are known, learning or
+ignored). Every word has two cards:
+
+* **Spelling**: the English prompt, type the Korean (like the Anki type-in cards of the Friends and Don't Starve
+  decks), with a hint when another word in the pool has a similar English meaning.
+* **Listening**: a Korean sentence plays once on open; replay as often as you like (also after Show answer, normal
+  or slow), then Show answer (Korean + English) and Good or Again. Each review uses a different sentence where
+  possible, and every other word in the sentence is already known.
+
+Clients: an Android app (Kotlin + Jetpack Compose, phone is the main device) and a website (static PWA on GitHub
+Pages, https://alexknight0.github.io/korean-srs/). Both talk to one Cloudflare Worker,
+https://korean-srs.alexknight0.workers.dev.
+
+## Architecture
+
+```
+          Android app (Compose)                    Website (docs/, GitHub Pages PWA)
+          device token mlm_...                     Firebase Google sign-in (ID token)
+          offline queue in filesDir                offline queue in localStorage
+                    \                                  /
+                     \  GET /sync/batch, POST /sync/reviews, /audio/:id, /stats, /settings
+                      v                              v
+               Cloudflare Worker  korean-srs  (server/, plain ES modules + ts-fsrs)
+               D1 korean-srs: words, cards, reviews (log), sentences, sentence_seen,
+                              vocab_cache, status_outbox, settings, extra_new, devices
+               R2 korean-srs-audio: sentence mp3s          cron */30: vocab refresh + outbox
+                      |  service binding VOCAB_SVC
+                      v
+               vocab-api Worker (known / learning / ignored; read /effective, write PUT /words/<lemma>)
+                      ^
+                      |  GET /admin/vocab-snapshot, POST /admin/sentences, PUT /admin/audio/:id (API_TOKEN)
+          tools/ on the Mac: generate.mjs = Gemini (sentences) -> Kiwi (lemma check) -> Chirp 3 HD (audio)
+                             import_anki.py + import.mjs = words from a copy of the Anki collection
+```
+
+## Repo layout
+
+| Path | What |
+| --- | --- |
+| `server/` | Worker: `src/index.js` routes, `auth.js` (Firebase / device / API token), `fsrs.js` (replay of the review log), `queue.js` (what to study now), `credit.js` (passive credit), `known.js` (known/learning rule), `hints.js` (confusability + hint), `sentences.js` (serve-time check, rotation), `vocab.js` (vocab API cache and outbox), `settings.js`, `store.js`; `migrations/`; `test/` (unit tests + `run.mjs` integration runner + `fixture.mjs` local Worker with fakes) |
+| `tools/` | `generate.mjs`, `gemini.mjs`, `kiwi-check.mjs`, `tts.mjs`, `usage.mjs`, `import_anki.py`, `import.mjs`, `smoke-vocab-write.mjs`, `make_icons.py`, `pre-commit` (stamps `docs/version.js`), `test/` |
+| `docs/` | the website (no build step): `index.html app.js api.js auth.js offline.js typein.js sw.js style.css manifest.webmanifest icons/ version.js`, tests in `docs/test` (node) and `docs/tests/test_site.py` (Playwright) |
+| `android/` | Gradle project, package `io.github.alexknight0.koreansrs`, label Malmun; `run.sh` builds, installs and starts it |
+| `shared/` | `api-contract.md` (every route and rule, written from the code), `typein-cases.json` (answer-checking cases shared by web and Android tests) |
+| `scripts/test-all.sh` | every test suite |
+
+## Setup
+
+* **Node 25** (has `node:sqlite`, used by tests). `cd server && npm install`, `cd tools && npm install`.
+* **Wrangler**: installed per project (`server/node_modules`). `npx wrangler login` once (Alex only); check with
+  `npx wrangler whoami`.
+* **Cloudflare resources** (already created; to recreate): `npx wrangler d1 create korean-srs` (put the id in
+  `server/wrangler.toml`), `npx wrangler d1 migrations apply korean-srs --remote`, `npx wrangler r2 bucket create korean-srs-audio`.
+* **Secrets** (never in git): `npx wrangler secret put API_TOKEN` (scripts; a copy lives in
+  `~/.config/korean-srs/api-token`, chmod 600) and `npx wrangler secret put VOCAB_API_TOKEN` (the vocab API token
+  from `~/.config/vocab-api/api-token`). The tools read the Gemini key from `~/Documents/gemini-api-key.txt` and
+  get a Chirp token from `gcloud auth print-access-token` (project `alex-tts-261208`) at run time.
+* **Kiwi** model: not copied; `KIWI_ROOT` defaults to `~/projects/netflix-dual-subs/vendor/kiwi-model`.
+* **Android**: SDK at `/opt/homebrew/share/android-commandlinetools` (put `sdk.dir=` in `android/local.properties`,
+  gitignored), JDK 21. adb is `$SDK/platform-tools/adb` (not on PATH). Emulator AVD `dsv`.
+* **Playwright**: `~/projects/ai-tool-venv/bin/python` (has playwright and chromium).
+* **Pre-commit hook**: `ln -sf ../../tools/pre-commit .git/hooks/pre-commit` (writes `docs/version.js`; never edit it by hand).
+
+## Design decisions (Alex's)
+
+* **Two cards per word**, spelling and listening, scheduled separately with **FSRS** (ts-fsrs). Only two buttons:
+  **Good** and **Again**. No self-rated or Hard/Easy buttons; spelling practice is the typing card.
+* **Hint rule**: when another word in the active pool has a confusable English prompt, the spelling card shows one
+  syllable of the answer, chosen at random among the positions that make the answer unambiguous against those
+  similar words (the Anki decks always showed the first character instead).
+* **Listening rule**: audio plays once on open; Play replays at will, before and after Show answer; Slow replays
+  at `slow_replay_rate` (0.7). Show answer reveals Korean, English, the lemma and its origin notes.
+* **Sentence rules**: every lemma of a sentence except the target is known (grammar is treated as fully known).
+  At most one extra not-known word is allowed when the target is hard to use naturally without it (the 삽 / 파다
+  case); the extra is not stored as a collocation, it is only a note to the LLM, and the sentence's lemma list
+  records it. Many sentences per word, served without repeats until the pool is used up.
+* **Credit rule**: a Good listening review also credits every other known word in the sentence (one passive Good
+  per card per app day). Again only hits the target unless the setting **`lose_credit_for_all_words`** is on.
+* **Known/learning with hysteresis**: a word becomes `known` in the vocab API when both cards have stability
+  >= 21 days (`known_threshold`); it goes back to `learning` only when either card drops below 14 days
+  (`revert_threshold`). Introducing a word writes `learning` only when the vocab API has no status for it.
+  `ignored` is never overwritten (except by Unsuspend).
+* **Review log is the source of truth**: clients send events (review or undo, with a client UUID and device time);
+  the server stores them in `reviews` and replays them in `(at, arrival, id)` order through FSRS to get each
+  card's state. Resending is harmless (same id = duplicate). This makes offline use, several devices and **undo**
+  simple: undo is an event that cancels an earlier one (and its passive credit).
+* **Sync protocol**: `GET /sync/batch` returns the cards to study now (learning within a 20 min learn-ahead,
+  reviews due before the app day ends, then new cards up to the limit) with button previews; the client answers
+  locally, queues events and posts them in order to `POST /sync/reviews`; a new batch replaces the local queue
+  only after everything pending was sent. Full contract in `shared/api-contract.md`.
+* **Other Anki-like features**: undo (several steps, also offline), suspend word, "I know this" (marks known,
+  suspends), bad sentence (drops it from the pool), extra new cards, stats, settings.
+* **Getting round the new-card limit**: the **Extra new cards** button adds `extra_new_step` (+10) to today's limit
+  per press.
+
+## Open-point decisions (made during the build, with reasons)
+
+* **Confusability**: overlap of English gloss tokens, computed on the server (lower-case, head gloss before " (",
+  split on `, ; /` and " or ", drop "to ", stopwords and short words, strip s/es/ing/ed; confusable when they share
+  a token or one head gloss contains the other). Over-inclusive on purpose, since an extra hint costs little.
+  Embeddings or a per-request LLM check were rejected: infrastructure, latency and cost for a pool of a few hundred
+  words. Compared only within the active pool (introduced words, or learning/known in the vocab cache), so the first
+  word of a similar pair gets no hint until the second is introduced.
+* **Learning steps** 1m, 10m (Anki's default); **new cards per day** 10; **extra** +10 per press; desired
+  retention 0.9; day starts at 04:00 Australia/Brisbane; FSRS fuzz off so every device agrees.
+* **Import**: `tools/import_anki.py` reads a *copy* of the Anki collection read-only, decks Friends (text/audio)
+  and Don't Starve (text/audio), dedupes by Korean. `tools/import.mjs` posts the words to `POST /admin/words`
+  (dry run unless `--apply`), skipping words the vocab API says are known and phrase entries. **Scheduling history
+  is not imported**: every word starts as new (Anki's history belongs to different cards and sentences).
+* **App name** Malmun (말문, "the opening of speech"); repo and package stay korean-srs.
+* **Android auth is a device token, not Firebase**: registering an Android Firebase client needs a SHA-1 and console
+  steps, and Google sign-in cannot be tested on an emulator. Instead the signed-in website (Settings, Devices) makes
+  a random 32-byte token `mlm_...`, shown once as a `korean-srs://pair?...` link, stored hashed in D1, revocable,
+  and valid only for the study routes.
+* **Kiwi runs only on the Mac** (in `tools/`): the 93 MB model cannot run in a free Worker (size and CPU limits).
+  So each sentence is stored with its Kiwi lemma list, and **serve-time revalidation** checks that stored list
+  against the current vocab cache (a word Alex stops knowing removes its sentences from rotation).
+* **Worker to vocab-api through a service binding**: a Worker cannot fetch another Worker of the same account over
+  the public workers.dev URL (404).
+* Lemmas follow the Smarter Subtitles extension's `lib.wordSegments` (grammar patterns merged, 하다 verbs whole),
+  so the same word means the same thing everywhere.
+
+## Operations
+
+* **Generate sentences**: `cd tools && node generate.mjs --all-learning` (or `--words 삽,숯`, `--per-word 12`,
+  `--max-words N`, `--dry-run`). Idempotent: only words below the target get new sentences. A listening card is
+  shown only when its word has a sentence with audio. To schedule it, a launchd agent running that command daily
+  works (not set up).
+* **Import words**: `cd tools && python3 import_anki.py` (Anki closed or not, it copies the file) then
+  `node import.mjs` (dry run) and `node import.mjs --apply`.
+* **Deploy the Worker**: `cd server && npx wrangler deploy`. Logs: `npx wrangler tail`. Migrations:
+  `npx wrangler d1 migrations apply korean-srs --remote`.
+* **Deploy the site**: commit (the hook stamps `docs/version.js`) and `git push origin main`; Pages serves `/docs`.
+  Check https://alexknight0.github.io/korean-srs/version.js.
+* **Pair a phone**: sign in on the website, Settings, Devices, Pair, open the link on the phone. Revoke there too.
+* **Install the Android app**: `cd android && ./run.sh [serial]` with the phone on USB debugging.
+* **Backups**: `cd server && npx wrangler d1 export korean-srs --remote --output malmun.sql` (the review log is
+  everything; card states are recomputed from it). D1 Time Travel keeps 30 days. Audio can be regenerated.
+* **Dry-run writes**: `VOCAB_WRITE = "on"` in `server/wrangler.toml` sends known/learning to the vocab API; set any
+  other value and redeploy to record them only (`GET /admin/outbox` shows both).
+* **Smoke test**: `node tools/smoke-vocab-write.mjs` makes one no-op PUT on the real vocab API (same status,
+  source, inferred and time, expects `applied:false`) and one `POST /admin/vocab-refresh` on the deployed Worker.
+* **Costs** (all inside free tiers): Workers free plan 100k requests/day; D1 free 5M row reads and 100k row writes
+  per day, 5 GB; R2 free 10 GB and 1M writes/month, downloads free; Chirp 3 HD free tier 1M characters/month; Gemini
+  `gemini-3.1-flash-lite` costs a fraction of a cent per word. Usage so far (`tools/out/usage.jsonl`): Gemini 12
+  requests, ~91.6k input and ~6.1k output tokens; TTS 61 requests, 1,176 characters. One word costs ~10k input
+  tokens and ~10 TTS requests of about 20 characters each. The vocab refresh re-reads ~4k cached rows every 30 min
+  (reads only).
+
+## Testing
+
+`./scripts/test-all.sh` runs: server unit tests and the integration runner (two `wrangler dev --local` instances
+with a fake vocab API and fake Google keys), tools tests, web type-in tests, the Playwright end-to-end suite (local
+Worker, fake Firebase, site served at `/korean-srs/`) and the Android JVM unit tests plus a debug APK build.
+Nothing in the tests touches the real vocab API, Anki or production.
+
+## Limitations, verified and not verified
+
+Verified:
+* All test suites (`scripts/test-all.sh`) pass.
+* Deployed Worker: `GET /health` answers `{"ok":true}`; authenticated `/stats`; `POST /admin/vocab-refresh` reads
+  the real vocab API through the service binding with the deployed secret.
+* One no-op PUT on the real vocab API answered `applied:false`.
+* Generation on 6 real learning words (60 sentences with audio in prod); the mp3 downloads from the Worker.
+* Website deployed on Pages, version.js matches the pushed commit; Playwright covers review, hints, undo, offline
+  queue, settings, stats, pairing against a local Worker.
+* Android on the emulator against a local Worker: pairing link, spelling card with hint, undo, listening autoplay
+  and replay, offline answer then sync after airplane mode.
+
+Not verified:
+* Real Google sign-in on the website (headless tests use fake Firebase) and the website calling the production
+  Worker cross-origin (CORS is in the code, not exercised).
+* The Android app on a real phone, against the production Worker, pairing from a real website session, and a release build.
+* Sound on real hardware (the emulator ran without audio; web tests spy on `play()`); Korean IME typing on Android.
+* A real review on production, so no real known/learning write from the app to the vocab API yet (the first review
+  that introduces a word will PUT `learning` if the vocab API has no status for it).
+* Cloudflare free-tier limits under real daily use.
+
+Known limitations:
+* Only 6 words have sentences; run `generate.mjs` when words become learning. Until then their listening cards are
+  skipped (`needs_sentences` in the batch).
+* A permanently rejected event batch (HTTP 400) would block a client's queue.
+* Suspend, I know and Bad sentence need the network (they are queued offline) and are not undoable.
+* On Android, after Undo of a spelling card the text field keeps the previous text.
+* The first smoke-test run (before the script repeated `at`) rewrote the vocab API row of 구라: status stayed
+  `learning`, but `source` changed from `smarter-subs` to `korean-srs` and `updated_at` moved (2 history events).
