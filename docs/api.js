@@ -1,0 +1,72 @@
+// Client for the Malmun Worker (server/, contract in ../shared/api-contract.md).
+// Everything this site stores in localStorage starts with "korean-srs:" (the origin is shared by all of Alex's sites).
+export const DEFAULT_API = "https://korean-srs.alexknight0.workers.dev";
+const PREFIX = "korean-srs:";
+
+/** The Worker URL. Tests may point it at a local Worker with localStorage korean-srs:api; any other value is ignored. */
+export function apiBase() {
+  try {
+    const o = localStorage.getItem(PREFIX + "api");
+    if (o && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(o)) return o;
+  } catch {}
+  return DEFAULT_API;
+}
+
+/** kind: network | unauthorized | forbidden | notfound | bad | server */
+export class ApiError extends Error {
+  constructor(kind, status, message) {
+    super(message);
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+let tokenSource = async () => { throw new Error("no token source"); };
+export function setTokenSource(fn) { tokenSource = fn; }
+
+const KINDS = { 400: "bad", 401: "unauthorized", 403: "forbidden", 404: "notfound" };
+
+/** Calls the Worker with the signed-in user's Firebase ID token, retrying once with a fresh token on 401. Returns JSON, or the Response if raw. */
+export async function request(path, { method = "GET", body, raw = false } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      const token = await tokenSource(attempt > 0);
+      res = await fetch(apiBase() + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError("network", 0, "Can't reach the server.");
+    }
+    if (res.status === 401 && attempt === 0) continue; // once more with a fresh token
+    if (!res.ok) {
+      let message = `The server answered ${res.status}.`;
+      try { message = (await res.json()).error || message; } catch {}
+      throw new ApiError(KINDS[res.status] || "server", res.status, message);
+    }
+    return raw ? res : await res.json();
+  }
+}
+
+const q = encodeURIComponent;
+export const getBatch = (limit = 30) => request(`/sync/batch?limit=${limit}&device=web`);
+export const postReviews = (events) => request("/sync/reviews", { method: "POST", body: { device: "web", events } });
+export const extraNew = (n) => request("/cards/extra-new", { method: "POST", body: n ? { n } : {} });
+export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });
+export const markBad = (id) => request(`/sentences/${q(id)}/bad`, { method: "POST" });
+export const getSettings = () => request("/settings");
+export const putSettings = (settings) => request("/settings", { method: "PUT", body: settings });
+export const getStats = () => request("/stats");
+export const createDevice = (label) => request("/devices", { method: "POST", body: { label } });
+export const listDevices = () => request("/devices");
+export const revokeDevice = (id) => request(`/devices/${q(id)}`, { method: "DELETE" });
+
+// ---------------------------------------------------------------- small local prefs
+export function getPref(name, fallback) {
+  try { return localStorage.getItem(PREFIX + name) ?? fallback; } catch { return fallback; }
+}
+export function setPref(name, value) {
+  try { localStorage.setItem(PREFIX + name, value); } catch {}
+}

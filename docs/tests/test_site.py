@@ -1,0 +1,470 @@
+"""Playwright end-to-end test of the Malmun website against a LOCAL Worker (no real network, no real sign-in).
+
+Run:  ~/projects/ai-tool-venv/bin/python docs/tests/test_site.py
+
+* server/test/fixture.mjs starts `wrangler dev --local` with a FAKE vocab API and fake Google keys and seeds
+  10 words (6 with sentences and silent mp3s). Nothing here reaches the real vocab API or Anki.
+* The files of docs/ (exactly what GitHub Pages serves) are served over a local static server at /korean-srs/.
+* Firebase modules and the jsDelivr update light are answered by page routes; the fake sign-in hands the app a
+  real, locally signed Firebase-format token that the local Worker accepts.
+"""
+import json
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+REPO = Path(__file__).resolve().parent.parent.parent
+DOCS = REPO / "docs"
+UPDATE_JS = Path.home().joinpath("projects/pages-common/update.js").read_text()
+KO = {"shovel": "삽", "to dig": "파다", "to choose, pick": "고르다", "to choose (formal)": "선택하다", "apple": "사과",
+      "pear": "배", "moon": "달", "star": "별", "desk": "책상", "chair": "의자"}
+
+failures = []
+
+
+def check(cond, label):
+    print(("PASS " if cond else "FAIL ") + label)
+    if not cond:
+        failures.append(label)
+
+
+# ---------------------------------------------------------------- fakes
+FAKE_APP = "export function initializeApp(c, n) { return { n }; }"
+FAKE_AUTH = """
+export const browserLocalPersistence = {}, browserPopupRedirectResolver = {};
+export class GoogleAuthProvider {}
+const listeners = [];
+const auth = { currentUser: null };
+function user(raw) { return raw && { ...raw, getIdToken: async () => window.__idToken }; }
+function set(raw) {
+  if (raw) localStorage.setItem('fake:user', JSON.stringify(raw)); else localStorage.removeItem('fake:user');
+  auth.currentUser = user(raw);
+  for (const l of listeners) l(auth.currentUser);
+}
+export function initializeAuth() { return auth; }
+export function onAuthStateChanged(a, cb) {
+  listeners.push(cb);
+  setTimeout(() => { auth.currentUser = user(JSON.parse(localStorage.getItem('fake:user') || 'null')); cb(auth.currentUser); }, 30);
+}
+export async function signInWithPopup() { set(window.__popupUser); }
+export async function signOut() { set(null); }
+"""
+SPY = """
+window.__plays = [];
+HTMLMediaElement.prototype.play = function () { window.__plays.push({ rate: this.playbackRate, src: this.src }); return Promise.resolve(); };
+"""
+ALEX = {"uid": "u-alex", "email": "octopus0246@gmail.com"}
+
+
+def fulfiller(body):
+    return lambda route: route.fulfill(status=200, content_type="text/javascript", body=body)
+
+
+def start_fixture():
+    proc = subprocess.Popen(["node", "test/fixture.mjs", str(DOCS / "tests" / "silent.mp3")], cwd=REPO / "server",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    box = {}
+
+    def reader():
+        for line in proc.stdout:
+            if line.startswith("READY "):
+                box["info"] = json.loads(line[6:])
+                return
+            box.setdefault("log", []).append(line)
+
+    threading.Thread(target=reader, daemon=True).start()
+    for _ in range(300):
+        if "info" in box:
+            return proc, box["info"]
+        if proc.poll() is not None:
+            break
+        time.sleep(0.5)
+    proc.kill()
+    raise SystemExit("fixture did not start:\n" + "".join(box.get("log", [])))
+
+
+class Handler(SimpleHTTPRequestHandler):
+    """Serves docs/ under /korean-srs/ like GitHub Pages does."""
+
+    def translate_path(self, path):
+        path = path.split("?")[0].split("#")[0]
+        if path.startswith("/korean-srs/"):
+            path = path[len("/korean-srs"):]
+        return str(DOCS) + path
+
+    def log_message(self, *a):
+        pass
+
+
+def get_json(url, token=None, method="GET", body=None):
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={**({"Authorization": f"Bearer {token}"} if token else {}), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+def run():
+    proc, info = start_fixture()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # "localhost" (not 127.0.0.1) is the page origin; the Worker's CORS allows both.
+    base = f"http://localhost:{srv.server_address[1]}/korean-srs/"
+    api, ctl, atok = info["api"], info["ctl"], info["apiToken"]
+    admin = lambda path, method="GET", body=None: get_json(api + path, atok, method, body)
+    batch = lambda: admin("/sync/batch?limit=100")
+    vocab_calls = lambda: get_json(ctl + "/vocab-calls")
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            test_all(browser, base, info, admin, batch, vocab_calls)
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        srv.shutdown()
+
+
+def new_context(browser, base, info, user=ALEX, viewport=None, sw="block"):
+    ctx = browser.new_context(viewport=viewport or {"width": 420, "height": 800}, service_workers=sw)
+    ctx.route("https://www.gstatic.com/firebasejs/13.0.0/firebase-app.js", fulfiller(FAKE_APP))
+    ctx.route("https://www.gstatic.com/firebasejs/13.0.0/firebase-auth.js", fulfiller(FAKE_AUTH))
+    ctx.route("https://cdn.jsdelivr.net/**", fulfiller(UPDATE_JS))
+    init = f"window.__idToken = {json.dumps(info['token'])}; window.__popupUser = {json.dumps(ALEX)};"
+    init += f"localStorage.setItem('korean-srs:api', {json.dumps(info['api'])});"
+    if user:
+        init += f"if (!sessionStorage.getItem('fake:init')) {{ sessionStorage.setItem('fake:init', '1'); localStorage.setItem('fake:user', {json.dumps(json.dumps(user))}); }}"
+    ctx.add_init_script(init + SPY)
+    return ctx
+
+
+def open_app(ctx, base, errors):
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: m.type == "error" and errors.append("console: " + m.text))
+    page.goto(base)
+    return page
+
+
+def current_ko(page):
+    """The Korean answer of the spelling card on screen (looked up from its English prompt)."""
+    return KO[page.inner_text("#prompt-en").strip()]
+
+
+def type_and_check(page, text):
+    page.fill("#typed", text)
+    page.press("#typed", "Enter")
+    page.wait_for_selector("#verdict")
+
+
+def settle(page):
+    """Waits until every answer has been sent to the Worker."""
+    page.wait_for_function("document.getElementById('c-sync').textContent === 'Synced'", timeout=15000)
+
+
+def drain(page, limit=60):
+    """Answers cards (correct typing / listening Good) until the session-end screen shows."""
+    for _ in range(limit):
+        page.wait_for_selector("#extra, #refresh, #prompt-en, #show", timeout=15000)
+        if page.query_selector("#extra"):
+            return True
+        if page.query_selector("#refresh") and not page.query_selector("#prompt-en"):
+            return False
+        if page.query_selector("#show"):
+            page.click("#show")
+        else:
+            type_and_check(page, current_ko(page))
+        page.click("#good")
+        page.wait_for_timeout(50)
+    return False
+
+
+def test_all(browser, base, info, admin, batch, vocab_calls):
+    errors = []
+
+    # ---------------------------------------------------------------- phone layout (nothing is answered here)
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#typed", timeout=20000)
+    dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight, bsw: document.body.scrollWidth})")
+    check(dims["sw"] <= dims["iw"] and dims["bsw"] <= dims["iw"] and dims["sh"] <= dims["ih"], f"phone layout: no overflow or page scroll {dims}")
+    box = page.eval_on_selector("#typed", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, r.left, r.right]; }")
+    check(0 <= box[0] and box[1] <= 844 and 0 <= box[2] and box[3] <= 390, "phone layout: the type-in box is fully on screen")
+    for tab in ("stats", "settings", "devices"):
+        page.goto(base + "#" + tab)
+        page.wait_for_timeout(600)
+        d = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, c: document.getElementById('screen-" + tab + "').scrollWidth, cw: document.getElementById('screen-" + tab + "').clientWidth})")
+        check(d["sw"] <= d["iw"] and d["c"] <= d["cw"], f"phone layout: {tab} page has no sideways overflow")
+    keys = page.evaluate("Object.keys(localStorage)")
+    check(all(k.startswith("korean-srs:") or k.startswith("fake:") for k in keys), f"only korean-srs: localStorage keys {keys}")
+    check(page.get_attribute("#version", "data-state") in ("ok", "stale", "unknown", "checking"), "version light present")
+    ctx.close()
+
+    # ---------------------------------------------------------------- spelling: hint, diff, Good / Again
+    ctx = new_context(browser, base, info)
+    page = open_app(ctx, base, errors)
+    posts = []  # (kind-list, response json) of every /sync/reviews call
+    page.on("request", lambda r: r.url.endswith("/sync/reviews") and posts.append(json.loads(r.post_data)))
+    page.wait_for_selector("#typed", timeout=20000)
+    first = page.inner_text("#prompt-en").strip()
+    check(first == "to choose, pick" and "_" in page.inner_text("#hint"), f"spelling card shows a hint pattern when a similar word exists ({first!r}, {page.inner_text('#hint')!r})")
+    check(page.get_attribute("#boot", "hidden") is not None, "loading screen is hidden once signed in")
+    type_and_check(page, "고루다")
+    check(page.locator("#diff-typed .d-wrong").count() >= 1 and page.inner_text("#diff-answer").strip() == "고르다", "wrong answer shows the diff and the right word")
+    check("suggested" in page.get_attribute("#again", "class") and "suggested" not in page.get_attribute("#good", "class"), "wrong answer suggests Again")
+    check("고르다 어원" in page.inner_text("#origin"), "origin is shown with the answer")
+    page.click("#again")
+    page.wait_for_selector("#typed")
+    second = page.inner_text("#prompt-en").strip()
+    type_and_check(page, KO[second])
+    check("suggested" in page.get_attribute("#good", "class") and page.inner_text("#verdict") == "Correct", "correct answer shows Good")
+    page.click("#good")
+    page.wait_for_selector("#typed")
+    third = page.inner_text("#prompt-en").strip()
+    type_and_check(page, KO[third])
+    page.click("#good")
+    settle(page)
+    answered = [first, second, third]
+
+    # ---------------------------------------------------------------- undo x3 (online)
+    for expect in (third, second, first):
+        page.click("#undo")
+        page.wait_for_selector("#typed")
+        check(page.inner_text("#prompt-en").strip() == expect, f"undo restores {expect!r}")
+    check(page.is_disabled("#undo"), "undo is disabled when there is nothing to undo")
+    settle(page)
+    due = {c["id"] for c in batch()["cards"] if c["kind"] == "spelling" and not c["isNew"]}
+    check({KO[w] + ":spelling" for w in answered} <= due, f"after undoing and syncing, the server has the three review cards due again {sorted(due)}")
+    kinds = [e.get("kind", "review") for p in posts for e in p["events"]]
+    check(kinds.count("undo") == 3 and kinds.count("review") == 3, f"undo events were sent to the server {kinds}")
+
+    # ---------------------------------------------------------------- offline: answer, undo, answer, then sync
+    ctx.set_offline(True)
+    ko = current_ko(page)
+    type_and_check(page, ko)
+    page.click("#good")
+    page.wait_for_selector("#typed")
+    page.click("#undo")
+    page.wait_for_selector("#typed")
+    check(current_ko(page) == ko, "undo works while offline")
+    page.wait_for_function("document.getElementById('banner').textContent.includes(\"Can't reach\")")
+    check("to sync" in page.inner_text("#c-sync"), "offline answers show as waiting to sync: " + page.inner_text("#c-sync"))
+    type_and_check(page, ko)
+    page.click("#good")
+    page.wait_for_selector("#typed")
+    ko2 = current_ko(page)
+    type_and_check(page, ko2)
+    page.click("#good")
+    n_before = len(posts)
+    stored = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).events.map(e => e.kind || 'review')")
+    check(stored == ["review", "undo", "review", "review"], f"pending queue holds review, undo, review, review while offline {stored}")
+    ctx.set_offline(False)
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    settle(page)
+    sent = [e.get("kind", "review") for p in posts[n_before:] for e in p["events"]]
+    check(sent == ["review", "undo", "review", "review"], f"offline queue flushed in order after reconnect {sent}")
+    due = {c["id"] for c in batch()["cards"] if c["kind"] == "spelling" and not c["isNew"]}
+    check(KO_ID(ko) not in due and KO_ID(ko2) not in due, "server: the two cards answered offline are no longer due; the undone one stays consistent")
+    check(page.is_hidden("#banner"), "the offline banner goes away after syncing")
+
+    # ---------------------------------------------------------------- listening: autoplay once, replay before and after the answer
+    page.evaluate("window.__plays.length = 0")  # the listening card may already have played while the undo test ran
+    if page.query_selector("#typed"):  # the third review card (if still queued)
+        type_and_check(page, current_ko(page))
+        page.click("#good")
+    page.wait_for_selector("#play", timeout=15000)
+    page.wait_for_function("window.__plays.length >= 1")
+    page.wait_for_timeout(500)
+    check(page.evaluate("window.__plays.length") == 1, "listening card autoplays exactly once on open")
+    check(page.is_visible("#show") and page.locator("#ans-ko").count() == 0, "answer is hidden before Show answer")
+    page.click("#play")
+    check(page.evaluate("window.__plays.length") == 2, "replay works before Show answer")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko")
+    check("문장" in page.inner_text("#ans-ko") and "sentence" in page.inner_text("#ans-en") and "어원" in page.inner_text("#origin"), "Show answer reveals Korean, English and the origin")
+    page.click("#play")
+    check(page.evaluate("window.__plays.length") == 3, "replay works after Show answer")
+    page.click("#slow")
+    page.click("#play")
+    rate = page.evaluate("window.__plays[window.__plays.length - 1].rate")
+    check(abs(rate - 0.7) < 1e-6, f"slow replay uses the slow rate (0.7), got {rate}")
+    page.click("#slow")
+
+    # ---------------------------------------------------------------- bad sentence
+    word = page.inner_text("#ans-word").split("·")[0].strip()
+    pool = lambda: {w["lemma"]: w["valid"] for w in admin("/admin/pool")["words"]}
+    before = pool()[word]
+    n_plays = page.evaluate("window.__plays.length")
+    page.click("#bad")
+    page.wait_for_function(f"window.__plays.length === {n_plays + 1} || !document.getElementById('play')", timeout=15000)
+    for _ in range(40):
+        if pool()[word] == before - 1:
+            break
+        time.sleep(0.25)
+    check(pool()[word] == before - 1, f"bad sentence removed from the pool ({before} -> {pool()[word]})")
+    page.wait_for_selector("#play, #typed")
+    check(page.query_selector("#ans-ko") is None, "next card is shown after a bad sentence")
+    if page.query_selector("#play"):
+        page.wait_for_timeout(400)
+        check(page.evaluate("window.__plays.length") == n_plays + 1, "next listening card autoplays once")
+        page.click("#show")
+        page.click("#good")
+    settle(page)
+
+    # ---------------------------------------------------------------- suspend and I know this word
+    vocab_before = len(vocab_calls())
+    page.wait_for_selector("#play, #typed, #extra, #refresh", timeout=15000)
+    for _ in range(12):
+        if page.query_selector("#play") or page.query_selector("#typed"):
+            break
+        page.wait_for_timeout(300)
+    lemma = None
+    if page.query_selector("#play"):
+        page.click("#show")
+        lemma = page.inner_text("#ans-word").split("·")[0].strip()
+    elif page.query_selector("#typed"):
+        lemma = current_ko(page)
+    page.click("#suspend")
+    page.click("#confirm-ok")
+    for _ in range(40):
+        calls = [c for c in vocab_calls()[vocab_before:] if c["method"] == "PUT" and c["path"] == f"/words/{lemma}"]
+        if calls:
+            break
+        time.sleep(0.25)
+    check(bool(calls) and calls[-1]["body"]["status"] == "ignored", f"suspend writes ignored to the FAKE vocab API for {lemma} {calls}")
+    page.wait_for_selector("#play, #typed, #extra, #refresh", timeout=15000)
+
+    # a spelling card for "I know this word"
+    for _ in range(20):
+        if page.query_selector("#typed"):
+            break
+        if page.query_selector("#show"):
+            page.click("#show")
+            page.click("#good")
+        page.wait_for_timeout(300)
+    if page.query_selector("#typed"):
+        lemma = current_ko(page)
+        vocab_before = len(vocab_calls())
+        page.click("#know")
+        page.click("#confirm-ok")
+        for _ in range(40):
+            calls = [c for c in vocab_calls()[vocab_before:] if c["method"] == "PUT" and c["path"] == f"/words/{lemma}"]
+            if calls:
+                break
+            time.sleep(0.25)
+        check(bool(calls) and calls[-1]["body"]["status"] == "known", f"I know this word writes known to the FAKE vocab API for {lemma} {calls}")
+    else:
+        check(False, "no spelling card available to test I know this word")
+    settle(page)
+
+    # ---------------------------------------------------------------- extra new cards
+    reached_end = drain(page)
+    check(reached_end and page.is_visible("#extra"), "session ends with the study-more button")
+    check("3" in page.inner_text("#extra"), "button names the extra step: " + page.inner_text("#extra"))
+    settle(page)
+    extra_before = batch()["counts"]["extra_new_today"]
+    page.click("#extra")
+    page.wait_for_selector("#typed", timeout=15000)
+    counts = batch()["counts"]
+    check(counts["extra_new_today"] == extra_before + 3, f"extra new cards raised today's limit {counts}")
+    check(int(page.inner_text("#c-new")) >= 1, "extra new cards were loaded into the session: new=" + page.inner_text("#c-new"))
+    page.screenshot(path="/tmp/malmun-review.png")
+
+    # ---------------------------------------------------------------- stats
+    page.goto(base + "#stats")
+    page.wait_for_selector("#tiles")
+    check(page.locator("#tiles .tile").count() == 6 and page.locator("#bars div").count() == 30, "stats page shows tiles and 30 day bars")
+    check("null" not in page.inner_text("#screen-stats") and "undefined" not in page.inner_text("#screen-stats"), "stats page shows no null/undefined")
+
+    # ---------------------------------------------------------------- settings persist
+    page.goto(base + "#settings")
+    page.wait_for_selector("#set-new_per_day")
+    check(page.input_value("#set-new_per_day") == "3" and page.input_value("#set-learning_steps") == "1m, 10m" and page.input_value("#set-slow_replay_rate") == "0.7", "settings show the server values")
+    page.fill("#set-new_per_day", "5")
+    page.fill("#set-known_threshold", "30")
+    page.check("#set-lose_credit_for_all_words")
+    page.click("#settings-save")
+    page.wait_for_function("document.getElementById('settings-msg').textContent === 'Saved.'")
+    page.reload()
+    page.wait_for_selector("#set-new_per_day")
+    check(page.input_value("#set-new_per_day") == "5" and page.input_value("#set-known_threshold") == "30" and page.is_checked("#set-lose_credit_for_all_words"), "settings persist after a reload")
+    saved = admin("/settings")["settings"]
+    check(saved["new_per_day"] == 5 and saved["known_threshold"] == 30 and saved["lose_credit_for_all_words"] is True, "server holds the saved settings")
+    page.fill("#set-new_per_day", "-4")
+    page.click("#settings-save")
+    page.wait_for_function("document.getElementById('settings-msg').textContent.length > 0 && document.getElementById('settings-msg').textContent !== 'Saved.'")
+    check(True, "an invalid setting shows the server's message: " + page.inner_text("#settings-msg"))
+
+    # ---------------------------------------------------------------- devices
+    page.goto(base + "#devices")
+    page.wait_for_selector("#dev-create")
+    page.click("#dev-create")
+    page.wait_for_selector("#dev-token")
+    tok = page.inner_text("#dev-token")
+    link = page.inner_text("#dev-link")
+    check(tok.startswith("mlm_") and link.startswith("korean-srs://pair?token=") and "api=" in link, "pairing shows a token and a korean-srs://pair link")
+    page.wait_for_function("document.querySelectorAll('#dev-list li').length >= 1")
+    page.click("#dev-list .revoke")
+    page.wait_for_function("document.getElementById('dev-list').textContent.includes('(revoked)')")
+    try:
+        get_json(info["api"] + "/stats", tok)
+        revoked = False
+    except Exception:
+        revoked = True
+    check(revoked, "a revoked device token is refused by the server")
+
+    # ---------------------------------------------------------------- unreachable server with saved cards
+    page.goto(base + "#review")
+    page.wait_for_selector("#c-sync")
+    ctx.route("**/sync/**", lambda r: r.abort())
+    page.wait_for_selector("#typed")
+    type_and_check(page, current_ko(page))
+    page.click("#good")
+    page.wait_for_function("document.getElementById('banner').textContent.includes(\"Can't reach\")", timeout=15000)
+    check(True, "unreachable server shows the banner")
+    ctx.close()
+
+    # ---------------------------------------------------------------- gate: signed out, 403
+    ctx = new_context(browser, base, info, user=None)
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#signin", state="visible", timeout=15000)
+    check(page.is_visible("#gate") and page.is_hidden("#app"), "signed-out gate shows the sign-in button")
+    ctx.close()
+    ctx = new_context(browser, base, info)
+    ctx.route("**/sync/batch**", lambda r: r.fulfill(status=403, content_type="application/json", body='{"error":"not allowed"}'))
+    page = open_app(ctx, base, errors)
+    page.wait_for_function("document.getElementById('gate-title').textContent === 'Not allowed'", timeout=15000)
+    check(page.is_visible("#gate-signout"), "a 403 shows the not-allowed gate with sign out")
+    ctx.close()
+
+    # ---------------------------------------------------------------- service worker
+    ctx = new_context(browser, base, info, sw="allow")
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#typed, #extra, #refresh, #show", timeout=20000)
+    page.evaluate("navigator.serviceWorker.ready")
+    cached = page.evaluate("(async () => { const names = await caches.keys(); const c = await caches.open('korean-srs-shell-v1'); return [names, (await c.keys()).map(r => new URL(r.url).pathname)]; })()")
+    check("korean-srs-shell-v1" in cached[0] and "/korean-srs/index.html" in cached[1], f"service worker caches the app shell {cached[0]}")
+    ctx.close()
+
+    bad = [e for e in errors if "Failed to load resource" not in e and "net::ERR" not in e]
+    check(not bad, f"no page errors {bad[:3]}")
+
+
+def KO_ID(ko):
+    return ko + ":spelling"
+
+
+if __name__ == "__main__":
+    run()
+    print()
+    print("ALL PASS" if not failures else f"{len(failures)} FAILED: {failures}")
+    sys.exit(1 if failures else 0)

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#1f6f5c"/>
+  <text x="256" y="338" text-anchor="middle" font-size="230" font-weight="700" fill="#e8e6e1" font-family="'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif">말문</text>
+  <circle cx="256" cy="400" r="14" fill="#ffb74d"/>
+</svg>

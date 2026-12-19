@@ -1,0 +1,2 @@
+// Lets `node --test docs/test/` work on Node 25, which loads a directory argument as a module.
+import("./typein.test.mjs");

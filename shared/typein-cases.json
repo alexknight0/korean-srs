@@ -1,0 +1,22 @@
+{
+  "_doc": "Cases for the type-in check, shared by the website (docs/typein.js, node --test docs/test/) and the Android app. normalize: NFC, trim, collapse whitespace runs to one space. grade: normalised typed == normalised answer. ops: [op, typedSyllable, answerSyllable] in answer order, op in ok|wrong|missing|extra (see docs/typein.js diff()).",
+  "normalize": [
+    { "input": "  삽 ", "expected": "삽" },
+    { "input": "먹다   가다", "expected": "먹다 가다" },
+    { "input": "\u1109\u1161\u11b8", "expected": "삽" },
+    { "input": "", "expected": "" }
+  ],
+  "cases": [
+    { "input": "삽", "answer": "삽", "grade": true, "ops": [["ok", "삽", "삽"]] },
+    { "input": "  삽 ", "answer": "삽", "grade": true, "ops": [["ok", "삽", "삽"]] },
+    { "input": "\u1109\u1161\u11b8", "answer": "삽", "grade": true, "ops": [["ok", "삽", "삽"]] },
+    { "input": "먹다   가다", "answer": "먹다 가다", "grade": true, "ops": [["ok", "먹", "먹"], ["ok", "다", "다"], ["ok", " ", " "], ["ok", "가", "가"], ["ok", "다", "다"]] },
+    { "input": "고루다", "answer": "고르다", "grade": false, "ops": [["ok", "고", "고"], ["wrong", "루", "르"], ["ok", "다", "다"]] },
+    { "input": "선택", "answer": "선택하다", "grade": false, "ops": [["ok", "선", "선"], ["ok", "택", "택"], ["missing", "", "하"], ["missing", "", "다"]] },
+    { "input": "선택하다요", "answer": "선택하다", "grade": false, "ops": [["ok", "선", "선"], ["ok", "택", "택"], ["ok", "하", "하"], ["ok", "다", "다"], ["extra", "요", ""]] },
+    { "input": "", "answer": "삽", "grade": false, "ops": [["missing", "", "삽"]] },
+    { "input": "가나다", "answer": "가라마다", "grade": false, "ops": [["ok", "가", "가"], ["wrong", "나", "라"], ["missing", "", "마"], ["ok", "다", "다"]] },
+    { "input": "삼", "answer": "삽", "grade": false, "ops": [["wrong", "삼", "삽"]] },
+    { "input": "abc", "answer": "삽", "grade": false, "ops": [["wrong", "a", "삽"], ["extra", "b", ""], ["extra", "c", ""]] }
+  ]
+}

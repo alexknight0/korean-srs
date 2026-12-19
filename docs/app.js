@@ -1,0 +1,589 @@
+// Malmun: spelling and listening reviews against the Worker in ../server (contract: ../shared/api-contract.md).
+// api.js = Worker client, offline.js = local queue / undo / sync queue / audio cache, typein.js = grading,
+// auth.js = Google sign-in (loaded lazily so a Firebase outage shows a message instead of a blank page).
+import { VERSION } from "./version.js";
+import * as api from "./api.js";
+import * as off from "./offline.js";
+import { grade, diff, normalize, renderDiff } from "./typein.js";
+
+const $ = (id) => document.getElementById(id);
+/** Tiny DOM builder; null/undefined/false children are skipped (never rendered as the text "null"). */
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "text") e.textContent = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k);
+  return e;
+}
+
+let auth = null; // auth.js module
+let user = null;
+let toastTimer = 0;
+const R = { card: null, phase: "ask", typed: "", correct: false, token: 0, played: false, loading: true, offlineEmpty: false, audioErr: "" };
+const player = $("player");
+
+// ------------------------------------------------------------------ small helpers
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 2600);
+}
+
+function setBanner(msg) {
+  $("banner").hidden = !msg;
+  $("banner").textContent = msg || "";
+}
+
+function confirmDialog(msg) {
+  return new Promise((resolve) => {
+    const d = $("confirm");
+    $("confirm-msg").textContent = msg;
+    d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true });
+    d.returnValue = "cancel";
+    d.showModal();
+  });
+}
+
+/** "10m", "5h", "3d" for a time span in ms (button labels). */
+function span(ms) {
+  const m = Math.max(1, Math.round(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  if (m < 60 * 24) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}
+
+const settings = () => off.S.meta?.settings ?? {};
+const slowOn = () => api.getPref("slow", "0") === "1";
+
+// ------------------------------------------------------------------ gate (signed out, refused, unreachable)
+function showGate(title, msg, { signin = false, retry = false, signout = false } = {}) {
+  $("boot").hidden = true;
+  $("app").hidden = true;
+  $("tabs").hidden = true;
+  $("gate").hidden = false;
+  $("gate-title").textContent = title;
+  $("gate-msg").textContent = msg;
+  $("signin").hidden = !signin;
+  $("gate-retry").hidden = !retry;
+  $("gate-signout").hidden = !signout;
+}
+
+function showApp() {
+  $("boot").hidden = true;
+  $("gate").hidden = true;
+  $("app").hidden = false;
+  $("tabs").hidden = false;
+}
+
+/** 401 (after the retry) and 403 end up here from anywhere. */
+function authProblem(e) {
+  if (e.kind === "forbidden") showGate("Not allowed", `${user?.email ?? "This account"} can't use Malmun. Sign out and use another account.`, { signout: true });
+  else showGate("Sign in again", "Your sign-in expired or was refused.", { signin: true, signout: true });
+}
+
+// ------------------------------------------------------------------ syncing
+let refilling = null;
+
+/** Sends what is pending and updates the banner. Never throws; auth problems show the gate. */
+async function syncNow() {
+  let r;
+  try { r = await off.flush(); } catch (e) { authProblem(e); return false; }
+  const n = off.pendingCount();
+  if (!r.ok) setBanner(`Can't reach the server. Your ${n} unsent answer${n === 1 ? "" : "s"} will sync when you're back online.`);
+  else setBanner(null);
+  updateCounts();
+  return r.ok;
+}
+
+/** Flush, then replace the queue with a fresh batch. */
+function refill() {
+  refilling ??= (async () => {
+    try {
+      const r = await off.refill();
+      if (!r.ok) {
+        setBanner(r.error?.kind === "network" || !r.error ? "Can't reach the server. Working from the saved cards." : r.error.message);
+        R.offlineEmpty = !off.S.queue.length;
+      } else {
+        setBanner(null);
+        R.offlineEmpty = false;
+      }
+      return r.ok;
+    } catch (e) { authProblem(e); return false; }
+  })().finally(() => { refilling = null; });
+  return refilling;
+}
+
+// ------------------------------------------------------------------ review screen
+function updateCounts() {
+  const c = off.counts();
+  $("c-new").textContent = c.new;
+  $("c-learn").textContent = c.learning;
+  $("c-review").textContent = c.review;
+  const n = off.pendingCount();
+  $("c-sync").textContent = n ? `${n} to sync` : "Synced";
+  $("undo").disabled = !off.S.history.length;
+  $("bad").hidden = R.card?.kind !== "listening";
+  const none = !R.card;
+  $("suspend").disabled = none;
+  $("know").disabled = none;
+}
+
+function showCurrent() {
+  stopAudio();
+  R.card = off.nextCard();
+  if (R.card) R.emptyChecked = false;
+  else if (!R.emptyChecked && !R.loading) { onRefresh(); return; } // queue ran dry: ask the server once for what is due now
+  R.phase = "ask";
+  R.typed = "";
+  R.correct = false;
+  R.played = false;
+  R.audioErr = "";
+  R.token++;
+  renderReview();
+  if (R.card?.kind === "listening") startListening(R.card, R.token);
+}
+
+function renderReview() {
+  const card = R.card;
+  const area = $("card");
+  const dock = $("dock");
+  area.replaceChildren();
+  dock.replaceChildren();
+  updateCounts();
+  if (R.loading) { area.append(el("p", { class: "muted", text: "Loading cards…" })); return; }
+  if (!card) { renderDone(area, dock); return; }
+  if (card.kind === "spelling") renderSpelling(card, area, dock);
+  else renderListening(card, area, dock);
+}
+
+function renderDone(area, dock) {
+  const m = off.S.meta;
+  if (!m) {
+    area.append(el("div", { class: "done" }, el("h2", { text: "No cards yet" }),
+      el("p", { class: "muted", text: R.offlineEmpty ? "Can't reach the server and nothing is saved on this device." : "Nothing to study right now." })));
+    dock.append(el("button", { id: "refresh", type: "button", onclick: onRefresh, text: "Try again" }));
+    return;
+  }
+  const c = m.counts ?? {};
+  const step = m.settings?.extra_new_step ?? 10;
+  const lines = [];
+  if (c.new_left === 0 || c.new_left === undefined) lines.push("You've done today's new cards.");
+  if (c.needs_sentences) lines.push(`${c.needs_sentences} listening card${c.needs_sentences === 1 ? " is" : "s are"} waiting for sentences.`);
+  area.append(el("div", { class: "done" }, el("h2", { text: "All done for now" }),
+    el("p", { class: "muted", text: lines.join(" ") || "Come back when more cards are due." }),
+    el("p", { class: "muted", text: `Due later: ${c.review ?? 0} review, ${c.learning ?? 0} learning.` })));
+  dock.append(
+    el("button", { id: "extra", type: "button", class: "primary", onclick: onExtra, text: `Study ${step} more new cards` }),
+    el("button", { id: "refresh", type: "button", onclick: onRefresh, text: "Check for more" }),
+  );
+}
+
+async function onRefresh() {
+  R.emptyChecked = true; // one check per empty queue, so a server with nothing for us cannot loop
+  R.loading = true; renderReview();
+  await refill();
+  R.loading = false;
+  showCurrent();
+}
+
+async function onExtra() {
+  try {
+    if (!(await syncNow())) throw new api.ApiError("network", 0, "Can't reach the server.");
+    await api.extraNew();
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    return toast(e.kind === "network" ? "You need to be online to add new cards." : e.message);
+  }
+  await onRefresh();
+}
+
+function ratingRow(card, suggested) {
+  const now = Date.now();
+  const btn = (id, label, rating, key) => {
+    const p = card.preview?.[key];
+    const when = p ? span(Math.max(0, p.due - now)) : null;
+    return el("button", { id, type: "button", class: "rate" + (suggested === rating ? " suggested" : ""), onclick: () => rate(rating) },
+      label, when && el("small", { text: when }));
+  };
+  return el("div", { class: "row" }, btn("again", "Again", 1, "again"), btn("good", "Good", 3, "good"));
+}
+
+function renderSpelling(card, area, dock) {
+  const p = card.prompt;
+  area.append(el("div", { class: "kind", text: "Spelling" }), el("div", { class: "prompt-en", id: "prompt-en", text: p.english }));
+  if (p.hint?.pattern) area.append(el("div", { class: "hint", id: "hint", "aria-label": "Hint", text: p.hint.pattern }));
+  if (R.phase === "ask") {
+    const input = el("input", {
+      id: "typed", type: "text", lang: "ko", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done", "aria-label": "Type the Korean word",
+      onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); checkSpelling(); } },
+    });
+    dock.append(input, el("button", { id: "check", type: "button", class: "primary", onclick: checkSpelling, onpointerdown: (e) => e.preventDefault(), text: "Check" }));
+    requestAnimationFrame(() => input.focus({ preventScroll: true }));
+  } else {
+    const d = renderDiff(diff(R.typed, p.ko));
+    d.typed.id = "diff-typed"; d.answer.id = "diff-answer";
+    area.append(el("div", { class: "muted", id: "verdict", text: R.correct ? "Correct" : R.typed ? "Not quite" : "Answer" }), R.typed ? d.typed : null, d.answer);
+    if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
+    dock.append(ratingRow(card, R.correct ? 3 : 1));
+  }
+}
+
+function checkSpelling() {
+  if (R.phase !== "ask" || !R.card) return;
+  const input = $("typed");
+  R.typed = normalize(input?.value ?? "");
+  R.correct = grade(R.typed, R.card.prompt.ko);
+  R.phase = "answered";
+  renderReview();
+}
+
+function playButtons() {
+  return el("div", { class: "audio-row" },
+    el("button", { id: "play", type: "button", class: "play" + (R.played ? "" : " attention"), onclick: replay, text: "▶ Play" }),
+    el("button", { id: "slow", type: "button", class: "slow", "aria-pressed": String(slowOn()), onclick: toggleSlow, title: "Slow replay", text: "Slow" }));
+}
+
+function renderListening(card, area, dock) {
+  const p = card.prompt;
+  area.append(el("div", { class: "kind", text: "Listening" }), playButtons());
+  if (R.audioErr) area.append(el("div", { class: "muted", id: "audio-err", text: R.audioErr }));
+  if (R.phase === "ask") {
+    area.append(el("div", { class: "muted", text: "Listen, then show the answer." }));
+    dock.append(el("button", { id: "show", type: "button", class: "primary", onclick: showAnswer, text: "Show answer" }));
+  } else {
+    area.append(el("div", { class: "ko-big", id: "ans-ko", text: p.ko }), el("div", { class: "en-line", id: "ans-en", text: p.en }),
+      el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
+    if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
+    dock.append(ratingRow(card, null));
+  }
+}
+
+function showAnswer() {
+  if (R.phase !== "ask") return;
+  R.phase = "answered";
+  renderReview(); // the audio keeps playing and Play still works
+}
+
+// ------------------------------------------------------------------ audio
+function stopAudio() {
+  try { player.pause(); } catch {}
+}
+
+function applyRate() {
+  player.playbackRate = slowOn() ? Number(settings().slow_replay_rate) || 0.7 : 1;
+}
+
+async function startListening(card, token) {
+  try {
+    const url = await off.audioUrl(card);
+    if (token !== R.token) return; // moved on to another card
+    if (player.dataset.url) URL.revokeObjectURL(player.dataset.url);
+    player.dataset.url = url;
+    player.src = url;
+  } catch (e) {
+    if (token !== R.token) return;
+    R.audioErr = e.kind === "network" ? "Audio isn't saved on this device and you're offline." : "Couldn't load the audio.";
+    renderReview();
+    return;
+  }
+  applyRate();
+  try {
+    await player.play(); // autoplay once on open
+    if (token === R.token) { R.played = true; $("play")?.classList.remove("attention"); }
+  } catch {
+    if (token === R.token) $("play")?.classList.add("attention"); // blocked by the autoplay policy: ask for a tap
+  }
+}
+
+async function replay() {
+  if (!player.src) { toast(R.audioErr || "Audio isn't ready yet."); return; }
+  applyRate();
+  try { player.currentTime = 0; } catch {}
+  try { await player.play(); R.played = true; $("play")?.classList.remove("attention"); } catch { toast("Couldn't play the audio."); }
+}
+
+function toggleSlow() {
+  api.setPref("slow", slowOn() ? "0" : "1");
+  $("slow").setAttribute("aria-pressed", String(slowOn()));
+  applyRate();
+}
+
+// ------------------------------------------------------------------ answering and the other actions
+function rate(rating) {
+  const card = R.card;
+  if (!card || R.phase !== "answered") return;
+  off.answer(card, rating, card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId });
+  showCurrent();
+  syncNow();
+}
+
+function onUndo() {
+  if (!off.undo()) return;
+  showCurrent();
+  toast("Undid the last answer");
+  syncNow();
+}
+
+async function onWordAction(type) {
+  const card = R.card;
+  if (!card) return;
+  const ok = await confirmDialog(type === "known"
+    ? `Mark ${card.lemma} as known? Both its cards are removed from your reviews.`
+    : `Suspend ${card.lemma}? It stops appearing and is marked ignored.`);
+  if (!ok || R.card !== card) return;
+  off.wordAction(card.lemma, type);
+  showCurrent();
+  syncNow();
+}
+
+function onBad() {
+  const card = R.card;
+  if (card?.kind !== "listening") return;
+  off.badSentence(card);
+  showCurrent();
+  toast("Sentence removed");
+  syncNow();
+}
+
+$("undo").addEventListener("click", onUndo);
+$("bad").addEventListener("click", onBad);
+$("suspend").addEventListener("click", () => onWordAction("suspend"));
+$("know").addEventListener("click", () => onWordAction("known"));
+
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open) return;
+  const inInput = e.target instanceof HTMLInputElement;
+  if ((e.ctrlKey && e.key === "z") || (!inInput && e.key === "z")) { e.preventDefault(); onUndo(); return; }
+  if (inInput || e.ctrlKey || !R.card) return;
+  if (R.card.kind === "listening" && (e.key === "r" || e.key === "R")) { replay(); return; }
+  if (e.key === "Enter" || e.key === " ") {
+    if (e.target instanceof HTMLButtonElement) return; // let a focused button do its own thing
+    e.preventDefault();
+    if (R.phase === "ask") { if (R.card.kind === "listening") showAnswer(); }
+    else rate(R.card.kind === "spelling" && !R.correct ? 1 : 3);
+  } else if (R.phase === "answered" && e.key === "1") rate(1);
+  else if (R.phase === "answered" && e.key === "3") rate(3);
+});
+
+// ------------------------------------------------------------------ stats
+async function renderStats() {
+  const box = $("screen-stats");
+  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  let s;
+  try { s = await api.getStats(); } catch (e) { return screenError(box, e); }
+  const max = Math.max(1, ...s.reviews_per_day.map((d) => d.reviews));
+  const tile = (label, value) => el("div", { class: "tile" }, el("b", { text: String(value) }), label);
+  box.replaceChildren(
+    el("h2", { text: "Stats" }),
+    el("div", { class: "tiles", id: "tiles" }, tile("Due now", s.due.now), tile("Due today", s.due.today), tile("Known words", s.known), tile("Learning words", s.learning),
+      tile("Words in Malmun", s.totals.words), tile("Need sentences", s.needs_sentences)),
+    el("h3", { text: "Reviews per day (30 days)" }),
+    el("div", { class: "bars", id: "bars" }, s.reviews_per_day.map((d, i) =>
+      el("div", { class: i === s.reviews_per_day.length - 1 ? "today" : "", title: `${d.day}: ${d.reviews}`, style: `height:${Math.max(1, (d.reviews / max) * 100)}%` }))),
+    el("h3", { text: "Sentences ready for learning words" }),
+    s.sentence_pool.length
+      ? el("ul", { class: "list", id: "pool" }, s.sentence_pool.map((p) => el("li", {}, el("span", { text: p.lemma }), el("span", { class: "muted", text: `${p.sentences}` }))))
+      : el("p", { class: "muted", text: "No learning words have sentences yet." }),
+  );
+}
+
+function screenError(box, e) {
+  if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+  box.replaceChildren(el("p", { class: "banner", text: e.kind === "network" ? "Can't reach the server. This page needs a connection." : e.message }));
+}
+
+// ------------------------------------------------------------------ settings
+const FIELDS = [
+  ["new_per_day", "New cards per day", "int", "0-500"],
+  ["extra_new_step", "Extra new cards per press of \"Study more\"", "int", "1-200"],
+  ["learning_steps", "Learning steps", "list", "e.g. 1m, 10m (m minutes, h hours, d days)"],
+  ["desired_retention", "Desired retention", "float", "0.7-0.99"],
+  ["known_threshold", "Known: both cards need stability of at least (days)", "float", ""],
+  ["revert_threshold", "Back to learning: either card below (days)", "float", ""],
+  ["day_start_hour", "Day starts at (hour, 0-12)", "int", ""],
+  ["timezone", "Time zone", "text", "e.g. Australia/Brisbane"],
+  ["slow_replay_rate", "Slow replay speed", "float", "0.3-1"],
+  ["lose_credit_for_all_words", "An Again on a sentence also takes credit from its other known words", "bool", "Off by default: Good gives them credit, Again does not take it."],
+];
+
+async function renderSettings() {
+  const box = $("screen-settings");
+  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  let cur;
+  try { cur = (await api.getSettings()).settings; } catch (e) { return screenError(box, e); }
+  const form = el("form", { class: "form", id: "settings-form", onsubmit: (e) => { e.preventDefault(); saveSettings(cur); } });
+  for (const [key, label, type, hint] of FIELDS) {
+    const id = `set-${key}`;
+    if (type === "bool") {
+      form.append(el("label", { class: "check" }, el("input", { id, type: "checkbox", checked: cur[key] ? true : null }), label), hint && el("div", { class: "hint-text", text: hint }));
+      continue;
+    }
+    const value = type === "list" ? cur[key].join(", ") : String(cur[key]);
+    form.append(el("label", {}, label,
+      el("input", { id, type: type === "text" || type === "list" ? "text" : "number", step: type === "int" ? "1" : "any", value, autocomplete: "off" }),
+      hint && el("span", { class: "hint-text", text: hint })));
+  }
+  form.append(el("div", { class: "muted", id: "settings-msg", role: "status" }), el("button", { type: "submit", class: "primary", id: "settings-save", text: "Save settings" }));
+  box.replaceChildren(el("h2", { text: "Settings" }), form,
+    el("h3", { text: "Account" }), el("p", { class: "muted", text: user?.email ?? "" }),
+    el("button", { id: "signout", type: "button", onclick: () => auth.signOut(), text: "Sign out" }),
+    el("p", { class: "muted", text: `Version ${VERSION}` }));
+}
+
+async function saveSettings(cur) {
+  const out = {};
+  for (const [key, , type] of FIELDS) {
+    const node = $(`set-${key}`);
+    if (type === "bool") out[key] = node.checked;
+    else if (type === "int" || type === "float") out[key] = Number(node.value);
+    else if (type === "list") out[key] = node.value.split(",").map((s) => s.trim()).filter(Boolean);
+    else out[key] = node.value.trim();
+  }
+  const msg = $("settings-msg");
+  try {
+    const r = await api.putSettings(out);
+    Object.assign(cur, r.settings);
+    if (off.S.meta) { off.S.meta.settings = r.settings; off.save(); }
+    msg.textContent = "Saved.";
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    msg.textContent = e.kind === "network" ? "Can't reach the server. Settings need a connection." : e.message;
+  }
+}
+
+// ------------------------------------------------------------------ devices (pair the Android app)
+async function renderDevices() {
+  const box = $("screen-devices");
+  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  let list;
+  try { list = (await api.listDevices()).devices; } catch (e) { return screenError(box, e); }
+  const created = el("div", { id: "dev-created" });
+  const label = el("input", { id: "dev-label", type: "text", value: "Pixel 9a", maxlength: "60", autocomplete: "off" });
+  box.replaceChildren(
+    el("h2", { text: "Pair a phone" }),
+    el("p", { class: "muted", text: "Make a token for the Android app. It is shown once. Revoke it here if the phone is lost." }),
+    el("div", { class: "form" }, el("label", {}, "Name", label),
+      el("button", { id: "dev-create", type: "button", class: "primary", onclick: () => createDevice(label.value.trim() || "Phone", created), text: "Create token" }), created),
+    el("h3", { text: "Paired devices" }),
+    el("ul", { class: "list", id: "dev-list" }, list.length ? list.map((d) => el("li", {},
+      el("span", { text: `${d.label || "Device"}${d.revoked_at ? " (revoked)" : ""}` }),
+      !d.revoked_at && el("button", { type: "button", class: "revoke", onclick: async () => { await api.revokeDevice(d.id).catch((e) => toast(e.message)); renderDevices(); }, text: "Revoke" }))) : el("li", { class: "muted", text: "None yet." })),
+  );
+}
+
+async function createDevice(label, box) {
+  try {
+    const d = await api.createDevice(label);
+    const link = `korean-srs://pair?token=${encodeURIComponent(d.token)}&api=${encodeURIComponent(api.apiBase())}`;
+    box.replaceChildren(
+      el("p", { class: "muted", text: "Token (shown only now):" }), el("code", { class: "token", id: "dev-token", text: d.token }),
+      el("p", { class: "muted", text: "Link for the phone:" }), el("code", { class: "token", id: "dev-link", text: link }),
+      el("button", { id: "dev-copy", type: "button", text: "Copy link", onclick: async () => {
+        try { await navigator.clipboard.writeText(link); toast("Copied"); } catch { toast("Select the link and copy it by hand."); }
+      } }));
+    const li = $("dev-list");
+    if (li) renderDevicesListOnly();
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    toast(e.kind === "network" ? "You need to be online to pair a phone." : e.message);
+  }
+}
+
+/** Refreshes only the device list (keeps the freshly made token on screen). */
+async function renderDevicesListOnly() {
+  try {
+    const list = (await api.listDevices()).devices;
+    $("dev-list").replaceChildren(...list.map((d) => el("li", {},
+      el("span", { text: `${d.label || "Device"}${d.revoked_at ? " (revoked)" : ""}` }),
+      !d.revoked_at && el("button", { type: "button", class: "revoke", onclick: async () => { await api.revokeDevice(d.id).catch((e) => toast(e.message)); renderDevicesListOnly(); }, text: "Revoke" }))));
+  } catch {}
+}
+
+// ------------------------------------------------------------------ routing
+const TABS = ["review", "stats", "settings", "devices"];
+function route() {
+  const h = location.hash.slice(1);
+  return TABS.includes(h) ? h : "review";
+}
+
+function showRoute() {
+  const r = route();
+  for (const t of TABS) $(`screen-${t}`).hidden = t !== r;
+  for (const a of $("tabs").querySelectorAll("a")) {
+    if (a.dataset.tab === r) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  if (r === "stats") renderStats();
+  else if (r === "settings") renderSettings();
+  else if (r === "devices") renderDevices();
+}
+window.addEventListener("hashchange", () => { if (!$("app").hidden) showRoute(); });
+
+// ------------------------------------------------------------------ start
+async function onSignedIn(u) {
+  user = u;
+  api.setTokenSource((force) => auth.getToken(force));
+  off.load(u.uid);
+  showApp();
+  showRoute();
+  R.loading = true;
+  R.card = null;
+  renderReview();
+  // Try the network first, but don't make the user wait for it when it hangs: the saved cards are usable.
+  await Promise.race([refill(), new Promise((r) => setTimeout(r, 4000))]);
+  R.loading = false;
+  R.emptyChecked = true; // that refill was the check
+  showCurrent();
+}
+
+function onSignedOut() {
+  user = null;
+  off.reset();
+  stopAudio();
+  showGate("Sign in", "Sign in with Google to study.", { signin: true });
+}
+
+async function start() {
+  try {
+    auth = await import("./auth.js");
+  } catch {
+    showGate("Can't load sign-in", "Google sign-in didn't load. Check your connection.", { retry: true });
+    return;
+  }
+  auth.onUser((u) => (u ? onSignedIn(u) : onSignedOut()));
+}
+
+$("signin").addEventListener("click", async () => {
+  try { await auth.signIn(); } catch (e) {
+    if (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") return;
+    $("gate-msg").textContent = "Sign-in failed. Try again.";
+  }
+});
+$("gate-signout").addEventListener("click", () => auth.signOut());
+$("gate-retry").addEventListener("click", () => location.reload());
+
+// Answers waiting to sync go out when the connection returns, when the page is shown again, and every 20 s.
+window.addEventListener("online", () => { if (user) syncNow().then((ok) => ok && !R.card && onRefresh()); });
+document.addEventListener("visibilitychange", () => { if (user && document.visibilityState === "visible") syncNow(); });
+setInterval(() => { if (user && off.pendingCount()) syncNow(); }, 20_000);
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+start();
+
+// The update light is shared by Alex's Pages sites (github.com/alexknight0/pages-common).
+// Loaded dynamically so the site still works if jsDelivr is unreachable.
+import("https://cdn.jsdelivr.net/gh/alexknight0/pages-common@1.0.0/update.js")
+  .then(({ initUpdateLight }) => initUpdateLight({ version: VERSION, buttons: "#version" }))
+  .catch((e) => {
+    console.warn("update light:", e);
+    for (const b of document.querySelectorAll(".version")) {
+      b.dataset.state = "unknown";
+      b.title = "Couldn't load the update check (offline?).";
+    }
+  });

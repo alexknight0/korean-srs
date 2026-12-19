@@ -1,0 +1,219 @@
+// Offline-first study state: the downloaded batch, the local queue, answers waiting to sync and the
+// undo history. Pure logic over localStorage (key korean-srs:state) plus the audio cache; the DOM
+// lives in app.js. Everything is applied locally first and sent to the Worker afterwards, so
+// studying never waits for the network.
+import * as api from "./api.js";
+
+const KEY = "korean-srs:state";
+const AUDIO_CACHE = "korean-srs-audio";
+const LEARN_AHEAD = 20 * 60_000; // same window as the server's learning cards
+const MAX_HISTORY = 100;
+
+export const S = {
+  uid: null,
+  meta: null, // {now, day, settings, counts} of the last batch
+  queue: [], // cards still to study, in order; learning cards carry localDue (ms) until they are due
+  events: [], // review/undo events not yet accepted by the server
+  ops: [], // word/sentence actions not yet accepted: {type: bad|suspend|known, sentenceId|lemma}
+  history: [], // answered cards, newest last: {eventId, card} (the card as it was before the answer)
+  rejected: 0, // events the server refused (shown nowhere but kept for debugging)
+};
+
+export function load(uid) {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+  if (saved && saved.uid === uid) Object.assign(S, saved);
+  else Object.assign(S, { uid, meta: null, queue: [], events: [], ops: [], history: [], rejected: 0 });
+}
+
+export function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} // quota: the session still works in memory
+}
+
+export function reset() {
+  Object.assign(S, { uid: null, meta: null, queue: [], events: [], ops: [], history: [], rejected: 0 });
+  try { localStorage.removeItem(KEY); } catch {}
+}
+
+export const pendingCount = () => S.events.length + S.ops.length;
+
+/** The card to show now: the first queued card that is ready, else (learn-ahead) the soonest waiting one. */
+export function nextCard(now = Date.now()) {
+  const ready = S.queue.find((c) => !c.localDue || c.localDue <= now);
+  if (ready) return ready;
+  return S.queue.reduce((best, c) => (!best || c.localDue < best.localDue ? c : best), null);
+}
+
+/** Counts for the header: new / learning / review cards left in the queue. */
+export function counts() {
+  const c = { new: 0, learning: 0, review: 0 };
+  for (const card of S.queue) {
+    if (card.isNew) c.new++;
+    else if (card.state === 2) c.review++;
+    else c.learning++;
+  }
+  return c;
+}
+
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * Records an answer (rating 1 Again or 3 Good) for `card`, which must be the current card. The card leaves
+ * the queue, or comes back at its learning-step time if the server preview says it is learning within 20 min.
+ * `extra` is merged into the event (typed / sentenceId).
+ */
+export function answer(card, rating, extra = {}, now = Date.now()) {
+  const ev = { id: uuid(), cardId: card.id, rating, at: now, ...extra };
+  S.events.push(ev);
+  S.history.push({ eventId: ev.id, card: structuredClone(card) });
+  if (S.history.length > MAX_HISTORY) S.history.shift();
+  S.queue = S.queue.filter((c) => c.id !== card.id);
+  const p = card.preview?.[rating === 3 ? "good" : "again"];
+  if (p) {
+    if ((p.state === 1 || p.state === 3) && p.due - now <= LEARN_AHEAD) {
+      // Learning step: back into the queue at its due time. The preview of the step after this one is not
+      // known until the server answers (applyServerCards fills it in), so it is cleared.
+      S.queue.push({ ...card, state: p.state, due: p.due, stability: p.stability, isNew: false, reps: card.reps + 1, preview: null, localDue: p.due });
+    }
+  } else if (rating === 1) {
+    S.queue.push({ ...card, isNew: false, preview: null, localDue: now + 60_000 }); // no preview offline: retry in a minute
+  }
+  save();
+  return ev;
+}
+
+/** Undoes the most recent answer: the card goes back to the front and an `undo` event is queued. Works offline, repeatedly. */
+export function undo(now = Date.now()) {
+  const h = S.history.pop();
+  if (!h) return null;
+  S.queue = S.queue.filter((c) => c.id !== h.card.id);
+  const card = { ...h.card };
+  delete card.localDue;
+  S.queue.unshift(card);
+  const ev = { id: uuid(), cardId: h.card.id, kind: "undo", undoes: h.eventId, at: now };
+  S.events.push(ev);
+  save();
+  return ev;
+}
+
+/** Local effect of a bad sentence: the card leaves the queue; the server stops serving that sentence. */
+export function badSentence(card) {
+  S.queue = S.queue.filter((c) => c.id !== card.id);
+  S.ops.push({ type: "bad", sentenceId: card.prompt.sentenceId });
+  save();
+}
+
+/** Local effect of suspend / I know this word: both cards of the lemma leave the queue. */
+export function wordAction(lemma, type) {
+  S.queue = S.queue.filter((c) => c.lemma !== lemma);
+  S.ops.push({ type, lemma });
+  save();
+}
+
+/** Cards the server reports as changed: refresh the not-yet-answered copies (state, due and the button previews). */
+function applyServerCards(cards) {
+  for (const sc of cards ?? []) {
+    if (S.events.some((e) => e.cardId === sc.id)) continue; // newer local answers: the server copy is stale
+    const c = S.queue.find((q) => q.id === sc.id);
+    if (!c) continue;
+    Object.assign(c, { state: sc.state, due: sc.due, stability: sc.stability, reps: sc.reps, lapses: sc.lapses, preview: sc.preview, isNew: sc.state === 0 });
+  }
+}
+
+let flushing = null;
+
+/**
+ * Sends pending events (200 at a time), then pending word/sentence actions. Resolves {ok, error}:
+ * a network failure keeps everything for the next try; 401/403 are rethrown so the page can show the gate.
+ */
+export function flush() {
+  flushing ??= doFlush().finally(() => { flushing = null; });
+  return flushing;
+}
+
+async function doFlush() {
+  try {
+    while (S.events.length) {
+      const chunk = S.events.slice(0, 200);
+      const r = await api.postReviews(chunk);
+      const done = new Set(chunk.map((e) => e.id));
+      S.events = S.events.filter((e) => !done.has(e.id));
+      S.rejected += r.rejected?.length ?? 0;
+      applyServerCards(r.cards);
+      save();
+    }
+    while (S.ops.length) {
+      const op = S.ops[0];
+      try {
+        if (op.type === "bad") await api.markBad(op.sentenceId);
+        else await api.wordAction(op.lemma, op.type === "known" ? "known" : "suspend");
+      } catch (e) {
+        if (e.kind !== "notfound") throw e; // a word or sentence the server does not know is dropped
+      }
+      S.ops.shift();
+      save();
+    }
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof api.ApiError && (e.kind === "unauthorized" || e.kind === "forbidden")) throw e;
+    save();
+    return { ok: false, error: e };
+  }
+}
+
+/** Replaces the queue with a fresh batch. Only after everything pending was sent, so the server's view is current. */
+export async function refill(limit = 30) {
+  const f = await flush();
+  if (!f.ok || pendingCount()) return { ok: false, error: f.error };
+  try {
+    const b = await api.getBatch(limit);
+    S.meta = { now: b.now, day: b.day, settings: b.settings, counts: b.counts };
+    S.queue = b.cards;
+    save();
+    prefetchAudio().catch(() => {});
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof api.ApiError && (e.kind === "unauthorized" || e.kind === "forbidden")) throw e;
+    return { ok: false, error: e };
+  }
+}
+
+// ---------------------------------------------------------------- audio (Cache API 'korean-srs-audio')
+const audioKey = (card) => api.apiBase() + card.prompt.audioUrl;
+const hasCaches = () => typeof caches !== "undefined";
+
+/** An object URL for the card's sentence audio: from the cache if there, else downloaded with the token and cached. */
+export async function audioUrl(card) {
+  const key = audioKey(card);
+  let cache = null;
+  if (hasCaches()) {
+    cache = await caches.open(AUDIO_CACHE);
+    const hit = await cache.match(key);
+    if (hit) return URL.createObjectURL(await hit.blob());
+  }
+  const res = await api.request(card.prompt.audioUrl, { raw: true });
+  if (cache) { try { await cache.put(key, res.clone()); } catch {} }
+  return URL.createObjectURL(await res.blob());
+}
+
+/** Downloads the audio of every queued listening card (3 at a time) and drops cached audio nobody needs any more. */
+export async function prefetchAudio() {
+  if (!hasCaches()) return;
+  const cache = await caches.open(AUDIO_CACHE);
+  const cards = [...S.queue, ...S.history.map((h) => h.card)].filter((c) => c.kind === "listening" && c.prompt?.audioUrl);
+  const wanted = new Set(cards.map(audioKey));
+  for (const req of await cache.keys()) if (!wanted.has(req.url)) await cache.delete(req);
+  const todo = [];
+  for (const c of cards) if (!(await cache.match(audioKey(c)))) todo.push(c);
+  const worker = async () => {
+    for (let c; (c = todo.shift());) {
+      try {
+        const res = await api.request(c.prompt.audioUrl, { raw: true });
+        await cache.put(audioKey(c), res);
+      } catch (e) {
+        if (e instanceof api.ApiError && e.kind === "network") return; // offline: try again next time
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+}

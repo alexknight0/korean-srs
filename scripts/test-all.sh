@@ -8,3 +8,9 @@ echo "== server =="
 
 echo "== tools =="
 (cd tools && node --test test/*.test.mjs)
+
+echo "== web: type-in cases =="
+node --test docs/test/
+
+echo "== web: Playwright end-to-end (local Worker + fake vocab API) =="
+"$HOME/projects/ai-tool-venv/bin/python" docs/tests/test_site.py

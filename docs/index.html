@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Malmun</title>
+  <meta name="theme-color" content="#161716">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="home-link" href="../home/" aria-label="Home" title="Home"
+      ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" /></svg
+    ></a>
+    <h1>Malmun <span class="ko">말문</span></h1>
+    <button id="version" type="button" class="version" data-state="checking" aria-label="Checking for updates…" title="Checking for updates…"><i></i><span></span></button>
+    <nav id="tabs" class="tabs" hidden>
+      <a href="#review" data-tab="review">Review</a>
+      <a href="#stats" data-tab="stats">Stats</a>
+      <a href="#settings" data-tab="settings">Settings</a>
+      <a href="#devices" data-tab="devices">Phone</a>
+    </nav>
+  </header>
+
+  <!-- Loading screen: visible until the first sign-in check finishes. The "taking a while" line
+       is revealed by CSS alone, so it works even if the Firebase modules never load. -->
+  <section id="boot" class="boot">
+    <p><span class="boot-spin"></span>Checking sign-in…</p>
+    <p class="boot-slow">This is taking a while. <a href="" onclick="location.reload();return false">Reload</a></p>
+  </section>
+
+  <section id="gate" class="gate" hidden>
+    <h2 id="gate-title"></h2>
+    <p id="gate-msg"></p>
+    <div class="gate-buttons">
+      <button id="signin" type="button" class="primary" hidden>Sign in with Google</button>
+      <button id="gate-retry" type="button" hidden>Try again</button>
+      <button id="gate-signout" type="button" hidden>Sign out</button>
+    </div>
+  </section>
+
+  <main id="app" hidden>
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <section id="screen-review" class="screen">
+      <div id="counts" class="counts" aria-label="Cards left">
+        <span class="c-new">New <b id="c-new">0</b></span>
+        <span class="c-learn">Learning <b id="c-learn">0</b></span>
+        <span class="c-review">Review <b id="c-review">0</b></span>
+        <span id="c-sync" class="c-sync muted"></span>
+      </div>
+      <div id="card" class="card"></div>
+      <div id="dock" class="dock"></div>
+      <div id="actions" class="actions">
+        <button id="undo" type="button" disabled>Undo</button>
+        <button id="bad" type="button" hidden>Bad sentence</button>
+        <button id="suspend" type="button">Suspend</button>
+        <button id="know" type="button">I know this word</button>
+      </div>
+    </section>
+
+    <section id="screen-stats" class="screen scroll" hidden></section>
+    <section id="screen-settings" class="screen scroll" hidden></section>
+    <section id="screen-devices" class="screen scroll" hidden></section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <p id="confirm-msg"></p>
+      <div class="dlg-buttons">
+        <button value="cancel" type="submit">Cancel</button>
+        <button value="ok" type="submit" class="primary" id="confirm-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <audio id="player" preload="auto"></audio>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
