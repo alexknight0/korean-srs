@@ -32,7 +32,7 @@ class ApiError(val kind: ErrorKind, val status: Int, message: String) : Exceptio
 
 /** The Worker calls the app uses (all allowed for a device token). Audio paths are relative, e.g. "/audio/sa1". */
 interface MalmunApi {
-    suspend fun getBatch(limit: Int = 30): Batch
+    suspend fun getBatch(limit: Int = 30, kind: String? = null): Batch // kind: spelling | listening | null = both
     suspend fun postReviews(events: List<Event>): ReviewsResponse
     suspend fun extraNew(n: Int? = null): ExtraNewResponse
     suspend fun wordAction(lemma: String, action: String) // action: suspend | known | unsuspend
@@ -77,7 +77,8 @@ class HttpMalmunApi(
     private suspend inline fun <reified T> get(path: String): T = MalmunJson.decodeFromString(String(call(path)))
     private fun q(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-    override suspend fun getBatch(limit: Int): Batch = get("/sync/batch?limit=$limit&device=${q(device)}")
+    override suspend fun getBatch(limit: Int, kind: String?): Batch =
+        get("/sync/batch?limit=$limit&device=${q(device)}${if (kind != null) "&kind=${q(kind)}" else ""}")
     override suspend fun postReviews(events: List<Event>): ReviewsResponse =
         MalmunJson.decodeFromString(String(call("/sync/reviews", "POST", MalmunJson.encodeToString(ReviewsRequest(device, events)))))
     override suspend fun extraNew(n: Int?): ExtraNewResponse =

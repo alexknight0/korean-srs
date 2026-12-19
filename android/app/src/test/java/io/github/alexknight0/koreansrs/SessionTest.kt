@@ -110,4 +110,21 @@ class SessionTest {
         assertEquals(Triple(1, 1, 1), Triple(c.new, c.learning, c.review))
         assertNotNull(s.nextCard(now))
     }
+
+    @Test
+    fun modeShowsOnlyThatKindOfCard() {
+        val s = session(spelling("가"), listening("나"), spelling("다"))
+        assertEquals("가:spelling", s.nextCard(now)!!.id) // all: queue order
+        s.mode = "listening"
+        assertEquals("나:listening", s.nextCard(now)!!.id)
+        assertEquals(1, s.counts().new + s.counts().learning + s.counts().review)
+        s.mode = "spelling"
+        assertEquals("가:spelling", s.nextCard(now)!!.id)
+        assertEquals(2, s.counts().new + s.counts().learning + s.counts().review)
+        s.answer(s.nextCard(now)!!, 3, now)
+        s.answer(s.nextCard(now)!!, 3, now)
+        assertNull(s.nextCard(now), "no spelling card left, the listening card is not offered")
+        s.mode = "all"
+        assertEquals("나:listening", s.nextCard(now)!!.id)
+    }
 }

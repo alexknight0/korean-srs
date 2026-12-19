@@ -55,7 +55,7 @@ class SyncEngine(
         val f = flush()
         if (!f.ok || session.pendingCount > 0) return SyncResult(false, f.error)
         return try {
-            session.replaceBatch(api.getBatch(limit))
+            session.replaceBatch(api.getBatch(limit, session.mode.takeIf { it != "all" }))
             onChange()
             SyncResult(true)
         } catch (e: ApiError) {

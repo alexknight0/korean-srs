@@ -75,6 +75,7 @@ fun ReviewScreen(c: Controller) {
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     Column(Modifier.fillMaxSize()) {
+        ModeRow(c)
         TopRow(c, card, onConfirm = { confirm = it })
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -99,9 +100,19 @@ fun ReviewScreen(c: Controller) {
     }
 }
 
+/** All / Spelling / Listening: which kind of card to study right now. */
+@Composable
+private fun ModeRow(c: Controller) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((m, label) in listOf("all" to "All", "spelling" to "Spelling", "listening" to "Listening")) {
+            FilterChip(c.mode == m, { c.setMode(m) }, { Text(label) }, Modifier.weight(1f).testTag("mode-$m"))
+        }
+    }
+}
+
 @Composable
 private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
-    val counts = remember(c.ss) { io.github.alexknight0.koreansrs.session.Session(c.ss).counts() }
+    val counts = remember(c.ss, c.mode) { io.github.alexknight0.koreansrs.session.Session(c.ss).also { it.mode = c.mode }.counts() }
     val pending = c.ss.events.size + c.ss.ops.size
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {

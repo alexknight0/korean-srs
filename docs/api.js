@@ -51,7 +51,7 @@ export async function request(path, { method = "GET", body, raw = false } = {}) 
 }
 
 const q = encodeURIComponent;
-export const getBatch = (limit = 30) => request(`/sync/batch?limit=${limit}&device=web`);
+export const getBatch = (limit = 30, kind = null) => request(`/sync/batch?limit=${limit}&device=web${kind ? `&kind=${kind}` : ""}`);
 export const postReviews = (events) => request("/sync/reviews", { method: "POST", body: { device: "web", events } });
 export const extraNew = (n) => request("/cards/extra-new", { method: "POST", body: n ? { n } : {} });
 export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });

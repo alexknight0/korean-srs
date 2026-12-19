@@ -40,8 +40,10 @@ export function dayStart(now, settings) {
  *  reviewedToday: Map lemma -> Set(kinds with a live non-passive review today)
  *  introducedToday: cards whose first live review was today (against the limit)
  *  hasSentence(lemma): a servable sentence exists
+ *  kind: 'spelling' | 'listening' to study only that kind (siblings are then not buried, since the other kind
+ *        is not being studied in this session); omitted = both kinds with sibling burying.
  *  Returns { learning, review, fresh, needsSentences:[lemma], newLimit, newLeft }. */
-export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, introducedToday, hasSentence }) {
+export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, introducedToday, hasSentence, kind = null }) {
   const endOfDay = nextDayStart(now, settings);
   const learning = [], review = [], fresh = [];
   const needs = new Set();
@@ -51,10 +53,11 @@ export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, 
   const reviewedKinds = (lemma) => reviewedToday.get(lemma) ?? new Set();
   for (const c of cards) {
     if (c.word_state === "suspended") continue;
+    if (kind && c.kind !== kind) continue;
     const sibKind = c.kind === "spelling" ? "listening" : "spelling";
     const kinds = reviewedKinds(c.lemma);
     // Bury: the other card of this word was reviewed today and this one was not.
-    if (kinds.has(sibKind) && !kinds.has(c.kind)) continue;
+    if (!kind && kinds.has(sibKind) && !kinds.has(c.kind)) continue;
     const usable = c.kind !== "listening" || hasSentence(c.lemma);
     if (c.state === 0) {
       // A new word starts with its spelling card; listening opens once spelling has been introduced.

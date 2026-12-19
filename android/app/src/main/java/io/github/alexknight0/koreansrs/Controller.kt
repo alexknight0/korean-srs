@@ -95,9 +95,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     var settingsMsg by mutableStateOf("")
 
     val slowOn get() = device?.slow == true
+    val mode get() = device?.mode ?: "all"
+
     val slowRate get() = ss.meta?.settings?.slowReplayRate ?: 0.7
 
     init {
+        session.mode = mode
         device?.let { connect(it) } ?: run { screen = Screen.PAIR }
         registerNetworkCallback()
     }
@@ -127,7 +130,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             try {
                 HttpMalmunApi(info.api, info.token, "android").getSettings() // any device route proves the token works
                 if (device?.api != info.api) { session.state = SessionState(); changed() } // another server: the old queue is not ours
-                val d = Device(info.token, info.api, device?.slow ?: false)
+                val d = Device(info.token, info.api, device?.slow ?: false, device?.mode ?: "all")
                 store.saveDevice(d)
                 device = d
                 connect(d)
@@ -360,6 +363,19 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val mp = player
         if (mp == null) { say(rev.audioErr.ifEmpty { "Audio isn't ready yet." }); return }
         if (startPlayer(mp)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
+    }
+
+    /** Choose what to study: all, spelling only or listening only. Refetches the queue for that kind (offline: filters what is saved). */
+    fun setMode(m: String) {
+        val d = device ?: return
+        if (m == d.mode || m !in listOf("all", "spelling", "listening")) return
+        val n = d.copy(mode = m)
+        store.saveDevice(n)
+        device = n
+        session.mode = m
+        emptyChecked = false
+        showCurrent()
+        scope.launch { refill() }
     }
 
     fun toggleSlow() {

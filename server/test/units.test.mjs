@@ -187,3 +187,16 @@ test("queue: new limit, extra-new, burying, sentences", () => {
   assert.equal(q.fresh.length, 0);
   assert.deepEqual(q.needsSentences.sort(), ["a", "b"]);
 });
+
+test("queue: a kind filter keeps only that kind and does not bury siblings", () => {
+  const now = Date.UTC(2026, 0, 5, 6, 0, 0);
+  const mk = (lemma, kind, o = {}) => ({ id: `${lemma}:${kind}`, lemma, kind, state: 2, due: now - 1000, first_review_at: null, word_state: "new", order: 0, ...o });
+  const cards = [mk("a", "spelling"), mk("a", "listening"), mk("b", "spelling"), mk("b", "listening")];
+  const base = { cards, now, settings: S, reviewedToday: new Map([["a", new Set(["spelling"])]]), introducedToday: 0, hasSentence: () => true };
+  // spelling of "a" was reviewed today, which buries its listening card only when both kinds are studied
+  assert.deepEqual(buildQueue(base).review.map((c) => c.id).sort(), ["a:spelling", "b:listening", "b:spelling"]);
+  const l = buildQueue({ ...base, kind: "listening" });
+  assert.deepEqual(l.review.map((c) => c.id).sort(), ["a:listening", "b:listening"]);
+  const s = buildQueue({ ...base, kind: "spelling" });
+  assert.deepEqual(s.review.map((c) => c.id).sort(), ["a:spelling", "b:spelling"]);
+});

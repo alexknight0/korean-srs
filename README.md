@@ -93,6 +93,12 @@ https://korean-srs.alexknight0.workers.dev.
   only after everything pending was sent. Full contract in `shared/api-contract.md`.
 * **Other Anki-like features**: undo (several steps, also offline), suspend word, "I know this" (marks known,
   suspends), bad sentence (drops it from the pool), extra new cards, stats, settings.
+* **Choose what to study**: All / Spelling / Listening on the review screen (website and Android), remembered per
+  device. The batch is requested with `kind=` for the chosen kind, and siblings are not buried in a single-kind
+  session. Offline, the saved cards are just filtered.
+* **Slang words Kiwi cannot segment** (e.g. 간지나다): when Kiwi does not find the target as a lemma, the generator
+  uses the `form` Gemini reports for the target, cuts it out of the sentence and checks every other word with Kiwi
+  (`cutForm`/`judgeWithForm` in `tools/kiwi-check.mjs`).
 * **Getting round the new-card limit**: the **Extra new cards** button adds `extra_new_step` (+10) to today's limit
   per press.
 
@@ -180,7 +186,7 @@ Not verified:
 * Cloudflare free-tier limits under real daily use.
 
 Known limitations:
-* Only 6 words have sentences; run `generate.mjs` when words become learning. Until then their listening cards are
+* Words need sentences before their listening card appears; run `generate.mjs --all-learning` when words become learning. Until then their listening cards are
   skipped (`needs_sentences` in the batch).
 * A permanently rejected event batch (HTTP 400) would block a client's queue.
 * Suspend, I know and Bad sentence need the network (they are queued offline) and are not undoable.

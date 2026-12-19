@@ -231,7 +231,7 @@ async function todayState(db, settings, now) {
   return { reviewedToday, extra, day, start };
 }
 
-export async function buildBatch(env, settings, limit = 30) {
+export async function buildBatch(env, settings, limit = 30, kind = null) {
   const db = env.DB;
   const now = Date.now();
   await refreshCache(env);
@@ -246,7 +246,7 @@ export async function buildBatch(env, settings, limit = 30) {
   const sentencesBy = await loadSentences(db, [...new Set(rows.filter((r) => r.kind === "listening").map((r) => r.lemma))]);
   const hasSentence = (lemma) => (sentencesBy.get(lemma) ?? []).some((s) => validateForServe(s, known));
   const cards = rows.map((r, i) => ({ ...r, order: i }));
-  const qd = buildQueue({ cards, now, settings, extraNew: today.extra, reviewedToday: today.reviewedToday, introducedToday, hasSentence });
+  const qd = buildQueue({ cards, now, settings, extraNew: today.extra, reviewedToday: today.reviewedToday, introducedToday, hasSentence, kind });
 
   const wanted = [...qd.learning, ...qd.review, ...qd.fresh].slice(0, limit);
   // Pool the hints are compared within: other words that are learning/known or already introduced.

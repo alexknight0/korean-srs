@@ -25,7 +25,9 @@ A device token is made by `POST /devices` from the website, shown once, stored h
 
 ## Review events and sync
 
-### `GET /sync/batch?limit=30&device=<label>` (device)
+### `GET /sync/batch?limit=30&device=<label>&kind=<spelling|listening>` (device)
+`kind` is optional. With it the batch holds only that kind of card (400 for any other value) and a word's sibling card is **not** buried, since the other kind is not being studied; without it both kinds are served with sibling burying.
+
 The cards to study now, in order: learning (due within 20 min, learn-ahead), review (due before the app day ends),
 then new cards up to the day's limit. `limit` 1-200 (default 30). Words whose spelling card was reviewed today have
 their listening card buried; a new word starts with spelling, listening opens once spelling is introduced; listening

@@ -2,7 +2,7 @@
 // the lemmasOf cases need the Kiwi model at KIWI_ROOT (default ~/projects/netflix-dual-subs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lemmasOf, checkSentence, judge } from '../kiwi-check.mjs';
+import { lemmasOf, checkSentence, judge, cutForm, judgeWithForm } from '../kiwi-check.mjs';
 
 const known = new Set(['나', '땅', '집', '있다']);
 
@@ -54,4 +54,35 @@ test('judge: at most one extra, target exactly once', () => {
   assert.equal(judge(['나', '삽', '파다', '심다'], { target: '삽', known: k, extras: ['파다', '심다'] }).ok, false);
   assert.match(judge(['삽', '삽', '나'], { target: '삽', known: k }).reason, /2 times/);
   assert.equal(judge(['나', '삽', '파다'], { target: '삽', known: k, extras: ['파다'] }).ok, true);
+});
+
+// Words Kiwi does not know (slang): the generator reports the target's form, it is cut out and the rest is checked.
+test('cutForm accepts only a form that occurs once and starts like the target', () => {
+  assert.equal(cutForm('그 청바지가 정말 간지나요.', '간지나', '간지나다'), '그 청바지가 정말  요.');
+  assert.equal(cutForm('그 청바지가 정말 간지나요.', '', '간지나다'), null);
+  assert.equal(cutForm('그 청바지가 정말 간지나요.', '멋져', '간지나다'), null, 'a different word is not accepted');
+  assert.equal(cutForm('그 청바지가 정말 예뻐요.', '간지나', '간지나다'), null, 'a form that is not in the text');
+  assert.equal(cutForm('간지나 간지나요', '간지나', '간지나다'), null, 'twice in the text');
+  assert.equal(cutForm('날씨가 추워요', '추워', '춥다'), '날씨가  요', 'irregular verbs share the first syllable sound');
+});
+
+test('judgeWithForm falls back to the cut text only when Kiwi misses the target', async () => {
+  const slang = new Set(['그', '청바지', '정말', '스타일']);
+  const text = '그 청바지가 정말 간지나요.';
+  const full = await lemmasOf(text);
+  const cut = await lemmasOf(cutForm(text, '간지나', '간지나다'));
+  const ok = judgeWithForm(full, cut, { target: '간지나다', known: slang });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.viaForm, true);
+  assert.deepEqual(ok.lemmas, ['간지나다', '그', '청바지', '정말']);
+  // every other word is still checked
+  const bad = judgeWithForm(full, cut, { target: '간지나다', known: new Set(['그', '정말']) });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /not known: 청바지/);
+  // no form reported: still rejected as before
+  assert.equal(judgeWithForm(full, null, { target: '간지나다', known: slang }).ok, false);
+  // Kiwi finds the target itself: the normal strict path is used
+  const direct = judgeWithForm(['나', '삽', '땅'], null, { target: '삽', known: new Set(['나', '땅']) });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.viaForm, undefined);
 });

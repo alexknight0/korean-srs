@@ -40,12 +40,16 @@ class Session(
     var state: SessionState = SessionState(),
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
+    /** Which cards to study: "all", "spelling" or "listening". Not saved here (the Device remembers it). */
+    var mode: String = "all"
+    private fun inMode(c: Card) = mode == "all" || c.kind == mode
+
     val pendingCount get() = state.events.size + state.ops.size
     val canUndo get() = state.history.isNotEmpty()
 
     /** The card to show now: the first queued card that is ready, else (learn-ahead) the soonest waiting one. */
     fun nextCard(now: Long): Card? {
-        val q = state.queue
+        val q = state.queue.filter(::inMode)
         q.firstOrNull { (it.localDue ?: 0L) <= now }?.let { return it }
         return q.minByOrNull { it.localDue ?: Long.MAX_VALUE }
     }
@@ -53,7 +57,7 @@ class Session(
     /** New / learning / review cards left in the queue. */
     fun counts(): QueueCounts {
         var n = 0; var l = 0; var r = 0
-        for (c in state.queue) when {
+        for (c in state.queue.filter(::inMode)) when {
             c.isNew -> n++
             c.state == 2 -> r++
             else -> l++

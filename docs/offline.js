@@ -37,17 +37,27 @@ export function reset() {
 
 export const pendingCount = () => S.events.length + S.ops.length;
 
-/** The card to show now: the first queued card that is ready, else (learn-ahead) the soonest waiting one. */
+/** Which cards to study: "all", "spelling" or "listening". Remembered on this device. */
+export const MODES = ["all", "spelling", "listening"];
+export function mode() {
+  const m = api.getPref("mode", "all");
+  return MODES.includes(m) ? m : "all";
+}
+export function setMode(m) { if (MODES.includes(m)) api.setPref("mode", m); }
+const inMode = (c) => mode() === "all" || c.kind === mode();
+
+/** The card to show now: the first queued card of the chosen kind that is ready, else (learn-ahead) the soonest waiting one. */
 export function nextCard(now = Date.now()) {
-  const ready = S.queue.find((c) => !c.localDue || c.localDue <= now);
+  const queue = S.queue.filter(inMode);
+  const ready = queue.find((c) => !c.localDue || c.localDue <= now);
   if (ready) return ready;
-  return S.queue.reduce((best, c) => (!best || c.localDue < best.localDue ? c : best), null);
+  return queue.reduce((best, c) => (!best || c.localDue < best.localDue ? c : best), null);
 }
 
 /** Counts for the header: new / learning / review cards left in the queue. */
 export function counts() {
   const c = { new: 0, learning: 0, review: 0 };
-  for (const card of S.queue) {
+  for (const card of S.queue.filter(inMode)) {
     if (card.isNew) c.new++;
     else if (card.state === 2) c.review++;
     else c.learning++;
@@ -166,7 +176,7 @@ export async function refill(limit = 30) {
   const f = await flush();
   if (!f.ok || pendingCount()) return { ok: false, error: f.error };
   try {
-    const b = await api.getBatch(limit);
+    const b = await api.getBatch(limit, mode() === "all" ? null : mode());
     S.meta = { now: b.now, day: b.day, settings: b.settings, counts: b.counts };
     S.queue = b.cards;
     save();

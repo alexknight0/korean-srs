@@ -57,6 +57,31 @@ export function judge(lemmas, { target, known, ignored = new Set(), extras = [] 
   };
 }
 
+// Kiwi does not know every word (slang, game terms such as 간지나다), and then it splits the target into
+// other lemmas so it is never found. For that case the generator reports `form`, the target exactly as written
+// in the sentence (e.g. 간지나 in 간지나요). The form is cut out of the text and Kiwi reads the rest, so every
+// OTHER word is still checked. Ending fragments Kiwi leaves behind after the cut are not words.
+const FRAGMENTS = new Set(['요', '니다', '습니다', '게', '네요']);
+const lead = (w) => [...w.normalize('NFD')].slice(0, 2).join('');
+
+/** The text with the reported form cut out, or null when the form is not a plausible spelling of the target:
+ *  it must occur exactly once in the text and start with the same first syllable (consonant + vowel) as the target. */
+export function cutForm(text, form, target) {
+  if (!form || form.length < 2 || !text.includes(form) || text.indexOf(form) !== text.lastIndexOf(form)) return null;
+  if (lead(form) !== lead(target)) return null;
+  return text.replace(form, ' ');
+}
+
+/** Judges a sentence. fullLemmas: Kiwi's lemmas of the whole text. cutLemmas: Kiwi's lemmas of the text with
+ *  the target's form cut out (or null). The normal check is used whenever Kiwi finds the target itself. */
+export function judgeWithForm(fullLemmas, cutLemmas, opts) {
+  const direct = judge(fullLemmas, opts);
+  if (fullLemmas.includes(opts.target) || !cutLemmas) return direct;
+  const rest = cutLemmas.filter((l) => !FRAGMENTS.has(l) && l !== opts.target);
+  const viaForm = judge([opts.target, ...rest], opts);
+  return { ...viaForm, viaForm: true };
+}
+
 export async function checkSentence({ text, target, known, ignored = new Set(), extras = [] }) {
   return judge(await lemmasOf(text), { target, known, ignored, extras });
 }

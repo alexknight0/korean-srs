@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { lemmasOfMany, judge } from './kiwi-check.mjs';
+import { lemmasOfMany, judgeWithForm, cutForm } from './kiwi-check.mjs';
 import { generate } from './gemini.mjs';
 import { synthesize, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
@@ -84,6 +84,9 @@ for (const w of todo) {
     const ask = Math.min(need - accepted.length + 3, MAX_POOL);
     const cands = await generate(w.lemma, w.english, knownSample, ask, accepted.map((a) => a.ko), lockedExtra, feedback);
     const lemmaLists = await lemmasOfMany(cands.map((c) => c.ko));
+    // Second reading with the reported form of the target cut out, for words Kiwi does not know (see kiwi-check.mjs).
+    const cuts = cands.map((c) => cutForm(c.ko, c.form, w.lemma));
+    const cutLists = await lemmasOfMany(cuts.map((t) => t ?? ''));
     const disallowedNow = new Set();
     console.log(`-- round ${round}: asked ${ask}, got ${cands.length}`);
     cands.forEach((c, i) => {
@@ -92,7 +95,7 @@ for (const w of todo) {
       if (seenKo.has(key)) verdict = { ok: false, lemmas: lemmaLists[i], disallowed: [], reason: 'duplicate' };
       else {
         const extras = c.extra && (!lockedExtra || lockedExtra === c.extra) ? [c.extra] : [];
-        verdict = judge(lemmaLists[i], { target: w.lemma, known, ignored, extras });
+        verdict = judgeWithForm(lemmaLists[i], cuts[i] ? cutLists[i] : null, { target: w.lemma, known, ignored, extras });
         if (verdict.ok && c.extra && !verdict.extra && !extras.length) verdict = { ...verdict, ok: false, reason: `second extra word ${c.extra}` };
         if (verdict.ok && c.ko.length > 120) verdict = { ...verdict, ok: false, reason: 'too long' };
       }
@@ -101,9 +104,9 @@ for (const w of todo) {
         accepted.push({ ko: c.ko, en: c.en, lemmas: verdict.lemmas, extra: verdict.extra });
         if (verdict.extra) lockedExtra = verdict.extra;
       } else if (verdict.ok) verdict = { ...verdict, ok: false, reason: 'valid but surplus (pool is full)' };
-      if (verdict.lemmas.includes(w.lemma)) everFoundTarget = true;
+      if (verdict.lemmas.includes(w.lemma) || verdict.viaForm) everFoundTarget = true;
       verdict.disallowed.forEach((d) => disallowedNow.add(d));
-      console.log(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${c.extra ? ` [extra ${c.extra}]` : ''}`);
+      console.log(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${c.extra ? ` [extra ${c.extra}]` : ''}${verdict.viaForm ? ` [target form ${c.form}]` : ''}`);
       console.log(`         lemmas: ${verdict.lemmas.join(' ')}${verdict.ok ? '' : `  <- ${verdict.reason}`}`);
     });
     feedback = [...disallowedNow];

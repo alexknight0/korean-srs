@@ -383,6 +383,14 @@ async function main() {
   const ids = r.data.cards.map((c) => c.id);
   check("a word whose spelling card was reviewed today has its listening card buried", !ids.includes("배:listening") && !ids.includes("별:listening"));
   check("a word whose spelling card was introduced before today has its listening card available as new", ids.includes("사과:listening") && r.data.cards.find((c) => c.id === "사과:listening").isNew);
+  // ---------- study only one kind ----------
+  const onlyL = await A.call("GET", "/sync/batch?limit=200&kind=listening");
+  const onlyS = await A.call("GET", "/sync/batch?limit=200&kind=spelling");
+  check("kind=listening serves only listening cards", onlyL.status === 200 && onlyL.data.cards.length > 0 && onlyL.data.cards.every((c) => c.kind === "listening"), JSON.stringify(onlyL.data.cards?.map((c) => c.id)));
+  check("kind=spelling serves only spelling cards", onlyS.status === 200 && onlyS.data.cards.length > 0 && onlyS.data.cards.every((c) => c.kind === "spelling"));
+  check("a kind filter does not bury the listening card of a word reviewed today", onlyL.data.cards.some((c) => c.id === "배:listening" || c.id === "별:listening"));
+  check("an unknown kind is rejected", (await A.call("GET", "/sync/batch?kind=audio")).status === 400);
+
   r = await A.call("GET", "/sync/batch?limit=200");
   const newLimit0 = r.data.counts;
   check("counts expose the new limit", newLimit0.new_limit === 10 && newLimit0.new_left >= 0, JSON.stringify(newLimit0));

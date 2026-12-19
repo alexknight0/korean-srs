@@ -185,6 +185,24 @@ function renderDone(area, dock) {
   );
 }
 
+/** Highlights the chosen card kind. */
+function updateMode() {
+  for (const b of document.querySelectorAll("#mode button")) b.setAttribute("aria-pressed", String(b.dataset.mode === off.mode()));
+}
+
+/** Switch between all / spelling only / listening only. The queue is refetched for that kind when online;
+ *  offline the saved cards are just filtered. */
+async function onMode(m) {
+  if (m === off.mode()) return;
+  off.setMode(m);
+  updateMode();
+  R.emptyChecked = false;
+  R.loading = true; renderReview();
+  await refill();
+  R.loading = false;
+  showCurrent();
+}
+
 async function onRefresh() {
   R.emptyChecked = true; // one check per empty queue, so a server with nothing for us cannot loop
   R.loading = true; renderReview();
@@ -353,6 +371,8 @@ function onBad() {
 }
 
 $("undo").addEventListener("click", onUndo);
+for (const b of document.querySelectorAll("#mode button")) b.addEventListener("click", () => onMode(b.dataset.mode));
+updateMode();
 $("bad").addEventListener("click", onBad);
 $("suspend").addEventListener("click", () => onWordAction("suspend"));
 $("know").addEventListener("click", () => onWordAction("known"));

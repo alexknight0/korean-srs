@@ -196,6 +196,8 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     page = open_app(ctx, base, errors)
     page.wait_for_selector("#typed", timeout=20000)
     dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight, bsw: document.body.scrollWidth})")
+    dims["wide"] = page.evaluate("[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 0.5 && e.offsetParent).map(e => e.tagName + '#' + e.id + '.' + e.className + ' ' + e.textContent.trim().slice(0, 12) + ' ' + Math.round(e.getBoundingClientRect().left) + '-' + Math.round(e.getBoundingClientRect().right)).slice(0, 6)")
+    dims["header"] = page.evaluate("[...document.querySelectorAll('header > *, #tabs a')].map(e => e.tagName + ' ' + Math.round(e.getBoundingClientRect().left) + '-' + Math.round(e.getBoundingClientRect().right))")
     check(dims["sw"] <= dims["iw"] and dims["bsw"] <= dims["iw"] and dims["sh"] <= dims["ih"], f"phone layout: no overflow or page scroll {dims}")
     box = page.eval_on_selector("#typed", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, r.left, r.right]; }")
     check(0 <= box[0] and box[1] <= 844 and 0 <= box[2] and box[3] <= 390, "phone layout: the type-in box is fully on screen")
@@ -421,6 +423,27 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     except Exception:
         revoked = True
     check(revoked, "a revoked device token is refused by the server")
+
+    # ---------------------------------------------------------------- choose what to study: all / spelling / listening
+    page.goto(base + "#review")
+    page.wait_for_selector("#mode")
+    batches = []
+    page.on("request", lambda r: batches.append(r.url) if "/sync/batch" in r.url else None)
+    page.click("#mode [data-mode=listening]")
+    page.wait_for_function("document.querySelector('#mode [data-mode=listening]').getAttribute('aria-pressed') === 'true'")
+    page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
+    check(any("kind=listening" in u for u in batches), f"choosing Listening asks the server for listening cards only {batches}")
+    check(page.locator("#typed").count() == 0, "Listening mode never shows a spelling card")
+    page.click("#mode [data-mode=spelling]")
+    page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
+    check(any("kind=spelling" in u for u in batches), "choosing Spelling asks the server for spelling cards only")
+    check(page.locator("#play").count() == 0, "Spelling mode never shows a listening card")
+    page.reload()
+    page.wait_for_selector("#mode")
+    check(page.get_attribute("#mode [data-mode=spelling]", "aria-pressed") == "true", "the chosen mode is remembered after a reload")
+    page.click("#mode [data-mode=all]")
+    page.wait_for_function("document.querySelector('#mode [data-mode=all]').getAttribute('aria-pressed') === 'true'")
+    page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
 
     # ---------------------------------------------------------------- unreachable server with saved cards
     page.goto(base + "#review")

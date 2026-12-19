@@ -23,8 +23,8 @@ const SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { ko: { type: 'string' }, en: { type: 'string' }, extra: { type: 'string' } },
-        required: ['ko', 'en', 'extra'],
+        properties: { ko: { type: 'string' }, en: { type: 'string' }, form: { type: 'string' }, extra: { type: 'string' } },
+        required: ['ko', 'en', 'form', 'extra'],
       },
     },
   },
@@ -43,6 +43,7 @@ export function buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedba
     '- Use polite 요 endings (해요체) or 합쇼체 (-ㅂ니다). Never 반말: the text-to-speech reads 반말 as a question.',
     '- Each sentence must be a different situation; vary subject, tense, and sentence type.',
     '- Give a natural English translation in `en`.',
+    `- In \`form\` write the target word exactly as it appears in the sentence, copied character for character, without particles or sentence endings where possible (for example 간지나 for 간지나요, 삽 for 삽이). It must occur exactly once in \`ko\`.`,
   ];
   if (allowExtra) {
     lines.push(`- This one word outside the list is allowed because ${target} is almost always used with it: ${allowExtra}. Put it in \`extra\` when you use it; otherwise \`extra\` is "".`);
@@ -78,5 +79,5 @@ export async function generate(target, gloss, knownSample, n = 10, avoid = [], a
   const parsed = JSON.parse(res.output_text);
   return (parsed.sentences || [])
     .filter((s) => s && typeof s.ko === 'string' && typeof s.en === 'string' && s.ko.trim() && s.en.trim())
-    .map((s) => ({ ko: s.ko.trim(), en: s.en.trim(), ...(s.extra && s.extra.trim() ? { extra: s.extra.trim() } : {}) }));
+    .map((s) => ({ ko: s.ko.trim(), en: s.en.trim(), form: typeof s.form === 'string' ? s.form.trim() : '', ...(s.extra && s.extra.trim() ? { extra: s.extra.trim() } : {}) }));
 }

@@ -59,7 +59,9 @@ async function route(request, env, url, cors, identity) {
 
   if (pathname === "/sync/batch" && method === "GET") {
     const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 30, 1), 200);
-    return json(await buildBatch(env, await getSettings(db), limit), 200, cors);
+    const kind = url.searchParams.get("kind");
+    if (kind !== null && kind !== "spelling" && kind !== "listening") throw new HttpError(400, "kind must be spelling or listening");
+    return json(await buildBatch(env, await getSettings(db), limit, kind), 200, cors);
   }
 
   if (pathname === "/sync/reviews" && method === "POST") {
