@@ -1,0 +1,496 @@
+// Integration tests: runs the real Worker with `wrangler dev --local` (simulated D1 and R2) and checks it
+// over HTTP. A fake Google serves the public keys (so Firebase tokens can be signed here) and a FAKE vocab
+// API (node:http) stands in for the real one: it records every call, and nothing here ever reaches the
+// real vocab API. Instance A has VOCAB_WRITE=on, instance B has it off. Usage: node test/run.mjs
+import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { createServer as netServer } from "node:net";
+import { generateKeyPairSync, createSign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { replay } from "../src/fsrs.js";
+import { DEFAULTS } from "../src/settings.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const TOKEN = "test-token-123";
+const VOCAB_TOKEN = "fake-vocab-token";
+const PROJECT = "dual-subs-2b0407";
+const MIN = 60_000, DAY = 86_400_000;
+
+let failures = 0, checks = 0;
+function check(name, ok, detail = "") {
+  checks++;
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `  ${detail}`}`);
+}
+
+const freePort = () => new Promise((res) => { const s = netServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); });
+
+// ---------- fake Google ----------
+function makeKey(kid) {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  return { kid, privateKey, jwk: { ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" } };
+}
+const goodKey = makeKey("good");
+const otherKey = makeKey("other");
+const b64 = (o) => Buffer.from(typeof o === "string" ? o : JSON.stringify(o)).toString("base64url");
+function firebaseToken(overrides = {}, { key = goodKey, kid = "good" } = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = { aud: PROJECT, iss: `https://securetoken.google.com/${PROJECT}`, sub: "uid1", iat: now - 5, exp: now + 3600,
+    email: "octopus0246@gmail.com", email_verified: true, ...overrides };
+  const head = b64({ alg: "RS256", kid, typ: "JWT" });
+  const body = b64(payload);
+  const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(key.privateKey).toString("base64url");
+  return `${head}.${body}.${sig}`;
+}
+const jwksPort = await freePort();
+const jwks = createServer((req, res) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ keys: [goodKey.jwk] })); }).listen(jwksPort, "127.0.0.1");
+
+// ---------- fake vocab API ----------
+function makeVocab() {
+  const v = { rows: new Map(), ver: 1, calls: [], port: 0 };
+  v.set = (lemma, status) => { v.ver++; v.rows.set(lemma, { status, ver: v.ver }); };
+  v.puts = () => v.calls.filter((c) => c.method === "PUT");
+  v.server = createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      v.calls.push({ method: req.method, path: url.pathname, query: url.search, auth: req.headers.authorization, body: body ? JSON.parse(body) : null });
+      res.setHeader("Content-Type", "application/json");
+      if (req.method === "GET" && url.pathname === "/effective") {
+        const since = url.searchParams.get("since");
+        const rows = [...v.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
+          .map(([lemma, r]) => ({ lemma, status: r.status, via: "explicit" }));
+        return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: v.ver, rules: 1 }));
+      }
+      const m = url.pathname.match(/^\/words\/(.+)$/);
+      if (req.method === "PUT" && m) {
+        const b = JSON.parse(body);
+        v.set(decodeURIComponent(m[1]), b.status);
+        return res.end(JSON.stringify({ applied: true }));
+      }
+      res.statusCode = 404; res.end("{}");
+    });
+  });
+  return v;
+}
+
+// ---------- Worker instances ----------
+const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
+const procs = [];
+async function startInstance(name, write) {
+  const vocab = makeVocab();
+  vocab.port = await freePort();
+  vocab.server.listen(vocab.port, "127.0.0.1");
+  const port = await freePort();
+  const dir = join(state, name);
+  execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "korean-srs", "--local", "--persist-to", dir], { cwd: root, stdio: "pipe" });
+  const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", dir, "--test-scheduled",
+    "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", `VOCAB_API_TOKEN:${VOCAB_TOKEN}`,
+    "--var", `VOCAB_API:http://127.0.0.1:${vocab.port}`, "--var", `VOCAB_WRITE:${write}`, "--var", "VOCAB_VIA:fetch"],
+  { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  let log = "";
+  dev.stdout.on("data", (d) => (log += d));
+  dev.stderr.on("data", (d) => (log += d));
+  procs.push(dev);
+  const inst = { name, port, base: `http://127.0.0.1:${port}`, vocab, log: () => log };
+  for (let i = 0; i < 120; i++) {
+    try { if ((await fetch(`${inst.base}/health`)).ok) break; } catch { /* not yet */ }
+    await new Promise((r) => setTimeout(r, 500));
+    if (i === 119) throw new Error(`Worker ${name} did not start:\n${log}`);
+  }
+  inst.call = async (method, path, { token = TOKEN, body, raw, headers = {} } = {}) => {
+    const res = await fetch(inst.base + path, {
+      method,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: raw ?? (body ? JSON.stringify(body) : undefined),
+    });
+    const buf = Buffer.from(await res.arrayBuffer());
+    let data = null;
+    try { data = JSON.parse(buf.toString()); } catch { /* audio */ }
+    return { status: res.status, data, buf, headers: res.headers };
+  };
+  return inst;
+}
+
+function cleanup() {
+  for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
+  jwks.close();
+  rmSync(state, { recursive: true, force: true });
+}
+
+let seq = 0;
+const eid = () => `ev-${Date.now().toString(36)}-${++seq}`;
+const rev = (cardId, at, rating = 3, extra = {}) => ({ id: eid(), cardId, at, rating, ...extra });
+const und = (cardId, at, undoes) => ({ id: eid(), cardId, kind: "undo", undoes, at });
+
+async function main() {
+  const A = await startInstance("A", "on");
+  const B = await startInstance("B", "off");
+  const now = Date.now();
+
+  // ---------- access ----------
+  check("health needs no sign-in", (await A.call("GET", "/health", { token: null })).status === 200);
+  check("no token is 401", (await A.call("GET", "/stats", { token: null })).status === 401);
+  check("wrong token is 401", (await A.call("GET", "/stats", { token: "nope" })).status === 401);
+  check("firebase token from the allowed account works", (await A.call("GET", "/stats", { token: firebaseToken() })).status === 200);
+  check("firebase token for another email is 403", (await A.call("GET", "/stats", { token: firebaseToken({ email: "x@example.com" }) })).status === 403);
+  check("forged signature is 401", (await A.call("GET", "/stats", { token: firebaseToken({}, { key: otherKey }) })).status === 401);
+  check("expired firebase token is 401", (await A.call("GET", "/stats", { token: firebaseToken({ exp: Math.floor(Date.now() / 1000) - 10 }) })).status === 401);
+
+  // ---------- devices ----------
+  const fb = firebaseToken();
+  let r = await A.call("POST", "/devices", { token: fb, body: { label: "pixel" } });
+  const dev1 = r.data;
+  check("create a device token (once)", r.status === 200 && dev1.token.startsWith("mlm_") && dev1.token.length > 40, JSON.stringify(r.data));
+  check("device token reaches /stats, /settings GET, /sync/batch", (await A.call("GET", "/stats", { token: dev1.token })).status === 200
+    && (await A.call("GET", "/settings", { token: dev1.token })).status === 200 && (await A.call("GET", "/sync/batch", { token: dev1.token })).status === 200);
+  check("device token cannot reach /devices, /admin, PUT /settings",
+    (await A.call("GET", "/devices", { token: dev1.token })).status === 403
+    && (await A.call("POST", "/devices", { token: dev1.token })).status === 403
+    && (await A.call("GET", "/admin/pool", { token: dev1.token })).status === 403
+    && (await A.call("PUT", "/settings", { token: dev1.token, body: { new_per_day: 5 } })).status === 403);
+  check("admin needs the API token (firebase is 403)", (await A.call("GET", "/admin/pool", { token: fb })).status === 403);
+  r = await A.call("GET", "/devices", { token: fb });
+  check("devices list never shows the token or its hash", r.status === 200 && r.data.devices.length === 1 && !JSON.stringify(r.data).includes(dev1.token) && !("token_hash" in r.data.devices[0]));
+  r = await A.call("POST", "/devices", { token: fb, body: { label: "old" } });
+  const dev2 = r.data;
+  r = await A.call("DELETE", `/devices/${dev2.id}`, { token: fb });
+  check("revoke a device", r.status === 200);
+  check("a revoked device token is 401", (await A.call("GET", "/stats", { token: dev2.token })).status === 401);
+  check("a made-up device token is 401", (await A.call("GET", "/stats", { token: "mlm_" + "x".repeat(43) })).status === 401);
+
+  // ---------- settings ----------
+  r = await A.call("GET", "/settings");
+  check("default settings", r.data.settings.new_per_day === 10 && r.data.settings.known_threshold === 21 && r.data.settings.day_start_hour === 4 && r.data.settings.timezone === "Australia/Brisbane");
+  check("bad setting values are 400", (await A.call("PUT", "/settings", { body: { new_per_day: -1 } })).status === 400
+    && (await A.call("PUT", "/settings", { body: { nope: 1 } })).status === 400);
+
+  // ---------- seed words / sentences / vocab ----------
+  for (const w of ["나", "있다", "좋다", "책", "집", "물", "가다", "먹다"]) A.vocab.set(w, "known");
+  const words = [
+    ["삽", "shovel"], ["파다", "to dig"], ["고르다", "to choose, pick"], ["선택하다", "to choose (formal)"],
+    ["사과", "apple"], ["배", "pear"], ["별", "star"], ["달", "moon"],
+    ["책", "book"], ["집", "house"], ["물", "water"],
+  ];
+  r = await A.call("POST", "/admin/words", { body: { words: words.map(([lemma, english]) => ({ lemma, english, origin: `${lemma} origin`, deck: "test" })) } });
+  check("admin words upsert", r.status === 200 && r.data.words === 11, JSON.stringify(r.data));
+  check("admin words reject a bad lemma", (await A.call("POST", "/admin/words", { body: { words: [{ lemma: "a:b", english: "x" }] } })).status === 400);
+  const sent = (id, lemma, lemmas, extras) => ({ id, lemma, ko: `${id} 문장`, en: `${id} sentence`, lemmas, extras, voice: "Leda" });
+  r = await A.call("POST", "/admin/sentences", { body: { sentences: [
+    sent("sa1", "삽", ["삽", "나", "책", "있다"]), sent("sa2", "삽", ["삽", "나", "물", "좋다"]), sent("sa3", "삽", ["삽", "집", "가다", "책"]),
+    sent("sbad", "삽", ["삽", "나", "미지"]), // 미지 unknown: not servable
+    sent("sx1", "파다", ["파다", "삽", "나"], ["삽"]), // extras allows the unknown word 삽
+    sent("sn1", "사과", ["사과", "먹다"]), sent("sn2", "배", ["배", "먹다"]),
+  ] } });
+  check("admin sentences stored", r.status === 200 && r.data.stored === 7, JSON.stringify(r.data));
+  check("sentence with 2 extras is 400", (await A.call("POST", "/admin/sentences", { body: { sentences: [sent("e2", "삽", ["삽", "a", "b"], ["a", "b"])] } })).status === 400);
+  check("sentence without its target in lemmas is 400", (await A.call("POST", "/admin/sentences", { body: { sentences: [sent("e3", "삽", ["나"])] } })).status === 400);
+  check("sentence with non-string lemmas is 400", (await A.call("POST", "/admin/sentences", { body: { sentences: [{ ...sent("e4", "삽", ["삽"]), lemmas: ["삽", 3] }] } })).status === 400);
+  check("sentence extra not in lemmas is 400", (await A.call("POST", "/admin/sentences", { body: { sentences: [sent("e5", "삽", ["삽"], ["zz"])] } })).status === 400);
+
+  // audio
+  const mp3 = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
+  check("audio for a missing sentence is 404", (await A.call("PUT", "/admin/audio/nope", { raw: mp3 })).status === 404);
+  for (const id of ["sa1", "sa2", "sa3", "sbad", "sx1", "sn1", "sn2"]) {
+    r = await A.call("PUT", `/admin/audio/${id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+    if (r.status !== 200) check(`audio upload ${id}`, false, JSON.stringify(r.data));
+  }
+  r = await A.call("GET", "/audio/sa1");
+  check("audio served with auth", r.status === 200 && r.buf.equals(mp3) && /private/.test(r.headers.get("cache-control")), `${r.status}`);
+  r = await A.call("GET", "/audio/sa1", { headers: { Range: "bytes=10-19" } });
+  check("audio Range request is 206 with the right bytes", r.status === 206 && r.buf.equals(mp3.subarray(10, 20)) && r.headers.get("content-range") === "bytes 10-19/1000", `${r.status} ${r.headers.get("content-range")}`);
+  r = await A.call("GET", "/audio/sa1", { headers: { Range: "bytes=990-" } });
+  check("open-ended Range", r.status === 206 && r.buf.length === 10);
+  check("audio needs sign-in", (await A.call("GET", "/audio/sa1", { token: null })).status === 401);
+  check("device token can fetch audio", (await A.call("GET", "/audio/sa1", { token: dev1.token })).status === 200);
+
+  r = await A.call("POST", "/admin/vocab-refresh");
+  check("vocab cache refresh (full) reads the fake", r.data.refreshed && r.data.rows === 8, JSON.stringify(r.data));
+  check("vocab calls carry the configured token and only go to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+  r = await A.call("GET", "/admin/vocab-snapshot");
+  check("vocab snapshot lists known words", r.data.known.includes("책") && r.data.known.length === 8);
+
+  // ---------- helpers for state ----------
+  const Y = now - DAY; // 'yesterday': a different app day from today
+  // Introduces a word's cards before today: spelling and listening, two Goods each, so both are in review state.
+  async function introduce(lemma, { listening = true, spelling = true } = {}) {
+    const evs = [];
+    for (const [kind, on] of [["spelling", spelling], ["listening", listening]]) {
+      if (!on) continue;
+      evs.push(rev(`${lemma}:${kind}`, Y - 2 * DAY, 3), rev(`${lemma}:${kind}`, Y - 2 * DAY + 11 * MIN, 3));
+    }
+    const res = await A.call("POST", "/sync/reviews", { body: { events: evs } });
+    if (res.status !== 200) throw new Error(`introduce ${lemma}: ${JSON.stringify(res.data)}`);
+    return res.data;
+  }
+
+  // Known words that stay known: both listening/spelling cards carry a long review history (stability far above 21 days),
+  // so the app's own known/learning decision leaves them alone. Returns the reps of each card.
+  const reps = {};
+  async function introduceKnown(lemma) {
+    const offs = [0, 11 * MIN, 2 * DAY + 11 * MIN, 13 * DAY + 11 * MIN, 113 * DAY];
+    const evs = ["spelling", "listening"].flatMap((k) => offs.map((o) => rev(`${lemma}:${k}`, now - 3 * DAY - (offs[4] - o), 3)));
+    const res = await A.call("POST", "/sync/reviews", { body: { events: evs } });
+    for (const c of res.data.cards) reps[c.id] = c.reps;
+    if (res.data.statusChanges.length) throw new Error(`introduceKnown changed status ${JSON.stringify(res.data.statusChanges)}`);
+  }
+
+  // ---------- FSRS: replay equality, idempotence, out-of-order, learning steps ----------
+  const c1 = "사과:spelling";
+  const e1 = rev(c1, now - 5 * DAY, 1);
+  const e2 = rev(c1, now - 5 * DAY + 3 * MIN, 3);
+  const e3 = rev(c1, now - 3 * DAY, 3);
+  r = await A.call("POST", "/sync/reviews", { body: { events: [e3, e1] } }); // out of order, third before second
+  check("events applied", r.data.applied.length === 2 && r.data.duplicate.length === 0);
+  r = await A.call("POST", "/sync/reviews", { body: { events: [e2, e3, e1] } });
+  check("idempotent: the same ids again change nothing", r.data.applied.length === 1 && r.data.duplicate.length === 2, JSON.stringify(r.data));
+  const row = r.data.cards.find((c) => c.id === c1);
+  const expected = replay([e1, e2, e3].map((e) => ({ ...e, kind: "review", received_at: 0 })), DEFAULTS);
+  check("card state equals a replay of the whole log after out-of-order and duplicate submission",
+    row.due === expected.due && Math.abs(row.stability - expected.stability) < 1e-9 && row.reps === expected.reps && row.state === expected.state,
+    `${JSON.stringify(row)} vs ${expected.due} ${expected.stability}`);
+  const againOnly = await A.call("POST", "/sync/reviews", { body: { events: [rev("배:spelling", now - 3 * MIN, 1)] } });
+  check("learning step: Again -> due in about 1 minute", Math.abs(againOnly.data.cards[0].due - (now - 3 * MIN) - MIN) < 5000, JSON.stringify(againOnly.data.cards[0]));
+  const goodNew = await A.call("POST", "/sync/reviews", { body: { events: [rev("별:spelling", now - 3 * MIN, 3)] } });
+  check("learning step: Good on a new card -> due in about 10 minutes", Math.abs(goodNew.data.cards[0].due - (now - 3 * MIN) - 10 * MIN) < 5000, JSON.stringify(goodNew.data.cards[0]));
+  check("a card response carries previews for good and again", goodNew.data.cards[0].preview.good.due > goodNew.data.cards[0].preview.again.due);
+  check("a bad rating is 400", (await A.call("POST", "/sync/reviews", { body: { events: [{ id: "bad-1", cardId: c1, rating: 2, at: now }] } })).status === 400);
+  check("unknown card is reported as rejected", (await A.call("POST", "/sync/reviews", { body: { events: [rev("nope:spelling", now)] } })).data.rejected.length === 1);
+
+  // ---------- multi-step undo ----------
+  const cu = "달:spelling";
+  const u1 = rev(cu, now - 4 * DAY), u2 = rev(cu, now - 4 * DAY + 11 * MIN), u3 = rev(cu, now - 2 * DAY);
+  await A.call("POST", "/sync/reviews", { body: { events: [u1, u2, u3] } });
+  r = await A.call("POST", "/sync/reviews", { body: { events: [und(cu, now - 1000, u3.id), und(cu, now - 900, u2.id)] } });
+  check("two undos step the card back", r.data.cards[0].reps === 1 && r.data.cards[0].state === 1, JSON.stringify(r.data.cards[0]));
+  // the third undo arrives later, from an offline device: its `at` is older than the earlier undos
+  r = await A.call("POST", "/sync/reviews", { body: { events: [und(cu, now - 5000, u1.id)] } });
+  check("3 reviews, 3 undos -> the card is new again (offline undo with an old time)", r.data.cards[0].state === 0 && r.data.cards[0].reps === 0 && r.data.cards[0].due === null, JSON.stringify(r.data.cards[0]));
+  const undoOfUndo = und(cu, now - 40, "undo-target-x");
+  await A.call("POST", "/sync/reviews", { body: { events: [undoOfUndo] } });
+  r = await A.call("POST", "/sync/reviews", { body: { events: [und(cu, now - 30, undoOfUndo.id)] } });
+  check("undo of an undo is rejected (named in `rejected`)", r.data.rejected.length === 1 && /undo/.test(r.data.rejected[0].reason), JSON.stringify(r.data));
+  const ue = rev(cu, now - 2000);
+  await A.call("POST", "/sync/reviews", { body: { events: [und(cu, now - 1500, ue.id)] } }); // undo first
+  r = await A.call("POST", "/sync/reviews", { body: { events: [ue] } }); // then the review it cancels arrives
+  check("an undo that arrives before its review still cancels it", r.data.cards[0].state === 0, JSON.stringify(r.data.cards[0]));
+
+  // ---------- hints ----------
+  // Hints are compared within the pool of introduced/learning/known words: introduce 선택하다 first.
+  await A.call("POST", "/sync/reviews", { body: { events: [rev("선택하다:spelling", now - 4 * MIN, 3)] } });
+  r = await A.call("GET", "/sync/batch?limit=200");
+  const byId = Object.fromEntries(r.data.cards.map((c) => [c.id, c]));
+  const choose = byId["고르다:spelling"];
+  check("a spelling card whose gloss overlaps an introduced word carries a hint",
+    choose && choose.prompt.hint, JSON.stringify(choose?.prompt));
+  if (choose?.prompt.hint) {
+    const sh = choose.prompt.hint.shown[0];
+    check("hint pattern shows only the chosen syllable", choose.prompt.hint.pattern.split(" ").filter((x) => x !== "_").length === choose.prompt.hint.shown.length);
+    check("the shown syllable differs from the confusable word at that position", [..."고르다"][sh] !== [..."선택하다"][sh] || sh >= 4);
+  }
+  check("a word with no similar gloss has no hint", byId["삽:spelling"].prompt.hint === null && byId["사과:spelling"].prompt.hint === null);
+  const again = await A.call("GET", "/sync/batch?limit=200");
+  check("the hint is stable across refreshes", JSON.stringify(again.data.cards.find((c) => c.id === choose.id).prompt.hint) === JSON.stringify(choose.prompt.hint));
+
+  // ---------- sentence serving ----------
+  await introduce("삽");
+  await introduce("파다", { listening: true });
+  for (const k of ["책", "집", "물"]) await introduceKnown(k);
+  r = await A.call("GET", "/sync/batch?limit=200");
+  const lis = r.data.cards.find((c) => c.id === "삽:listening");
+  check("a listening card is served with sentence, audio url and previews", lis && /^sa[123]$/.test(lis.prompt.sentenceId) && lis.prompt.audioUrl === `/audio/${lis.prompt.sentenceId}` && lis.prompt.ko && lis.prompt.en && lis.preview.good, JSON.stringify(lis));
+  // (Again keeps a card in relearning, so it keeps being served in the loops below.)
+  check("the unknown-lemma sentence is never served", !["sbad"].includes(lis?.prompt.sentenceId));
+  const pk = r.data.cards.find((c) => c.id === "파다:listening");
+  check("a sentence with an allowed extra word is served", pk && pk.prompt.sentenceId === "sx1", JSON.stringify(pk?.prompt));
+
+  // no repeat until the pool is exhausted, then a new cycle
+  const served = [];
+  for (let i = 0; i < 4; i++) {
+    const b = await A.call("GET", "/sync/batch?limit=200");
+    const c = b.data.cards.find((x) => x.id === "삽:listening");
+    served.push(c.prompt.sentenceId);
+    const done = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - (10 - i) * MIN, 1, { sentenceId: c.prompt.sentenceId })] } });
+    if (done.status !== 200) check("review with sentence", false, JSON.stringify(done.data));
+  }
+  check("no sentence repeats until the pool (3 valid) is used up", new Set(served.slice(0, 3)).size === 3, served.join(","));
+  check("then a new cycle starts without repeating the previous one", served[3] !== served[2], served.join(","));
+  check("the invalid sentence was never served", !served.includes("sbad"));
+
+  // serve-time revalidation: 물 falls out of the known set -> sa2 (needs 물) is dropped
+  A.vocab.set("물", "unknown");
+  await A.call("POST", "/admin/vocab-refresh");
+  const after = [];
+  for (let i = 0; i < 6; i++) {
+    const b = await A.call("GET", "/sync/batch?limit=200");
+    const c = b.data.cards.find((x) => x.id === "삽:listening");
+    if (!c) { after.push("(none)"); break; }
+    after.push(c.prompt.sentenceId);
+    await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - (4 - i * 0.1) * MIN, 1, { sentenceId: c.prompt.sentenceId })] } });
+  }
+  check("revalidation drops a sentence when its other word leaves the known set", after.length > 0 && !after.includes("sa2") && after.every((x) => ["sa1", "sa3"].includes(x)), after.join(","));
+  A.vocab.set("물", "known");
+  await A.call("POST", "/admin/vocab-refresh");
+
+  // bad sentence removed
+  r = await A.call("POST", "/sentences/sa1/bad", { token: dev1.token });
+  check("mark a sentence bad", r.status === 200);
+  const afterBad = [];
+  for (let i = 0; i < 4; i++) {
+    const b = await A.call("GET", "/sync/batch?limit=200");
+    const c = b.data.cards.find((x) => x.id === "삽:listening");
+    afterBad.push(c?.prompt.sentenceId);
+    if (c) await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - (3 - i * 0.1) * MIN, 1, { sentenceId: c.prompt.sentenceId })] } });
+  }
+  check("a bad sentence is never served again", afterBad.length && !afterBad.includes("sa1"), afterBad.join(","));
+  check("marking a missing sentence is 404", (await A.call("POST", "/sentences/none/bad")).status === 404);
+
+  // ---------- passive credit ----------
+  // 삽 listening sentences: sa2 (물), sa3 (집, 가다, 책). Use fresh passive history: 집 and 책 and 물 each have reps 2.
+  const base = { 책: reps["책:listening"], 집: reps["집:listening"], 물: reps["물:listening"] };
+  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 60_000, 3, { sentenceId: "sa3" })] } });
+  const cardsAfter = Object.fromEntries(r.data.cards.map((c) => [c.id, c]));
+  check("Good listening review credits the other known words with introduced listening cards (passive, once)",
+    cardsAfter["집:listening"]?.reps === base.집 + 1 && cardsAfter["책:listening"]?.reps === base.책 + 1 && !cardsAfter["가다:listening"], JSON.stringify(r.data.cards.map((c) => [c.id, c.reps])));
+  const parentGood = r.data.applied[0];
+  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 50_000, 3, { sentenceId: "sa3" })] } });
+  check("passive credit is capped at one per card per day", !r.data.cards.some((c) => c.id === "집:listening" || c.id === "책:listening"), JSON.stringify(r.data.cards.map((c) => c.id)));
+  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 40_000, 1, { sentenceId: "sa3" })] } });
+  check("Again only changes the target card (default)", r.data.cards.length === 1 && r.data.cards[0].id === "삽:listening");
+  // undo of the first credited review takes the passive credit back
+  r = await A.call("POST", "/sync/reviews", { body: { events: [und("삽:listening", now - 30_000, parentGood)] } });
+  check("undoing a review also removes the passive credit it gave", r.data.cards.some((c) => c.id === "집:listening" && c.reps === base.집) && r.data.cards.some((c) => c.id === "책:listening" && c.reps === base.책), JSON.stringify(r.data.cards.map((c) => [c.id, c.reps])));
+  // with the setting on, Again also gives passive Again (once per day), the cap having been freed by the undo
+  await A.call("PUT", "/settings", { body: { lose_credit_for_all_words: true } });
+  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 20_000, 1, { sentenceId: "sa3" })] } });
+  check("with lose_credit_for_all_words, Again also hits the other known words",
+    r.data.cards.some((c) => c.id === "집:listening") && r.data.cards.some((c) => c.id === "책:listening"), JSON.stringify(r.data.cards.map((c) => c.id)));
+  await A.call("PUT", "/settings", { body: { lose_credit_for_all_words: false } });
+  // passive never introduces a new card
+  r = await A.call("POST", "/admin/words", { body: { words: [{ lemma: "먹다", english: "to eat" }] } });
+  A.vocab.set("먹다", "known");
+  await A.call("POST", "/admin/sentences", { body: { sentences: [sent("sp1", "삽", ["삽", "먹다", "나"])] } });
+  await A.call("PUT", "/admin/audio/sp1", { raw: mp3 });
+  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 10_000, 3, { sentenceId: "sp1" })] } });
+  check("passive credit never introduces a card (먹다 listening stays new)", !r.data.cards.some((c) => c.id === "먹다:listening"));
+
+  // ---------- burying, new limit, extra-new ----------
+  r = await A.call("GET", "/sync/batch?limit=200");
+  const ids = r.data.cards.map((c) => c.id);
+  check("a word whose spelling card was reviewed today has its listening card buried", !ids.includes("배:listening") && !ids.includes("별:listening"));
+  check("a word whose spelling card was introduced before today has its listening card available as new", ids.includes("사과:listening") && r.data.cards.find((c) => c.id === "사과:listening").isNew);
+  r = await A.call("GET", "/sync/batch?limit=200");
+  const newLimit0 = r.data.counts;
+  check("counts expose the new limit", newLimit0.new_limit === 10 && newLimit0.new_left >= 0, JSON.stringify(newLimit0));
+  // use up what is left of today's limit with fresh words
+  const extra = Array.from({ length: 25 }, (_, i) => ({ lemma: `신${i}`, english: `fresh${i}` }));
+  await A.call("POST", "/admin/words", { body: { words: extra } });
+  const left = (await A.call("GET", "/sync/batch?limit=200")).data.counts.new_left;
+  const fresh1 = (await A.call("GET", "/sync/batch?limit=200")).data.cards.filter((c) => c.isNew).slice(0, left);
+  r = await A.call("POST", "/sync/reviews", { body: { events: fresh1.map((c, i) => rev(c.id, now - 1000 + i, 3)) } });
+  r = await A.call("GET", "/sync/batch?limit=200");
+  check("when today's limit is used up, no new card is offered", r.data.counts.new_left === 0 && !r.data.cards.some((c) => c.isNew), JSON.stringify(r.data.counts));
+  const before = r.data.counts.introduced_today;
+  r = await A.call("POST", "/cards/extra-new", { body: {} });
+  check("extra-new adds the default step (10)", r.status === 200 && r.data.extra === 10, JSON.stringify(r.data));
+  r = await A.call("GET", "/sync/batch?limit=200");
+  check("after extra-new more new cards appear (at most the extra)", r.data.counts.new_left === 10 && r.data.cards.filter((c) => c.isNew).length === 10 && r.data.counts.introduced_today === before, JSON.stringify(r.data.counts));
+  await A.call("POST", "/cards/extra-new", { body: { n: 5 } });
+  check("extra-new accumulates", (await A.call("GET", "/sync/batch?limit=200")).data.counts.extra_new_today === 15);
+  check("extra-new rejects nonsense", (await A.call("POST", "/cards/extra-new", { body: { n: 0 } })).status === 400);
+
+  // ---------- known/learning hysteresis and vocab writes ----------
+  const D = DAY;
+  // Chains of Good reviews; the last one lands just before now. offsets in ms from the start.
+  const chain = (cardId, offsets) => {
+    const last = offsets[offsets.length - 1];
+    return offsets.map((o) => rev(cardId, now - 2000 - (last - o), 3));
+  };
+  const low = [0, 11 * MIN, 2 * D + 11 * MIN];                     // 3 goods: stability ~11 (< 14)
+  const mid = [0, 11 * MIN, 2 * D + 11 * MIN, 4 * D + 11 * MIN];   // 4th after only 2 days: ~19.5 (between 14 and 21)
+  const high = [0, 11 * MIN, 2 * D + 11 * MIN, 13 * D + 11 * MIN]; // ~46 (>= 21)
+  const wordsH = ["승", "강", "봄", "산", "섬"].map((lemma) => ({ lemma, english: `h-${lemma}` }));
+  await A.call("POST", "/admin/words", { body: { words: wordsH } });
+  const submitBoth = (lemma, ch1, ch2) => A.call("POST", "/sync/reviews", { body: { events: [...chain(`${lemma}:spelling`, ch1), ...chain(`${lemma}:listening`, ch2)] } });
+  const putsFor = (lemma) => A.vocab.puts().filter((c) => decodeURIComponent(c.path) === `/words/${lemma}`);
+
+  A.vocab.set("승", "learning"); await A.call("POST", "/admin/vocab-refresh");
+  r = await submitBoth("승", low, high);
+  check("hysteresis: one card below the known level -> stays learning (no write)", putsFor("승").length === 0, JSON.stringify(putsFor("승")));
+  r = await submitBoth("승", low, high); // nothing new: duplicates
+  r = await A.call("POST", "/sync/reviews", { body: { events: [...chain("승:spelling", high).map((e) => ({ ...e, id: eid() }))] } });
+  check("both cards at 21+ days -> known is written to the vocab API", putsFor("승").length === 1 && putsFor("승")[0].body.status === "known" && putsFor("승")[0].body.source === "korean-srs", JSON.stringify(putsFor("승")));
+  check("the response names the status change", r.data.statusChanges.some((c) => c.lemma === "승" && c.status === "known"));
+
+  A.vocab.set("강", "known"); await A.call("POST", "/admin/vocab-refresh");
+  await submitBoth("강", mid, mid);
+  check("hysteresis: a known word with stability between 14 and 21 stays known", putsFor("강").length === 0, JSON.stringify(putsFor("강")));
+  await A.call("POST", "/sync/reviews", { body: { events: chain("강:spelling", low).map((e) => ({ ...e, id: eid(), at: e.at + 1 })) } });
+  // both chains now include the extra events; stability of spelling is dominated by the later log. Force a clean low: new word instead.
+  A.vocab.set("봄", "known"); await A.call("POST", "/admin/vocab-refresh");
+  await submitBoth("봄", low, high);
+  check("a known word with either card below 14 days goes back to learning", putsFor("봄").length === 1 && putsFor("봄")[0].body.status === "learning", JSON.stringify(putsFor("봄")));
+
+  A.vocab.set("산", "ignored"); await A.call("POST", "/admin/vocab-refresh");
+  await submitBoth("산", high, high);
+  check("an ignored word is never overwritten", putsFor("산").length === 0);
+
+  // introducing a new word writes learning only if the API has no status for it
+  A.vocab.set("섬", "known"); await A.call("POST", "/admin/vocab-refresh");
+  await A.call("POST", "/sync/reviews", { body: { events: [rev("섬:spelling", now - 3000, 3)] } });
+  check("introducing a word the API calls known writes nothing", putsFor("섬").length === 0);
+  await A.call("POST", "/admin/words", { body: { words: [{ lemma: "새말", english: "new thing" }] } });
+  await A.call("POST", "/sync/reviews", { body: { events: [rev("새말:spelling", now - 3000, 3)] } });
+  check("introducing an unknown word writes learning", putsFor("새말").length === 1 && putsFor("새말")[0].body.status === "learning");
+  await A.call("POST", "/sync/reviews", { body: { events: [rev("새말:spelling", now - 2000, 3)] } });
+  check("and does not write it again", putsFor("새말").length === 1);
+
+  // suspend / known / unsuspend
+  r = await A.call("POST", `/words/${encodeURIComponent("파다")}/suspend`);
+  check("suspend writes ignored to the (fake) vocab API", r.status === 200 && putsFor("파다").some((c) => c.body.status === "ignored"), JSON.stringify(putsFor("파다")));
+  const b2 = await A.call("GET", "/sync/batch?limit=200");
+  check("a suspended word's cards are no longer served", !b2.data.cards.some((c) => c.lemma === "파다"));
+  r = await A.call("POST", `/words/${encodeURIComponent("파다")}/unsuspend`);
+  check("unsuspend writes learning even over ignored (the explicit way back)", r.status === 200 && putsFor("파다").at(-1).body.status === "learning", JSON.stringify(putsFor("파다")));
+  r = await A.call("POST", `/words/${encodeURIComponent("별")}/known`, { token: dev1.token });
+  check("'I know this word' writes known and suspends both cards without FSRS events", r.status === 200 && putsFor("별").at(-1).body.status === "known" && r.data.reason === "known");
+  check("suspending a missing word is 404", (await A.call("POST", `/words/${encodeURIComponent("없는말")}/suspend`)).status === 404);
+
+  // ---------- VOCAB_WRITE off ----------
+  await B.call("POST", "/admin/words", { body: { words: [{ lemma: "눈", english: "snow" }, { lemma: "비", english: "rain" }] } });
+  await B.call("POST", "/admin/vocab-refresh");
+  await B.call("POST", "/sync/reviews", { body: { events: [rev("눈:spelling", now - 1000, 3)] } });
+  await B.call("POST", `/words/${encodeURIComponent("비")}/suspend`);
+  r = await B.call("GET", "/admin/outbox");
+  check("VOCAB_WRITE off records dry rows only", r.data.outbox.length >= 2 && r.data.outbox.every((o) => o.dry === 1 && o.sent_at !== null), JSON.stringify(r.data));
+  check("VOCAB_WRITE off sends no PUT", B.vocab.puts().length === 0);
+  await B.call("POST", "/sync/reviews", { body: { events: [rev("눈:spelling", now - 500, 3)] } });
+  check("a dry decision is not queued twice", (await B.call("GET", "/admin/outbox")).data.outbox.filter((o) => o.lemma === "눈").length === 1);
+
+  // ---------- admin pool, stats ----------
+  r = await A.call("GET", "/admin/pool");
+  const p삽 = r.data.words.find((w) => w.lemma === "삽");
+  check("admin pool lists valid and unseen sentence counts per word", p삽 && p삽.valid === 2 /* sa1 was marked bad */ && p삽.unseen >= 0, JSON.stringify(p삽));
+  r = await A.call("GET", "/stats");
+  check("stats: fields present", r.status === 200 && r.data.reviews_per_day.length === 30 && r.data.due && typeof r.data.known === "number"
+    && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));
+  check("stats: today's reviews are counted", r.data.reviews_per_day.at(-1).reviews > 5);
+
+  // ---------- real vocab API is never contacted ----------
+  check("every vocab call in the test went to the fake", A.vocab.calls.length > 5 && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+}
+
+try {
+  await main();
+} catch (err) {
+  failures++;
+  console.log(`FAIL  harness: ${err.stack ?? err}`);
+} finally {
+  cleanup();
+}
+console.log(`\n${checks - failures}/${checks} checks passed`);
+process.exit(failures ? 1 : 0);

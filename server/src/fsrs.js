@@ -1,0 +1,86 @@
+// FSRS scheduling by replaying a card's review log with ts-fsrs. The log (reviews table) is the
+// truth; a card's cached state is always `replay(events)`. Only Again (1) and Good (3) exist.
+
+import { createEmptyCard, fsrs, generatorParameters } from "ts-fsrs";
+
+export const AGAIN = 1;
+export const GOOD = 3;
+
+export function scheduler(settings) {
+  return fsrs(generatorParameters({
+    enable_short_term: true,
+    enable_fuzz: false, // no randomness: every device and every replay must agree
+    learning_steps: settings.learning_steps,
+    request_retention: settings.desired_retention,
+  }));
+}
+
+/** Order used everywhere: time of the review, then arrival, then id. */
+export function sortEvents(events) {
+  return [...events].sort((a, b) =>
+    (a.at - b.at) || ((a.received_at ?? 0) - (b.received_at ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** Ids of events that no longer count: the target of an undo. An undo of an undo is rejected
+ *  (it cancels nothing), and an undo whose target is missing yet (arrives later) cancels nothing yet. */
+export function cancelledIds(events) {
+  const byId = new Map(events.map((e) => [e.id, e]));
+  const out = new Set();
+  for (const e of events) {
+    if (e.kind !== "undo" || !e.undoes) continue;
+    const target = byId.get(e.undoes);
+    if (target && target.kind !== "undo") out.add(target.id);
+  }
+  return out;
+}
+
+export function cardToJson(card) {
+  return JSON.stringify({ ...card, due: card.due.toISOString(), last_review: card.last_review ? card.last_review.toISOString() : null });
+}
+
+export function cardFromJson(text) {
+  const c = JSON.parse(text);
+  return { ...c, due: new Date(c.due), last_review: c.last_review ? new Date(c.last_review) : undefined };
+}
+
+/** Replays one card's events (any order, duplicates must already be removed).
+ *  Returns the cache columns plus `live`, the non-cancelled review/passive events in order. */
+export function replay(events, settings, cardEpoch = 0) {
+  const f = scheduler(settings);
+  const sorted = sortEvents(events);
+  const cancelled = cancelledIds(sorted);
+  let card = createEmptyCard(new Date(cardEpoch));
+  let first = null;
+  const live = [];
+  for (const e of sorted) {
+    if (e.kind === "undo" || cancelled.has(e.id)) continue;
+    if (e.rating !== AGAIN && e.rating !== GOOD) continue;
+    card = f.repeat(card, new Date(e.at))[e.rating].card;
+    if (first === null && e.kind === "review") first = e.at;
+    live.push(e);
+  }
+  const introduced = live.length > 0;
+  return {
+    card,
+    introduced,
+    fsrs_json: introduced ? cardToJson(card) : null,
+    due: introduced ? card.due.getTime() : null,
+    stability: introduced ? card.stability : 0,
+    state: introduced ? card.state : 0,
+    reps: card.reps,
+    lapses: card.lapses,
+    last_review: introduced && card.last_review ? card.last_review.getTime() : null,
+    // A passive event never introduces a card, so first_review_at only looks at real reviews.
+    first_review_at: first,
+    live,
+  };
+}
+
+/** What the card would become after Good and after Again, for the client's buttons and offline play. */
+export function preview(cardRow, now, settings) {
+  const f = scheduler(settings);
+  const card = cardRow.fsrs_json ? cardFromJson(cardRow.fsrs_json) : createEmptyCard(new Date(now));
+  const r = f.repeat(card, new Date(now));
+  const one = (g) => ({ due: r[g].card.due.getTime(), state: r[g].card.state, stability: r[g].card.stability });
+  return { good: one(GOOD), again: one(AGAIN) };
+}

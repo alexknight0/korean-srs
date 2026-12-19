@@ -1,0 +1,45 @@
+// Which sentences may be served for a word, and which one comes next.
+
+export const MAX_EXTRAS = 1;
+
+/** A sentence is servable when every lemma except its target word and its extras is known
+ *  (effective known incl. probably-known, family and loanword rules) or ignored. */
+export function validateForServe(sentence, knownSet) {
+  const extras = new Set(sentence.extras ?? []);
+  for (const l of sentence.lemmas) {
+    if (l === sentence.lemma || extras.has(l)) continue;
+    if (!knownSet.has(l)) return false;
+  }
+  return true;
+}
+
+/** Checks the shape of a sentence sent by the generator; returns an error string or null. */
+export function checkShape(s) {
+  if (!s || typeof s !== "object") return "sentence must be an object";
+  for (const k of ["lemma", "ko", "en"]) if (typeof s[k] !== "string" || !s[k].trim()) return `${k} must be a non-empty string`;
+  if (!Array.isArray(s.lemmas) || !s.lemmas.length || !s.lemmas.every((x) => typeof x === "string" && x)) return "lemmas must be an array of strings";
+  if (!s.lemmas.includes(s.lemma)) return "lemmas must contain the target lemma";
+  if (s.extras !== undefined) {
+    if (!Array.isArray(s.extras) || !s.extras.every((x) => typeof x === "string" && x)) return "extras must be an array of strings";
+    if (s.extras.length > MAX_EXTRAS) return `extras may hold at most ${MAX_EXTRAS} word`;
+    if (!s.extras.every((x) => s.lemmas.includes(x))) return "extras must also appear in lemmas";
+  }
+  return null;
+}
+
+/** pick(candidates, seen, lastId, rng): `candidates` are the active sentences of one word (any order);
+ *  `seen` is the Set of sentence ids already used in the current cycle; `knownSet` filters them.
+ *  Takes the first unseen valid sentence in random order; when none is left it starts a new cycle
+ *  (so `seen` is treated as empty), never repeating the previous sentence if it can help it.
+ *  Returns { sentence, newCycle } or null when the pool has no valid sentence. */
+export function pick(candidates, knownSet, seen, lastId, rng = Math.random) {
+  const valid = candidates.filter((s) => validateForServe(s, knownSet));
+  if (!valid.length) return null;
+  const shuffled = [...valid].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; }
+  const unseen = shuffled.find((s) => !seen.has(s.id) && s.id !== lastId);
+  if (unseen) return { sentence: unseen, newCycle: false };
+  // Everything valid was used this cycle (or only the last one is unseen): begin a new cycle.
+  const fresh = shuffled.find((s) => s.id !== lastId) ?? shuffled[0];
+  return { sentence: fresh, newCycle: true };
+}

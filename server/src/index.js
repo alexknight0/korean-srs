@@ -1,0 +1,209 @@
+// Malmun (korean-srs) server: the review log, scheduling, sentence serving and the link to Alex's
+// vocab API. Free tier only. See ../../shared/api-contract.md for every route.
+
+import { AuthError, DEVICE_PREFIX, authenticate, sha256Hex } from "./auth.js";
+import { HttpError, corsHeaders, decodeLemma, json, readJson } from "./http.js";
+import { getSettings, putSettings } from "./settings.js";
+import { checkShape } from "./sentences.js";
+import {
+  addExtraNew, buildBatch, markBad, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
+} from "./store.js";
+import { flushOutbox, knownSetFrom, loadStatuses, refreshCache } from "./vocab.js";
+import { hashString } from "./hints.js";
+
+export default {
+  async fetch(request, env) {
+    const cors = corsHeaders(request);
+    try {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      const url = new URL(request.url);
+      if (url.pathname === "/health") return json({ ok: true }, 200, cors);
+      const identity = await authenticate(request, env);
+      return await route(request, env, url, cors, identity);
+    } catch (err) {
+      if (err instanceof HttpError || err instanceof AuthError) return json({ error: err.message }, err.status, cors);
+      console.error(err);
+      return json({ error: "server error" }, 500, cors);
+    }
+  },
+
+  // Every 30 minutes: refresh the vocab cache and retry pending status writes.
+  async scheduled(event, env) {
+    await refreshCache(env, { force: true });
+    await flushOutbox(env);
+  },
+};
+
+// A device token (the Android app) reaches only what studying needs.
+const DEVICE_ROUTES = [
+  ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/],
+  ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/],
+];
+
+function requireToken(identity) {
+  if (identity.kind !== "token") throw new HttpError(403, "admin calls need the API token");
+}
+function requireUser(identity) {
+  if (identity.kind === "device") throw new HttpError(403, "a device token cannot do this");
+}
+
+async function route(request, env, url, cors, identity) {
+  const { pathname } = url;
+  const method = request.method;
+  const db = env.DB;
+
+  if (identity.kind === "device" && !DEVICE_ROUTES.some(([m, re]) => m === method && re.test(pathname))) {
+    throw new HttpError(403, "a device token cannot do this");
+  }
+
+  if (pathname === "/sync/batch" && method === "GET") {
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 30, 1), 200);
+    return json(await buildBatch(env, await getSettings(db), limit), 200, cors);
+  }
+
+  if (pathname === "/sync/reviews" && method === "POST") {
+    const body = await readJson(request);
+    const device = identity.kind === "device" ? identity.id : String(body.device ?? "").slice(0, 40) || null;
+    return json(await submitEvents(env, body.events, device, await getSettings(db)), 200, cors);
+  }
+
+  if (pathname === "/cards/extra-new" && method === "POST") {
+    const settings = await getSettings(db);
+    const body = await readJson(request);
+    const n = body.n ?? settings.extra_new_step;
+    if (!Number.isInteger(n) || n < 1 || n > 200) throw new HttpError(400, "n must be a whole number from 1 to 200");
+    return json(await addExtraNew(db, n, settings), 200, cors);
+  }
+
+  let m;
+  if ((m = pathname.match(/^\/sentences\/([^/]+)\/bad$/)) && method === "POST") {
+    return json(await markBad(db, decodeURIComponent(m[1])), 200, cors);
+  }
+
+  if ((m = pathname.match(/^\/words\/([^/]+)\/(suspend|unsuspend|known)$/)) && method === "POST") {
+    const lemma = decodeLemma(m[1]);
+    return json(m[2] === "unsuspend" ? await unsuspendWord(env, lemma) : await suspendWord(env, lemma, m[2] === "known" ? "known" : "ignored"), 200, cors);
+  }
+
+  if ((m = pathname.match(/^\/audio\/([^/]+)$/)) && method === "GET") {
+    return await serveAudio(request, env, decodeURIComponent(m[1]), cors);
+  }
+
+  if (pathname === "/settings" && (method === "GET" || method === "PUT")) {
+    return json({ settings: method === "PUT" ? await putSettings(db, await readJson(request), HttpError) : await getSettings(db) }, 200, cors);
+  }
+
+  if (pathname === "/stats" && method === "GET") return json(await stats(env, await getSettings(db)), 200, cors);
+
+  // ----- devices (sign-in or API token only) -----
+  if (pathname === "/devices" && method === "POST") {
+    requireUser(identity);
+    const body = Number(request.headers.get("Content-Length")) > 0 ? await readJson(request) : {};
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const token = DEVICE_PREFIX + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const id = crypto.randomUUID();
+    const label = typeof body.label === "string" ? body.label.slice(0, 60) : null;
+    await db.prepare("INSERT INTO devices (id, token_hash, label, created_at) VALUES (?1, ?2, ?3, ?4)")
+      .bind(id, await sha256Hex(token), label, Date.now()).run();
+    return json({ id, label, token }, 200, cors); // the only time the token is shown
+  }
+  if (pathname === "/devices" && method === "GET") {
+    requireUser(identity);
+    const { results } = await db.prepare("SELECT id, label, created_at, revoked_at FROM devices ORDER BY created_at").all();
+    return json({ devices: results }, 200, cors);
+  }
+  if ((m = pathname.match(/^\/devices\/([^/]+)$/)) && method === "DELETE") {
+    requireUser(identity);
+    const r = await db.prepare("UPDATE devices SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL").bind(m[1], Date.now()).run();
+    if (!r.meta.changes) throw new HttpError(404, "no such device");
+    return json({ id: m[1], revoked: true }, 200, cors);
+  }
+
+  // ----- admin (API token only: the generator and import scripts) -----
+  if (pathname.startsWith("/admin/")) {
+    requireToken(identity);
+    if (pathname === "/admin/words" && method === "POST") {
+      const body = await readJson(request);
+      return json(await upsertWords(db, body.words), 200, cors);
+    }
+    if (pathname === "/admin/sentences" && method === "POST") {
+      const body = await readJson(request, 5_000_000);
+      return json(await addSentences(db, body.sentences), 200, cors);
+    }
+    if ((m = pathname.match(/^\/admin\/audio\/([^/]+)$/)) && method === "PUT") {
+      return json(await putAudio(request, env, decodeURIComponent(m[1])), 200, cors);
+    }
+    if (pathname === "/admin/pool" && method === "GET") {
+      await refreshCache(env);
+      return json(await poolForGenerator(env, await getSettings(db)), 200, cors);
+    }
+    if (pathname === "/admin/vocab-snapshot" && method === "GET") {
+      await refreshCache(env);
+      const statuses = await loadStatuses(db);
+      const by = (s) => [...statuses].filter(([, st]) => st === s).map(([l]) => l);
+      return json({ known: by("known"), learning: by("learning"), ignored: by("ignored"), now: Date.now() }, 200, cors);
+    }
+    if (pathname === "/admin/outbox" && method === "GET") {
+      const { results } = await db.prepare("SELECT id, lemma, status, reason, force, created_at, sent_at, dry, error FROM status_outbox ORDER BY id DESC LIMIT 200").all();
+      return json({ outbox: results }, 200, cors);
+    }
+    if (pathname === "/admin/vocab-refresh" && method === "POST") {
+      return json(await refreshCache(env, { force: true }), 200, cors);
+    }
+  }
+
+  throw new HttpError(404, "not found");
+}
+
+async function addSentences(db, list) {
+  if (!Array.isArray(list) || !list.length || list.length > 200) throw new HttpError(400, "sentences must be a list of 1-200");
+  const now = Date.now();
+  const stmts = [];
+  const ids = [];
+  for (const s of list) {
+    const err = checkShape(s);
+    if (err) throw new HttpError(400, err);
+    const id = typeof s.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(s.id) ? s.id : `s${hashString(s.lemma + s.ko).toString(36)}${hashString(s.ko + s.lemma).toString(36)}`;
+    ids.push(id);
+    stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      ON CONFLICT (id) DO UPDATE SET ko = excluded.ko, en = excluded.en, lemmas = excluded.lemmas, extras = excluded.extras, voice = excluded.voice`)
+      .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now));
+  }
+  await db.batch(stmts);
+  return { stored: ids.length, ids };
+}
+
+async function putAudio(request, env, id) {
+  const s = await env.DB.prepare("SELECT id FROM sentences WHERE id = ?1").bind(id).first();
+  if (!s) throw new HttpError(404, "no such sentence");
+  const body = await request.arrayBuffer();
+  if (!body.byteLength || body.byteLength > 5_000_000) throw new HttpError(400, "audio must be 1 byte to 5 MB");
+  const key = `audio/${id}.mp3`;
+  await env.AUDIO.put(key, body, { httpMetadata: { contentType: "audio/mpeg" } });
+  await env.DB.prepare("UPDATE sentences SET audio_key = ?2 WHERE id = ?1").bind(id, key).run();
+  return { id, key, bytes: body.byteLength };
+}
+
+// Audio from R2 with Range support (the phone seeks and replays).
+async function serveAudio(request, env, id, cors) {
+  const s = await env.DB.prepare("SELECT audio_key FROM sentences WHERE id = ?1").bind(id).first();
+  if (!s?.audio_key) throw new HttpError(404, "no audio");
+  const base = { ...cors, "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=86400" };
+  const range = request.headers.get("Range");
+  const rm = range && range.match(/^bytes=(\d*)-(\d*)$/);
+  if (rm && (rm[1] || rm[2])) {
+    const head = await env.AUDIO.head(s.audio_key);
+    if (!head) throw new HttpError(404, "no audio");
+    const size = head.size;
+    let start, end;
+    if (!rm[1]) { start = Math.max(0, size - Number(rm[2])); end = size - 1; }
+    else { start = Number(rm[1]); end = rm[2] ? Math.min(Number(rm[2]), size - 1) : size - 1; }
+    if (start >= size || start > end) return new Response(null, { status: 416, headers: { ...base, "Content-Range": `bytes */${size}` } });
+    const obj = await env.AUDIO.get(s.audio_key, { range: { offset: start, length: end - start + 1 } });
+    return new Response(obj.body, { status: 206, headers: { ...base, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) } });
+  }
+  const obj = await env.AUDIO.get(s.audio_key);
+  if (!obj) throw new HttpError(404, "no audio");
+  return new Response(obj.body, { status: 200, headers: { ...base, "Content-Length": String(obj.size) } });
+}

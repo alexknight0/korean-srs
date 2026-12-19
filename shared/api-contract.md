@@ -1,0 +1,151 @@
+# Malmun server API contract
+
+Base URL: `https://korean-srs.alexknight0.workers.dev`. Everything is JSON unless noted. Errors are
+`{"error": "message"}` with status 400 (bad input), 401 (no/bad/revoked token, expired sign-in), 403 (wrong account
+or route not allowed for this token), 404, 413, 500. CORS allows `https://alexknight0.github.io` and `http://localhost:*`.
+All times are milliseconds since the epoch (UTC). `GET /health` needs no sign-in and answers `{"ok":true}`.
+
+## Authentication
+
+Send `Authorization: Bearer <token>` on everything except `/health`. Three kinds of token:
+
+| Token | Used by | Routes |
+| --- | --- | --- |
+| Firebase ID token (project `dual-subs-2b0407`, email `octopus0246@gmail.com`, verified) | the website | everything except `/admin/*` |
+| Device token `mlm_...` | the Android app | only the routes marked **device** below |
+| `API_TOKEN` secret | scripts (generator, import) | everything including `/admin/*` |
+
+A device token is made by `POST /devices` from the website, shown once, stored hashed, revocable (`DELETE /devices/:id`).
+
+## Ids
+
+* Card id: `<lemma>:spelling` or `<lemma>:listening` (split at the **last** colon; lemmas never contain `:`).
+* Event id: a client UUID, 1-80 chars of `A-Za-z0-9._:-` (no `~`). Submitting the same id twice changes nothing.
+* Sentence id: string made by the generator (`^[A-Za-z0-9_-]{1,80}$`).
+
+## Review events and sync
+
+### `GET /sync/batch?limit=30&device=<label>` (device)
+The cards to study now, in order: learning (due within 20 min, learn-ahead), review (due before the app day ends),
+then new cards up to the day's limit. `limit` 1-200 (default 30). Words whose spelling card was reviewed today have
+their listening card buried; a new word starts with spelling, listening opens once spelling is introduced; listening
+cards without a servable sentence are skipped (counted in `needs_sentences`).
+
+```json
+{
+  "now": 1797675815921,
+  "day": "2026-12-19",
+  "settings": { "learning_steps": ["1m","10m"], "new_per_day": 10, "extra_new_step": 10, "desired_retention": 0.9,
+    "known_threshold": 21, "revert_threshold": 14, "day_start_hour": 4, "timezone": "Australia/Brisbane",
+    "lose_credit_for_all_words": false, "slow_replay_rate": 0.7 },
+  "counts": { "learning": 2, "review": 7, "new_available": 4, "new_left": 8, "new_limit": 10,
+    "introduced_today": 2, "extra_new_today": 0, "needs_sentences": 1 },
+  "cards": [
+    { "id": "삽:spelling", "lemma": "삽", "kind": "spelling", "state": 0, "due": null, "stability": 0, "reps": 0, "lapses": 0,
+      "isNew": true, "english": "shovel", "origin": null,
+      "preview": { "good": { "due": 1797676415921, "state": 1, "stability": 2.3 }, "again": { "due": 1797675875921, "state": 1, "stability": 0.2 } },
+      "prompt": { "english": "shovel", "ko": "삽", "origin": null, "hint": { "pattern": "_ 삽 _", "shown": [1] } } },
+    { "id": "삽:listening", "lemma": "삽", "kind": "listening", "state": 2, "due": 1797600000000, "stability": 9.4, "reps": 3, "lapses": 0,
+      "isNew": false, "english": "shovel", "origin": null,
+      "preview": { "good": { "due": 1799000000000, "state": 2, "stability": 20.1 }, "again": { "due": 1797676415921, "state": 3, "stability": 3.1 } },
+      "prompt": { "sentenceId": "sa1", "audioUrl": "/audio/sa1", "ko": "나는 삽이 있다", "en": "I have a shovel",
+        "lemma": "삽", "word": "shovel", "origin": null } }
+  ]
+}
+```
+* `state`: 0 new, 1 learning, 2 review, 3 relearning (ts-fsrs). `due` is null for a new card. `origin` is the word's origin/etymology text or null.
+* `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
+* `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
+* Spelling answers are checked on the client against `prompt.ko`.
+* `audioUrl` is relative to the base URL and needs the Authorization header.
+
+### `POST /sync/reviews` (device)
+Body: `{ "device": "pixel-1", "events": [ ... ] }` (1-200 events; `device` is ignored for device tokens, which use their own id).
+
+Event shapes:
+```json
+{ "id": "uuid-1", "cardId": "삽:spelling", "rating": 3, "at": 1797675800000, "typed": "삽" }
+{ "id": "uuid-2", "cardId": "삽:listening", "rating": 1, "at": 1797675810000, "sentenceId": "sa1" }
+{ "id": "uuid-3", "cardId": "삽:listening", "kind": "undo", "undoes": "uuid-2", "at": 1797675820000 }
+```
+`kind` is `review` (default) or `undo`. `rating` is `1` (Again) or `3` (Good). `at` is when it happened on the device (clamped to now+5 min);
+events may arrive in any order and are replayed by `(at, arrival, id)`. An undo may arrive before the review it cancels. An undo of an undo is rejected.
+A listening review with `sentenceId` records the sentence as used and hands out passive credit to the other known words in it.
+Undoing that review also removes the passive credit it gave.
+
+Response:
+```json
+{
+  "applied": ["uuid-1"], "duplicate": ["uuid-0"], "rejected": [{ "id": "uuid-9", "reason": "unknown card" }],
+  "cards": [ { "id": "삽:spelling", "lemma": "삽", "kind": "spelling", "state": 1, "due": 1797676400000, "stability": 2.3, "reps": 1, "lapses": 0,
+              "preview": { "good": { "due": 0, "state": 2, "stability": 0 }, "again": { "due": 0, "state": 1, "stability": 0 } } } ],
+  "statusChanges": [ { "lemma": "삽", "status": "learning" } ],
+  "now": 1797675815921
+}
+```
+`cards` holds every card whose state changed (including cards that got passive credit). `statusChanges` are the known/learning writes decided
+for the vocab API (real when `VOCAB_WRITE=on`, otherwise recorded as dry rows). `rejected.reason` is one of `unknown card`,
+`cannot undo an undo`, `undo names another card's event`.
+
+### `POST /cards/extra-new` (device)
+Body `{ "n": 10 }` (1-200; default = setting `extra_new_step`). Adds to today's new-card limit. Response `{ "day": "2026-12-19", "extra": 10 }`
+(`extra` is today's total extra).
+
+## Words and sentences
+
+### `POST /words/:lemma/suspend`, `POST /words/:lemma/known`, `POST /words/:lemma/unsuspend` (device)
+`:lemma` is URL-encoded. No body. `suspend` stops studying and writes `ignored` to the vocab API; `known` ("I know this word") writes `known` and suspends
+both cards without adding any review events; `unsuspend` makes the word study-able again and writes `learning` (the only call that may replace `ignored`). 404 for a word that is not in Malmun.
+```json
+{ "lemma": "파다", "state": "suspended", "reason": "ignored", "status": "ignored" }
+{ "lemma": "파다", "state": "active", "status": "learning", "was": "suspended" }
+```
+
+### `POST /sentences/:id/bad` (device)
+Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 404 if unknown.
+
+### `GET /audio/:sentenceId` (device)
+`audio/mpeg` from R2, `Cache-Control: private`, `Accept-Ranges: bytes`; supports `Range: bytes=a-b`, `bytes=a-`, `bytes=-n` (206 with `Content-Range`). 404 without audio.
+
+## Settings and stats
+
+### `GET /settings` (device), `PUT /settings`
+`{ "settings": { ...all keys as in the batch example... } }`. PUT takes a partial object, validates every key (400 on unknown keys or bad values), and returns all settings.
+Keys: `learning_steps` (list like `"1m"`, `"10m"`, `"1h"`, `"1d"`), `new_per_day` 0-500, `extra_new_step` 1-200, `desired_retention` 0.7-0.99, `known_threshold` days,
+`revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `lose_credit_for_all_words` bool, `slow_replay_rate` 0.3-1.
+
+### `GET /stats` (device)
+```json
+{ "now": 1797675815921,
+  "reviews_per_day": [ { "day": "2026-11-20", "reviews": 0 }, "... 30 entries, oldest first, last is today" ],
+  "due": { "now": 3, "today": 9 },
+  "known": 12, "learning": 5,
+  "sentence_pool": [ { "lemma": "삽", "sentences": 14 } ],
+  "needs_sentences": 2,
+  "totals": { "words": 400, "vocab_cache": 9800 } }
+```
+`known`/`learning` count Malmun words by their current vocab status. `sentence_pool` lists learning words and their servable sentence count. `needs_sentences` counts
+words that are active or learning but have no servable sentence.
+
+## Devices (website / API token only)
+
+* `POST /devices` body `{ "label": "Pixel 9a" }` returns `{ "id": "uuid", "label": "Pixel 9a", "token": "mlm_..." }`. The token is shown only here.
+* `GET /devices` returns `{ "devices": [ { "id", "label", "created_at", "revoked_at" } ] }`.
+* `DELETE /devices/:id` returns `{ "id": "...", "revoked": true }`; the token then gets 401.
+
+## Admin (API token only)
+
+* `POST /admin/words` body `{ "words": [ { "lemma": "삽", "english": "shovel", "origin": "text", "deck": "Friends" } ] }` (1-500). Upserts the word text and creates both cards as new (existing state is kept). Returns `{ "words": 1 }`.
+* `POST /admin/sentences` body `{ "sentences": [ { "id": "optional", "lemma": "삽", "ko": "...", "en": "...", "lemmas": ["삽","나"], "extras": ["x"], "voice": "Leda" } ] }` (1-200). `lemmas` must be strings and contain `lemma`; `extras` at most 1 and a subset of `lemmas` (a word allowed to be outside the known set). An existing id is updated but keeps its status. Returns `{ "stored": 1, "ids": ["..."] }`. A sentence is served only after audio exists.
+* `PUT /admin/audio/:sentenceId` raw mp3 body (up to 5 MB). Stores it in R2 as `audio/<id>.mp3` and returns `{ "id", "key", "bytes" }`.
+* `GET /admin/pool` returns `{ "words": [ { "lemma", "english", "state": "new|active", "status": "known|learning|ignored|unknown", "valid": 14, "unseen": 6 } ] }` (servable sentences and those not yet used this cycle).
+* `GET /admin/vocab-snapshot` returns `{ "known": [...], "learning": [...], "ignored": [...], "now": ... }` from the cached effective status (with probably-known).
+* `POST /admin/vocab-refresh` forces a cache refresh: `{ "refreshed": true, "full": false, "rows": 3 }` (or `{ "refreshed": false, "error": "..." }`).
+* `GET /admin/outbox` returns the latest status writes `{ "outbox": [ { "id", "lemma", "status", "reason", "force", "created_at", "sent_at", "dry", "error" } ] }`.
+
+## Rules the server applies
+
+* Both cards need stability >= `known_threshold` (21 d) to promote a word to `known`; a known word drops to `learning` only when either card is below `revert_threshold` (14 d) and both cards have been introduced. `ignored` is never overwritten except by `unsuspend`. Introducing a word writes `learning` only if the vocab API has no status for it.
+* A Good listening review gives each other known word in the sentence (with an introduced listening card) one passive Good per card per app day; with `lose_credit_for_all_words` Again gives passive Again the same way. Passive events never introduce a card.
+* A sentence is served only when every lemma except its target and extras is known or ignored in the vocab API's effective status (probably-known included), checked at serve time. Sentences do not repeat until the word's pool is used up, then a new cycle starts; the same sentence is never served twice in a row.
+* The vocab cache refreshes lazily (older than 2 min on batch/review/admin calls) and every 30 minutes by cron.

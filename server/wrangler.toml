@@ -1,0 +1,33 @@
+# Malmun (korean-srs) server. Deploy: npx wrangler deploy. Logs: npx wrangler tail.
+# Secrets (never in git): API_TOKEN (scripts), VOCAB_API_TOKEN (to read/write the vocab API).
+name = "korean-srs"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+FIREBASE_PROJECT = "dual-subs-2b0407"
+ALLOWED_EMAILS = "octopus0246@gmail.com"
+VOCAB_API = "https://vocab-api.alexknight0.workers.dev"
+# 'on' writes known/learning/ignored to the vocab API; anything else only records dry rows in status_outbox.
+VOCAB_WRITE = "on"
+# Reach the vocab API through the service binding below (see src/vocab.js); tests set this to 'fetch'.
+VOCAB_VIA = "service"
+
+[[services]]
+binding = "VOCAB_SVC"
+service = "vocab-api"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "korean-srs"
+database_id = "5b39ef7e-3b51-4601-aa55-aa90d4dce7cc"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "korean-srs-audio"
+
+[triggers]
+crons = ["*/30 * * * *"]
