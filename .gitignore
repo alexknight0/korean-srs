@@ -1,0 +1,41 @@
+# agent artifacts
+.agents/
+
+# environments and dependencies
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+
+# Cloudflare / local config
+.wrangler/
+.dev.vars
+
+# Android
+local.properties
+.gradle/
+*.iml
+.idea/
+
+# build outputs
+build/
+dist/
+out/
+.next/
+coverage/
+*.apk
+*.aab
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+*.jks
+*.keystore
+google-services.json
+serviceAccount*.json
+secrets*
+
+# OS
+.DS_Store
