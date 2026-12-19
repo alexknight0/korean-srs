@@ -1,0 +1,149 @@
+package io.github.alexknight0.koreansrs.session
+
+import io.github.alexknight0.koreansrs.model.BatchMeta
+import io.github.alexknight0.koreansrs.model.Batch
+import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.Event
+import io.github.alexknight0.koreansrs.model.Op
+import io.github.alexknight0.koreansrs.model.ReviewsResponse
+import io.github.alexknight0.koreansrs.model.ServerCard
+import io.github.alexknight0.koreansrs.model.Settings
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+/** An answered card, as it was before the answer (so undo can put it back). */
+@Serializable
+data class HistoryItem(val eventId: String, val card: Card)
+
+/** Everything the study screen needs to survive a process death; saved by OfflineStore. */
+@Serializable
+data class SessionState(
+    val meta: BatchMeta? = null,
+    /** Cards still to study, in order; learning cards carry localDue until they are due. */
+    val queue: List<Card> = emptyList(),
+    /** Review/undo events the server has not acknowledged yet, oldest first. */
+    val events: List<Event> = emptyList(),
+    /** Word/sentence actions not acknowledged yet. */
+    val ops: List<Op> = emptyList(),
+    /** Answered cards, newest last. */
+    val history: List<HistoryItem> = emptyList(),
+    val rejected: Int = 0,
+)
+
+data class QueueCounts(val new: Int, val learning: Int, val review: Int)
+
+/**
+ * The local study queue with the same behaviour as docs/offline.js: every answer is applied locally first and
+ * recorded as an event to send later, so studying never waits for the network. Not thread-safe: call from one thread.
+ */
+class Session(
+    var state: SessionState = SessionState(),
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    val pendingCount get() = state.events.size + state.ops.size
+    val canUndo get() = state.history.isNotEmpty()
+
+    /** The card to show now: the first queued card that is ready, else (learn-ahead) the soonest waiting one. */
+    fun nextCard(now: Long): Card? {
+        val q = state.queue
+        q.firstOrNull { (it.localDue ?: 0L) <= now }?.let { return it }
+        return q.minByOrNull { it.localDue ?: Long.MAX_VALUE }
+    }
+
+    /** New / learning / review cards left in the queue. */
+    fun counts(): QueueCounts {
+        var n = 0; var l = 0; var r = 0
+        for (c in state.queue) when {
+            c.isNew -> n++
+            c.state == 2 -> r++
+            else -> l++
+        }
+        return QueueCounts(n, l, r)
+    }
+
+    /**
+     * Records an answer (1 Again, 3 Good) for [card]. The card leaves the queue, or comes back at its learning-step
+     * time when the server preview says it is learning within 20 minutes. Without a preview an Again retries in a minute.
+     */
+    fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null): Event {
+        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId)
+        var queue = state.queue.filter { it.id != card.id }
+        val p = card.preview?.let { if (rating == 3) it.good else it.again }
+        if (p != null) {
+            if ((p.state == 1 || p.state == 3) && p.due - now <= LEARN_AHEAD) {
+                // The preview of the step after this one is unknown until the server answers, so it is cleared.
+                queue = queue + card.copy(state = p.state, due = p.due, stability = p.stability, isNew = false,
+                    reps = card.reps + 1, preview = null, localDue = p.due)
+            }
+        } else if (rating == 1) {
+            queue = queue + card.copy(isNew = false, preview = null, localDue = now + 60_000)
+        }
+        val history = (state.history + HistoryItem(ev.id, card)).takeLast(MAX_HISTORY)
+        state = state.copy(queue = queue, events = state.events + ev, history = history)
+        return ev
+    }
+
+    /** Undoes the most recent answer: the card goes back to the front and an undo event is queued. Repeatable, works offline. */
+    fun undo(now: Long): Event? {
+        val h = state.history.lastOrNull() ?: return null
+        val card = h.card.copy(localDue = null)
+        val queue = listOf(card) + state.queue.filter { it.id != card.id }
+        val ev = Event(id = newId(), cardId = card.id, at = now, kind = "undo", undoes = h.eventId)
+        state = state.copy(queue = queue, events = state.events + ev, history = state.history.dropLast(1))
+        return ev
+    }
+
+    /** Local effect of a bad sentence: the card leaves the queue; the server stops serving the sentence. */
+    fun badSentence(card: Card) {
+        val sid = card.prompt.sentenceId ?: return
+        state = state.copy(queue = state.queue.filter { it.id != card.id }, ops = state.ops + Op("bad", sentenceId = sid))
+    }
+
+    /** Local effect of suspend / I know this word ([type] "suspend" or "known"): both cards of the lemma leave the queue. */
+    fun wordAction(lemma: String, type: String) {
+        state = state.copy(queue = state.queue.filter { it.lemma != lemma }, ops = state.ops + Op(type, lemma = lemma))
+    }
+
+    /** The next events to send (at most [max]); they stay in the state until [acknowledge]. */
+    fun pendingEvents(max: Int = 200): List<Event> = state.events.take(max)
+
+    /** Forgets the events of a chunk the server answered for and refreshes queued cards it reports as changed. */
+    fun acknowledge(r: ReviewsResponse, sent: List<Event>) {
+        val done = sent.map { it.id }.toSet() // the server answered for every event of the chunk (applied, duplicate or rejected)
+        val events = state.events.filter { it.id !in done }
+        state = state.copy(events = events, rejected = state.rejected + r.rejected.size)
+        applyServerCards(r.cards)
+    }
+
+    private fun applyServerCards(cards: List<ServerCard>) {
+        var queue = state.queue
+        for (sc in cards) {
+            if (state.events.any { it.cardId == sc.id }) continue // newer local answers: the server copy is stale
+            queue = queue.map { c ->
+                if (c.id != sc.id) c
+                else c.copy(state = sc.state, due = sc.due, stability = sc.stability, reps = sc.reps, lapses = sc.lapses,
+                    preview = sc.preview, isNew = sc.state == 0)
+            }
+        }
+        state = state.copy(queue = queue)
+    }
+
+    /** The first pending action, or null. */
+    fun nextOp(): Op? = state.ops.firstOrNull()
+
+    fun dropOp() { state = state.copy(ops = state.ops.drop(1)) }
+
+    /** Replaces the queue with a fresh batch. The caller makes sure nothing is pending, so the server's view is current. */
+    fun replaceBatch(b: Batch) {
+        state = state.copy(meta = BatchMeta(b.now, b.day, b.settings, b.counts), queue = b.cards)
+    }
+
+    fun updateSettings(s: Settings) {
+        state.meta?.let { state = state.copy(meta = it.copy(settings = s)) }
+    }
+
+    companion object {
+        const val LEARN_AHEAD = 20 * 60_000L // same window as the server's learning cards
+        const val MAX_HISTORY = 100
+    }
+}

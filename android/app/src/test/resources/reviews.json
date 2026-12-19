@@ -1,0 +1,38 @@
+{
+    "applied": [
+        "fx-1"
+    ],
+    "duplicate": [],
+    "rejected": [
+        {
+            "id": "fx-2",
+            "reason": "unknown card"
+        }
+    ],
+    "cards": [
+        {
+            "id": "고르다:spelling",
+            "lemma": "고르다",
+            "kind": "spelling",
+            "state": 2,
+            "due": 1798628220722,
+            "stability": 10.97104786,
+            "reps": 3,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1798714620965,
+                    "state": 2,
+                    "stability": 10.97104786
+                },
+                "again": {
+                    "due": 1797678420965,
+                    "state": 3,
+                    "stability": 3.32718864
+                }
+            }
+        }
+    ],
+    "statusChanges": [],
+    "now": 1797677820965
+}

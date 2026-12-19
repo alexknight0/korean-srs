@@ -1,0 +1,162 @@
+package io.github.alexknight0.koreansrs
+
+import io.github.alexknight0.koreansrs.model.Batch
+import io.github.alexknight0.koreansrs.model.Event
+import io.github.alexknight0.koreansrs.model.ExtraNewResponse
+import io.github.alexknight0.koreansrs.model.ReviewsResponse
+import io.github.alexknight0.koreansrs.model.Settings
+import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.net.ApiError
+import io.github.alexknight0.koreansrs.net.ErrorKind
+import io.github.alexknight0.koreansrs.net.MalmunApi
+import io.github.alexknight0.koreansrs.session.Session
+import io.github.alexknight0.koreansrs.session.SyncEngine
+import io.github.alexknight0.koreansrs.store.Device
+import io.github.alexknight0.koreansrs.store.OfflineStore
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A server stand-in that dedups by event id like the Worker and can be made to fail. */
+class FakeApi : MalmunApi {
+    val received = LinkedHashMap<String, Int>() // event id -> times seen
+    val applied = mutableSetOf<String>()
+    var failOnCall: Int? = null // 1-based postReviews call that throws a network error
+    var calls = 0
+    var failAuth = false
+    val ops = mutableListOf<String>()
+    var notFoundOps = false
+    var batch = Batch(now = 1, day = "2026-01-01", cards = listOf(spelling("새")))
+
+    override suspend fun postReviews(events: List<Event>): ReviewsResponse {
+        calls++
+        if (failAuth) throw ApiError(ErrorKind.UNAUTHORIZED, 401, "no")
+        if (calls == failOnCall) throw ApiError(ErrorKind.NETWORK, 0, "offline")
+        val ap = mutableListOf<String>(); val dup = mutableListOf<String>()
+        for (e in events) {
+            received.merge(e.id, 1, Int::plus)
+            if (applied.add(e.id)) ap.add(e.id) else dup.add(e.id)
+        }
+        return ReviewsResponse(applied = ap, duplicate = dup)
+    }
+    override suspend fun getBatch(limit: Int) = batch
+    override suspend fun extraNew(n: Int?) = ExtraNewResponse()
+    override suspend fun wordAction(lemma: String, action: String) {
+        if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown")
+        ops.add("$action:$lemma")
+    }
+    override suspend fun markBad(sentenceId: String) { if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown"); ops.add("bad:$sentenceId") }
+    override suspend fun getSettings() = Settings()
+    override suspend fun putSettings(s: Settings) = s
+    override suspend fun getStats() = Stats()
+    override suspend fun audio(path: String) = ByteArray(0)
+}
+
+class OfflineStoreTest {
+    private val now = 1_000_000L
+    private fun tmp(): File = Files.createTempDirectory("malmun-test").toFile()
+    private var n = 0
+    private fun answered(count: Int): Session {
+        val s = Session(newId = { "ev${++n}" })
+        s.replaceBatch(Batch(now = now, cards = (1..count).map { spelling("w$it") }))
+        repeat(count) { s.answer(s.nextCard(now)!!, 3, now + it, typed = "w") }
+        return s
+    }
+
+    @Test
+    fun queueSurvivesProcessDeath() {
+        val dir = tmp()
+        val s = answered(3)
+        s.badSentence(listening("x")) // queue the bad op too
+        s.wordAction("y", "suspend")
+        OfflineStore(dir).saveState(s.state)
+        OfflineStore(dir).saveDevice(Device("mlm_secrettokenvalue", "https://example.test", slow = true))
+        // a brand new store over the same folder = the app after the process was killed
+        val reopened = OfflineStore(dir)
+        assertEquals(s.state, reopened.loadState())
+        assertEquals(3, reopened.loadState().events.size)
+        assertEquals(Device("mlm_secrettokenvalue", "https://example.test", true), reopened.loadDevice())
+        assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") }, "no temp file is left behind by an atomic write")
+    }
+
+    @Test
+    fun missingOrCorruptFilesMeanEmpty() {
+        val dir = tmp()
+        val st = OfflineStore(dir)
+        assertNull(st.loadDevice())
+        assertTrue(st.loadState().events.isEmpty())
+        File(dir, "state.json").writeText("{ not json")
+        File(dir, "device.json").writeText("")
+        assertTrue(st.loadState().events.isEmpty())
+        assertNull(st.loadDevice())
+        st.saveDevice(Device("t", "https://a.test"))
+        st.clear()
+        assertNull(st.loadDevice())
+    }
+
+    @Test
+    fun flushRemovesOnlyAcknowledgedEventsAndResendIsIdempotent() = runBlocking {
+        val s = answered(5)
+        val ids = s.state.events.map { it.id }
+        val api = FakeApi().apply { failOnCall = 2 } // chunk 1 (2 events) is acknowledged, chunk 2 hits a network error
+        val engine = SyncEngine(s, api, chunk = 2)
+        val r = engine.flush()
+        assertFalse(r.ok)
+        assertEquals(ErrorKind.NETWORK, r.error!!.kind)
+        assertEquals(ids.take(2).toSet(), api.applied)
+        assertEquals(ids.drop(2), s.state.events.map { it.id }, "only the two acknowledged events were removed")
+        // the app retries later; the server sees at most one apply per id even if an event is sent again
+        val again = engine.flush()
+        assertTrue(again.ok)
+        assertTrue(s.state.events.isEmpty())
+        assertEquals(5, api.applied.size)
+        assertTrue(api.received.values.all { it == 1 }, "no event was sent twice here")
+        // sending the same events again (e.g. the response was lost) is reported as duplicate and changes nothing
+        val dup = api.postReviews(listOf(Event("ev-x", "a:spelling", 1, rating = 3)))
+        api.postReviews(listOf(Event("ev-x", "a:spelling", 1, rating = 3)))
+        assertEquals(listOf("ev-x"), dup.applied)
+        assertEquals(5 + 1, api.applied.size)
+    }
+
+    @Test
+    fun opsAreSentAfterEventsAndNotFoundOpsAreDropped() = runBlocking {
+        val s = answered(1)
+        s.wordAction("가", "known")
+        s.badSentence(listening("나"))
+        val api = FakeApi()
+        assertTrue(SyncEngine(s, api).flush().ok)
+        assertEquals(listOf("known:가", "bad:s-나"), api.ops)
+        assertEquals(0, s.pendingCount)
+        s.wordAction("다", "suspend")
+        api.notFoundOps = true
+        assertTrue(SyncEngine(s, api).flush().ok, "a word the server does not know is dropped, not retried forever")
+        assertEquals(0, s.pendingCount)
+    }
+
+    @Test
+    fun authErrorsAreThrownAndKeepTheQueue() {
+        val s = answered(2)
+        val api = FakeApi().apply { failAuth = true }
+        assertFailsWith<ApiError> { runBlocking { SyncEngine(s, api).flush() } }
+        assertEquals(2, s.state.events.size)
+    }
+
+    @Test
+    fun refillOnlyReplacesTheQueueOnceEverythingWasSent() = runBlocking {
+        val s = answered(2)
+        val api = FakeApi().apply { failOnCall = 1 }
+        val engine = SyncEngine(s, api)
+        assertFalse(engine.refill().ok)
+        assertEquals(2, s.state.events.size)
+        assertTrue(s.state.queue.isEmpty(), "the unsent answers' queue is not overwritten by a stale batch")
+        assertTrue(engine.refill().ok)
+        assertEquals(listOf("새:spelling"), s.state.queue.map { it.id })
+        assertEquals("2026-01-01", s.state.meta!!.day)
+    }
+}

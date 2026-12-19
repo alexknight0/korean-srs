@@ -1,0 +1,431 @@
+package io.github.alexknight0.koreansrs
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.ConnectivityManager
+import android.net.Network
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.Settings
+import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.net.ApiError
+import io.github.alexknight0.koreansrs.net.AudioCache
+import io.github.alexknight0.koreansrs.net.ErrorKind
+import io.github.alexknight0.koreansrs.net.HttpMalmunApi
+import io.github.alexknight0.koreansrs.net.MalmunApi
+import io.github.alexknight0.koreansrs.session.Session
+import io.github.alexknight0.koreansrs.session.SessionState
+import io.github.alexknight0.koreansrs.session.SyncEngine
+import io.github.alexknight0.koreansrs.store.Device
+import io.github.alexknight0.koreansrs.store.OfflineStore
+import io.github.alexknight0.koreansrs.store.Pairing
+import io.github.alexknight0.koreansrs.typein.TypeIn
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class Screen { PAIR, REVIEW, STATS, SETTINGS }
+enum class Phase { ASK, ANSWERED }
+
+/** What the review screen shows for the current card. */
+data class ReviewState(
+    val card: Card? = null,
+    val phase: Phase = Phase.ASK,
+    val typed: String = "",
+    val correct: Boolean = false,
+    val audioErr: String = "",
+    val played: Boolean = false,
+    val loading: Boolean = false,
+    val offlineEmpty: Boolean = false,
+)
+
+/** Result of loading a screen that needs the server (stats, settings). */
+sealed interface Loaded<out T> {
+    data object Loading : Loaded<Nothing>
+    data class Ok<T>(val value: T) : Loaded<T>
+    data class Failed(val message: String) : Loaded<Nothing>
+}
+
+/**
+ * Everything the screens need, in one place that outlives the Activity (held by [MalmunApp]). All state changes
+ * happen on the main thread; the network and disk-heavy bits are suspend functions that switch threads themselves.
+ */
+class Controller(private val app: Context, private val scope: CoroutineScope) {
+    private val store = OfflineStore(File(app.filesDir, "malmun"))
+    private val audioCache = AudioCache(File(app.filesDir, "audio"))
+    private val session = Session(store.loadState())
+    private val mutex = Mutex() // one flush/refill at a time
+    private var api: MalmunApi? = null
+    private var engine: SyncEngine? = null
+    private var player: MediaPlayer? = null
+    private var token = 0 // bumps whenever a new card is shown, so late audio for an old card is ignored
+    private var emptyChecked = false
+    private var interacted = false
+    private var prefetchJob: Job? = null
+
+    var device by mutableStateOf<Device?>(store.loadDevice())
+        private set
+    var screen by mutableStateOf(Screen.REVIEW)
+    var ss by mutableStateOf(session.state) // mirrors the session for Compose
+        private set
+    var rev by mutableStateOf(ReviewState())
+        private set
+    /** null = not tried yet, false = last call failed to reach the server. */
+    var online by mutableStateOf<Boolean?>(null)
+        private set
+    var toast by mutableStateOf<String?>(null)
+    var pairError by mutableStateOf<String?>(null)
+    var pairing by mutableStateOf(false)
+        private set
+    var stats by mutableStateOf<Loaded<Stats>>(Loaded.Loading)
+        private set
+    var settings by mutableStateOf<Loaded<Settings>>(Loaded.Loading)
+        private set
+    var settingsMsg by mutableStateOf("")
+
+    val slowOn get() = device?.slow == true
+    val slowRate get() = ss.meta?.settings?.slowReplayRate ?: 0.7
+
+    init {
+        device?.let { connect(it) } ?: run { screen = Screen.PAIR }
+        registerNetworkCallback()
+    }
+
+    private fun connect(d: Device) {
+        val a = HttpMalmunApi(d.api, d.token, "android")
+        api = a
+        engine = SyncEngine(session, a, onChange = ::changed)
+    }
+
+    /** Publishes the session to Compose and writes it to disk (small file, atomic). */
+    private fun changed() {
+        ss = session.state
+        runCatching { store.saveState(session.state) }
+    }
+
+    private fun say(msg: String) { toast = msg }
+
+    // ---------------------------------------------------------------- pairing
+    /** Called with a pasted token or a korean-srs://pair link. Checks the token against the Worker before saving it. */
+    fun pair(text: String, apiOverride: String? = null) {
+        val info = Pairing.parse(text, apiOverride)
+        if (info == null) { pairError = "That isn't a Malmun token or pairing link."; screen = Screen.PAIR; return }
+        pairing = true
+        pairError = null
+        scope.launch {
+            try {
+                HttpMalmunApi(info.api, info.token, "android").getSettings() // any device route proves the token works
+                if (device?.api != info.api) { session.state = SessionState(); changed() } // another server: the old queue is not ours
+                val d = Device(info.token, info.api, device?.slow ?: false)
+                store.saveDevice(d)
+                device = d
+                connect(d)
+                screen = Screen.REVIEW
+                onOpen()
+            } catch (e: ApiError) {
+                pairError = when (e.kind) {
+                    ErrorKind.UNAUTHORIZED, ErrorKind.FORBIDDEN -> "The server refused this token. It may have been revoked."
+                    ErrorKind.NETWORK -> "Can't reach ${info.api}."
+                    else -> e.message ?: "Pairing failed."
+                }
+                screen = Screen.PAIR
+            } finally { pairing = false }
+        }
+    }
+
+    /** Forgets the token and everything queued on this phone. */
+    fun unpair() {
+        stopAudio()
+        store.clear()
+        session.state = SessionState()
+        ss = session.state
+        device = null
+        api = null
+        engine = null
+        rev = ReviewState()
+        screen = Screen.PAIR
+    }
+
+    /** A 401/403 from anywhere: the token is dead. The queue is kept so a fresh token can still send it. */
+    private fun authProblem(e: ApiError) {
+        stopAudio()
+        pairError = if (e.kind == ErrorKind.FORBIDDEN) "This token isn't allowed to do that." else "This phone's token was revoked or is invalid. Pair it again."
+        screen = Screen.PAIR
+    }
+
+    // ---------------------------------------------------------------- syncing
+    /** App open: show what is saved, then send pending answers and fetch a fresh batch. */
+    fun onOpen() {
+        if (device == null) return
+        interacted = false
+        emptyChecked = false
+        showCurrent()
+        scope.launch { refill(initial = true) }
+    }
+
+    /** Sends everything pending. Never throws. */
+    fun sync() {
+        val e = engine ?: return
+        scope.launch {
+            mutex.withLock {
+                try { online = e.flush().ok } catch (ex: ApiError) { authProblem(ex) }
+            }
+        }
+    }
+
+    /** Flush + new batch. [initial] only replaces the card on screen if the user has not started answering. */
+    suspend fun refill(initial: Boolean = false) {
+        val e = engine ?: return
+        rev = rev.copy(loading = rev.card == null)
+        val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
+        online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
+        if (r.ok) {
+            if (!initial || !interacted) showCurrent() else rev = rev.copy(loading = false)
+            prefetch()
+        } else {
+            rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
+            if (r.error != null && r.error.kind != ErrorKind.NETWORK) say(r.error.message ?: "Sync failed.")
+        }
+    }
+
+    /** Manual pull ("Check for more"): one refill per empty queue so a server with nothing for us cannot loop. */
+    fun manualRefresh() {
+        emptyChecked = true
+        scope.launch { refill() }
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    // Connectivity regained: send the queue, and fetch cards if there is nothing to study.
+                    scope.launch {
+                        if (device == null) return@launch
+                        if (session.state.queue.isEmpty()) refill() else sync()
+                    }
+                }
+            })
+        }
+    }
+
+    // ---------------------------------------------------------------- review
+    fun showCurrent() {
+        stopAudio()
+        val card = session.nextCard(System.currentTimeMillis())
+        if (card != null) emptyChecked = false
+        token++
+        rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
+        if (card == null && !emptyChecked && device != null && engine != null && !rev.loading) {
+            manualRefresh() // queue ran dry: ask the server once for what is due now
+            return
+        }
+        if (card?.isListening == true) startListening(card, token)
+    }
+
+    /** Spelling: grade the typed text and show the diff; Good/Again are chosen afterwards. */
+    fun check(typed: String) {
+        val c = rev.card ?: return
+        if (rev.phase != Phase.ASK || c.kind != "spelling") return
+        val t = TypeIn.normalize(typed)
+        interacted = true
+        rev = rev.copy(phase = Phase.ANSWERED, typed = t, correct = TypeIn.grade(t, c.prompt.ko))
+    }
+
+    fun showAnswer() {
+        if (rev.phase != Phase.ASK) return
+        rev = rev.copy(phase = Phase.ANSWERED) // audio keeps playing and Play still works
+    }
+
+    fun rate(rating: Int) {
+        val c = rev.card ?: return
+        if (rev.phase != Phase.ANSWERED) return
+        interacted = true
+        if (c.kind == "spelling") session.answer(c, rating, System.currentTimeMillis(), typed = rev.typed)
+        else session.answer(c, rating, System.currentTimeMillis(), sentenceId = c.prompt.sentenceId)
+        changed()
+        showCurrent()
+        sync()
+    }
+
+    fun undo() {
+        if (session.undo(System.currentTimeMillis()) == null) return
+        interacted = true
+        changed()
+        showCurrent()
+        say("Undid the last answer")
+        sync()
+    }
+
+    fun badSentence() {
+        val c = rev.card ?: return
+        if (!c.isListening) return
+        interacted = true
+        session.badSentence(c)
+        changed()
+        showCurrent()
+        say("Sentence removed")
+        sync()
+    }
+
+    /** type: "suspend" or "known". */
+    fun wordAction(type: String) {
+        val c = rev.card ?: return
+        interacted = true
+        session.wordAction(c.lemma, type)
+        changed()
+        showCurrent()
+        sync()
+    }
+
+    /** "Study N more new cards": raises today's limit on the server, then fetches a batch. Needs the network. */
+    fun extraNew() {
+        val a = api ?: return
+        val e = engine ?: return
+        scope.launch {
+            try {
+                if (!mutex.withLock { e.flush().ok }) throw ApiError(ErrorKind.NETWORK, 0, "")
+                a.extraNew()
+            } catch (ex: ApiError) {
+                if (ex.isAuth) authProblem(ex) else say(if (ex.kind == ErrorKind.NETWORK) "You need to be online to add new cards." else ex.message ?: "Failed.")
+                return@launch
+            }
+            emptyChecked = true
+            refill()
+        }
+    }
+
+    // ---------------------------------------------------------------- audio
+    private fun stopAudio() {
+        player?.let { runCatching { it.stop() }; runCatching { it.release() } }
+        player = null
+    }
+
+    private suspend fun audioFile(card: Card): File {
+        val sid = card.prompt.sentenceId ?: throw ApiError(ErrorKind.NOTFOUND, 404, "No sentence")
+        audioCache.get(sid)?.let { return it }
+        val a = api ?: throw ApiError(ErrorKind.NETWORK, 0, "")
+        return audioCache.put(sid, a.audio(card.prompt.audioUrl ?: "/audio/$sid"), wantedAudio())
+    }
+
+    private fun wantedAudio(): Set<String> =
+        (session.state.queue + session.state.history.map { it.card }).mapNotNull { if (it.isListening) it.prompt.sentenceId else null }.toSet()
+
+    /** Autoplays once when a listening card opens. */
+    private fun startListening(card: Card, forToken: Int) {
+        scope.launch {
+            val mp = try {
+                val f = audioFile(card)
+                withContext(Dispatchers.IO) {
+                    MediaPlayer().apply {
+                        setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
+                        setDataSource(f.path)
+                        prepare()
+                    }
+                }
+            } catch (e: Exception) {
+                if (forToken == token) {
+                    val offline = e is ApiError && e.kind == ErrorKind.NETWORK
+                    rev = rev.copy(audioErr = if (offline) "Audio isn't saved on this device and you're offline." else "Couldn't load the audio.")
+                }
+                return@launch
+            }
+            if (forToken != token) { mp.release(); return@launch } // moved on to another card
+            stopAudio()
+            player = mp
+            if (startPlayer(mp)) rev = rev.copy(played = true, audioErr = "")
+        }
+    }
+
+    private fun startPlayer(mp: MediaPlayer): Boolean = try {
+        if (slowOn) mp.playbackParams = PlaybackParams().setSpeed(slowRate.toFloat().coerceIn(0.3f, 1f))
+        else mp.playbackParams = PlaybackParams().setSpeed(1f)
+        mp.seekTo(0)
+        mp.start()
+        true
+    } catch (e: Exception) { false }
+
+    fun replay() {
+        val mp = player
+        if (mp == null) { say(rev.audioErr.ifEmpty { "Audio isn't ready yet." }); return }
+        if (startPlayer(mp)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
+    }
+
+    fun toggleSlow() {
+        val d = device ?: return
+        val n = d.copy(slow = !d.slow)
+        store.saveDevice(n)
+        device = n
+    }
+
+    /** Downloads the audio of queued listening cards (3 at a time) and drops files nobody needs once the cache is over its cap. */
+    private fun prefetch() {
+        val a = api ?: return
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            val todo = ArrayDeque(session.state.queue.filter { it.isListening && it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null })
+            val keep = wantedAudio()
+            withContext(Dispatchers.IO) { audioCache.trim(keep) }
+            (1..3).map {
+                async {
+                    while (true) {
+                        val c = todo.removeFirstOrNull() ?: break
+                        try { audioCache.put(c.prompt.sentenceId!!, a.audio(c.prompt.audioUrl ?: "/audio/${c.prompt.sentenceId}"), keep) }
+                        catch (e: ApiError) { if (e.kind == ErrorKind.NETWORK || e.isAuth) break }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    // ---------------------------------------------------------------- stats and settings
+    fun loadStats() {
+        val a = api ?: return
+        stats = Loaded.Loading
+        scope.launch {
+            stats = try { Loaded.Ok(a.getStats()) } catch (e: ApiError) { if (e.isAuth) { authProblem(e); Loaded.Loading } else Loaded.Failed(failText(e, "Stats need a connection.")) }
+        }
+    }
+
+    fun loadSettings() {
+        val a = api ?: return
+        settings = Loaded.Loading
+        settingsMsg = ""
+        scope.launch {
+            settings = try { Loaded.Ok(a.getSettings()) } catch (e: ApiError) { if (e.isAuth) { authProblem(e); Loaded.Loading } else Loaded.Failed(failText(e, "Settings need a connection.")) }
+        }
+    }
+
+    fun saveSettings(s: Settings) {
+        val a = api ?: return
+        scope.launch {
+            try {
+                val saved = a.putSettings(s)
+                settings = Loaded.Ok(saved)
+                session.updateSettings(saved)
+                changed()
+                settingsMsg = "Saved."
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e) else settingsMsg = failText(e, "Settings need a connection.")
+            }
+        }
+    }
+
+    private fun failText(e: ApiError, offline: String) = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. $offline" else e.message ?: "Failed."
+
+    fun open(s: Screen) {
+        screen = s
+        when (s) { Screen.STATS -> loadStats(); Screen.SETTINGS -> loadSettings(); else -> {} }
+    }
+}

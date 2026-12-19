@@ -14,3 +14,6 @@ node --test docs/test/
 
 echo "== web: Playwright end-to-end (local Worker + fake vocab API) =="
 "$HOME/projects/ai-tool-venv/bin/python" docs/tests/test_site.py
+
+echo "== android: unit tests + debug APK =="
+(cd android && JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 21)}" ./gradlew testDebugUnitTest assembleDebug)

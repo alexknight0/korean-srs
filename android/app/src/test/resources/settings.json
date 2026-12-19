@@ -1,0 +1,17 @@
+{
+    "settings": {
+        "learning_steps": [
+            "1m",
+            "10m"
+        ],
+        "new_per_day": 3,
+        "extra_new_step": 3,
+        "desired_retention": 0.9,
+        "known_threshold": 21,
+        "revert_threshold": 14,
+        "day_start_hour": 4,
+        "timezone": "Australia/Brisbane",
+        "lose_credit_for_all_words": false,
+        "slow_replay_rate": 0.7
+    }
+}

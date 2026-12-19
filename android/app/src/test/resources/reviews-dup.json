@@ -1,0 +1,15 @@
+{
+    "applied": [],
+    "duplicate": [
+        "fx-1"
+    ],
+    "rejected": [
+        {
+            "id": "fx-2",
+            "reason": "unknown card"
+        }
+    ],
+    "cards": [],
+    "statusChanges": [],
+    "now": 1797677821002
+}

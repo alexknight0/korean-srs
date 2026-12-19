@@ -1,0 +1,231 @@
+{
+    "now": 1797677820722,
+    "day": "2026-12-19",
+    "cards": [
+        {
+            "id": "고르다:spelling",
+            "lemma": "고르다",
+            "kind": "spelling",
+            "state": 2,
+            "due": 1797678474186,
+            "stability": 2.3065,
+            "reps": 2,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1798628220722,
+                    "state": 2,
+                    "stability": 10.97104786
+                },
+                "again": {
+                    "due": 1797678420722,
+                    "state": 3,
+                    "stability": 0.60770166
+                }
+            },
+            "isNew": false,
+            "english": "to choose, pick",
+            "origin": "고르다 어원",
+            "prompt": {
+                "english": "to choose, pick",
+                "ko": "고르다",
+                "origin": "고르다 어원",
+                "hint": {
+                    "pattern": "_ 르 _",
+                    "shown": [
+                        1
+                    ]
+                }
+            }
+        },
+        {
+            "id": "삽:spelling",
+            "lemma": "삽",
+            "kind": "spelling",
+            "state": 2,
+            "due": 1797678474186,
+            "stability": 2.3065,
+            "reps": 2,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1798628220722,
+                    "state": 2,
+                    "stability": 10.97104786
+                },
+                "again": {
+                    "due": 1797678420722,
+                    "state": 3,
+                    "stability": 0.60770166
+                }
+            },
+            "isNew": false,
+            "english": "shovel",
+            "origin": "삽 어원",
+            "prompt": {
+                "english": "shovel",
+                "ko": "삽",
+                "origin": "삽 어원",
+                "hint": null
+            }
+        },
+        {
+            "id": "파다:spelling",
+            "lemma": "파다",
+            "kind": "spelling",
+            "state": 2,
+            "due": 1797678474186,
+            "stability": 2.3065,
+            "reps": 2,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1798628220722,
+                    "state": 2,
+                    "stability": 10.97104786
+                },
+                "again": {
+                    "due": 1797678420722,
+                    "state": 3,
+                    "stability": 0.60770166
+                }
+            },
+            "isNew": false,
+            "english": "to dig",
+            "origin": "파다 어원",
+            "prompt": {
+                "english": "to dig",
+                "ko": "파다",
+                "origin": "파다 어원",
+                "hint": null
+            }
+        },
+        {
+            "id": "고르다:listening",
+            "lemma": "고르다",
+            "kind": "listening",
+            "state": 0,
+            "due": null,
+            "stability": 0,
+            "reps": 0,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1797678420722,
+                    "state": 1,
+                    "stability": 2.3065
+                },
+                "again": {
+                    "due": 1797677880722,
+                    "state": 1,
+                    "stability": 0.212
+                }
+            },
+            "isNew": true,
+            "english": "to choose, pick",
+            "origin": "고르다 어원",
+            "prompt": {
+                "sentenceId": "sg2",
+                "audioUrl": "/audio/sg2",
+                "ko": "고르다 문장 sg2",
+                "en": "sentence sg2",
+                "lemma": "고르다",
+                "word": "to choose, pick",
+                "origin": "고르다 어원"
+            }
+        },
+        {
+            "id": "삽:listening",
+            "lemma": "삽",
+            "kind": "listening",
+            "state": 0,
+            "due": null,
+            "stability": 0,
+            "reps": 0,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1797678420722,
+                    "state": 1,
+                    "stability": 2.3065
+                },
+                "again": {
+                    "due": 1797677880722,
+                    "state": 1,
+                    "stability": 0.212
+                }
+            },
+            "isNew": true,
+            "english": "shovel",
+            "origin": "삽 어원",
+            "prompt": {
+                "sentenceId": "sa1",
+                "audioUrl": "/audio/sa1",
+                "ko": "삽 문장 sa1",
+                "en": "sentence sa1",
+                "lemma": "삽",
+                "word": "shovel",
+                "origin": "삽 어원"
+            }
+        },
+        {
+            "id": "파다:listening",
+            "lemma": "파다",
+            "kind": "listening",
+            "state": 0,
+            "due": null,
+            "stability": 0,
+            "reps": 0,
+            "lapses": 0,
+            "preview": {
+                "good": {
+                    "due": 1797678420722,
+                    "state": 1,
+                    "stability": 2.3065
+                },
+                "again": {
+                    "due": 1797677880722,
+                    "state": 1,
+                    "stability": 0.212
+                }
+            },
+            "isNew": true,
+            "english": "to dig",
+            "origin": "파다 어원",
+            "prompt": {
+                "sentenceId": "sp3",
+                "audioUrl": "/audio/sp3",
+                "ko": "파다 문장 sp3",
+                "en": "sentence sp3",
+                "lemma": "파다",
+                "word": "to dig",
+                "origin": "파다 어원"
+            }
+        }
+    ],
+    "settings": {
+        "learning_steps": [
+            "1m",
+            "10m"
+        ],
+        "new_per_day": 3,
+        "extra_new_step": 3,
+        "desired_retention": 0.9,
+        "known_threshold": 21,
+        "revert_threshold": 14,
+        "day_start_hour": 4,
+        "timezone": "Australia/Brisbane",
+        "lose_credit_for_all_words": false,
+        "slow_replay_rate": 0.7
+    },
+    "counts": {
+        "learning": 0,
+        "review": 3,
+        "new_available": 10,
+        "new_left": 3,
+        "new_limit": 3,
+        "introduced_today": 0,
+        "extra_new_today": 0,
+        "needs_sentences": 0
+    }
+}

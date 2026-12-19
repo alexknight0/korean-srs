@@ -1,0 +1,249 @@
+package io.github.alexknight0.koreansrs.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.alexknight0.koreansrs.Controller
+import io.github.alexknight0.koreansrs.Phase
+import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.typein.DiffOp
+import io.github.alexknight0.koreansrs.typein.Op
+import io.github.alexknight0.koreansrs.typein.TypeIn
+
+/** "10m", "5h", "3d" for a time span in ms (button labels). */
+fun spanLabel(ms: Long): String {
+    val m = maxOf(1L, Math.round(ms / 60_000.0))
+    return when {
+        m < 60 -> "${m}m"
+        m < 60 * 24 -> "${Math.round(m / 60.0)}h"
+        else -> "${Math.round(m / 1440.0)}d"
+    }
+}
+
+private enum class Confirm { SUSPEND, KNOWN }
+
+@Composable
+fun ReviewScreen(c: Controller) {
+    val r = c.rev
+    val card = r.card
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        TopRow(c, card, onConfirm = { confirm = it })
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
+                card == null -> DoneView(c)
+                card.kind == "spelling" -> SpellingView(c, card)
+                else -> ListeningView(c, card)
+            }
+        }
+    }
+    confirm?.let { which ->
+        val lemma = card?.lemma ?: ""
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (which == Confirm.KNOWN) "Mark $lemma as known?" else "Suspend $lemma?") },
+            text = { Text(if (which == Confirm.KNOWN) "Both its cards are removed from your reviews." else "It stops appearing and is marked ignored.") },
+            confirmButton = {
+                TextButton({ confirm = null; c.wordAction(if (which == Confirm.KNOWN) "known" else "suspend") }, Modifier.testTag("confirm-ok")) { Text("OK") }
+            },
+            dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
+    val counts = remember(c.ss) { io.github.alexknight0.koreansrs.session.Session(c.ss).counts() }
+    val pending = c.ss.events.size + c.ss.ops.size
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("${counts.new} new · ${counts.learning} learn · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
+        val label = when {
+            c.online == false && pending > 0 -> "Offline, $pending queued"
+            c.online == false -> "Offline"
+            pending > 0 -> "$pending queued"
+            else -> "Synced"
+        }
+        AssistChip(onClick = { c.sync() }, label = { Text(label, Modifier.testTag("sync-chip")) })
+        IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+        Box {
+            IconButton({ menu = true }, Modifier.testTag("menu")) { Icon(Icons.Filled.MoreVert, "More") }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Undo") }, { menu = false; c.undo() }, enabled = c.ss.history.isNotEmpty())
+                if (card?.isListening == true) DropdownMenuItem({ Text("Bad sentence") }, { menu = false; c.badSentence() }, Modifier.testTag("bad"))
+                DropdownMenuItem({ Text("Suspend word") }, { menu = false; onConfirm(Confirm.SUSPEND) }, enabled = card != null)
+                DropdownMenuItem({ Text("I know this word") }, { menu = false; onConfirm(Confirm.KNOWN) }, enabled = card != null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DoneView(c: Controller) {
+    val m = c.ss.meta
+    val step = m?.settings?.extraNewStep ?: 10
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (m == null) {
+            Text("No cards yet", style = MaterialTheme.typography.headlineSmall)
+            Text(if (c.rev.offlineEmpty) "Can't reach the server and nothing is saved on this phone." else "Nothing to study right now.")
+            Button({ c.manualRefresh() }, Modifier.testTag("refresh")) { Text("Try again") }
+            return@Column
+        }
+        val k = m.counts
+        Text("All done for now", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.testTag("done"))
+        val lines = buildList {
+            if (k.newLeft == 0) add("You've done today's new cards.")
+            if (k.needsSentences > 0) add("${k.needsSentences} listening card${if (k.needsSentences == 1) " is" else "s are"} waiting for sentences.")
+        }
+        Text(lines.joinToString(" ").ifEmpty { "Come back when more cards are due." })
+        Text("Due later: ${k.review} review, ${k.learning} learning.", style = MaterialTheme.typography.bodySmall)
+        Button({ c.extraNew() }, Modifier.fillMaxWidth().testTag("extra")) { Text("Study $step more new cards") }
+        FilledTonalButton({ c.manualRefresh() }, Modifier.fillMaxWidth().testTag("refresh")) { Text("Check for more") }
+    }
+}
+
+@Composable
+private fun SpellingView(c: Controller, card: Card) {
+    val r = c.rev
+    val p = card.prompt
+    var text by remember(card.id, card.reps) { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(card.id, card.reps, r.phase) { if (r.phase == Phase.ASK) runCatching { focus.requestFocus() } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Spelling", style = MaterialTheme.typography.labelMedium)
+            Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("prompt-en"))
+            p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
+            }
+            if (r.phase == Phase.ANSWERED) {
+                Text(if (r.correct) "Correct" else if (r.typed.isNotEmpty()) "Not quite" else "Answer", modifier = Modifier.testTag("verdict"), style = MaterialTheme.typography.labelLarge)
+                val ops = TypeIn.diff(r.typed, p.ko)
+                if (r.typed.isNotEmpty()) Text(diffText(ops, typedSide = true), fontSize = 26.sp, modifier = Modifier.testTag("diff-typed"))
+                Text(diffText(ops, typedSide = false), fontSize = 26.sp, modifier = Modifier.testTag("diff-answer"))
+                p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
+            }
+        }
+        if (r.phase == Phase.ASK) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
+                    textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                    keyboardActions = KeyboardActions(onDone = { c.check(text) }),
+                )
+                Button({ c.check(text) }, Modifier.testTag("check")) { Text("Check") }
+            }
+        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1)
+    }
+}
+
+/** The typed answer (wrong/extra coloured) or the correct answer (missing coloured), one coloured span per syllable. */
+private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedString {
+    for (o in ops) {
+        val t = if (typedSide) o.typed else o.answer
+        if (t.isEmpty()) continue
+        val style = when (o.op) {
+            Op.OK -> SpanStyle()
+            Op.WRONG, Op.EXTRA -> if (typedSide) SpanStyle(color = DiffColors.wrong, textDecoration = TextDecoration.LineThrough) else SpanStyle(color = DiffColors.missing)
+            Op.MISSING -> SpanStyle(color = DiffColors.missing, textDecoration = TextDecoration.Underline)
+        }
+        withStyle(style) { append(t) }
+    }
+}
+
+@Composable
+private fun ListeningView(c: Controller, card: Card) {
+    val r = c.rev
+    val p = card.prompt
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Listening", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val colors = if (r.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
+                Button({ c.replay() }, Modifier.testTag("play"), colors = colors) {
+                    Icon(Icons.Filled.PlayArrow, null); Text("Play")
+                }
+                FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
+            }
+            if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
+            if (r.phase == Phase.ASK) Text("Listen, then show the answer.")
+            else {
+                Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
+                Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
+                Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
+                p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
+            }
+        }
+        if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }
+        else RatingRow(c, card, suggested = null)
+    }
+}
+
+@Composable
+private fun RatingRow(c: Controller, card: Card, suggested: Int?) {
+    val now = System.currentTimeMillis()
+    @Composable
+    fun Btn(rating: Int, label: String, tag: String, step: io.github.alexknight0.koreansrs.model.Step?, mod: Modifier) {
+        val body: @Composable () -> Unit = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label)
+                step?.let { Text(spanLabel(maxOf(0L, it.due - now)), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center) }
+            }
+        }
+        if (suggested == rating) Button({ c.rate(rating) }, mod.testTag(tag), content = { body() })
+        else FilledTonalButton({ c.rate(rating) }, mod.testTag(tag), content = { body() })
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Btn(1, "Again", "again", card.preview?.again, Modifier.weight(1f))
+        Btn(3, "Good", "good", card.preview?.good, Modifier.weight(1f))
+    }
+}
