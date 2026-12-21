@@ -72,6 +72,17 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,6 +124,25 @@ import io.github.alexknight0.koreansrs.typein.TypeIn
  *  Rehide share one size and place. */
 private val BOTTOM_ROW_H = 88.dp
 private val BOTTOM_LEFT_W = 120.dp
+private val BUTTON_GAP = 10.dp
+
+/** A rounded rectangle with its bottom-left corner cut out ([notchW] x [notchH]) so another button fits there; every
+ *  corner, the inner one too, is rounded with [r]. The big Play button curves around Undo with it. */
+class NotchedShape(private val notchW: Dp, private val notchH: Dp, private val r: Dp) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val w = size.width; val h = size.height
+        val (nw, nh, rr) = with(density) { Triple(notchW.toPx(), notchH.toPx(), r.toPx()) }
+        if (nw >= w - 2 * rr || nh >= h - 2 * rr) return RoundedCornerShape(r).createOutline(size, layoutDirection, density)
+        val top = Path().apply { addRoundRect(RoundRect(0f, 0f, w, h - nh, CornerRadius(rr))) }
+        val right = Path().apply { addRoundRect(RoundRect(nw, 0f, w, h, CornerRadius(rr))) }
+        val body = Path.combine(PathOperation.Union, top, right)
+        // Round the inside corner (where the two parts meet) with a fillet: a square minus a quarter circle.
+        val square = Path().apply { addRect(Rect(nw - rr, h - nh - 1f, nw + 1f, h - nh + rr)) }
+        val circle = Path().apply { addOval(Rect(nw - 2 * rr, h - nh, nw, h - nh + 2 * rr)) }
+        val fillet = Path.combine(PathOperation.Difference, square, circle)
+        return Outline.Generic(Path.combine(PathOperation.Union, body, fillet))
+    }
+}
 
 /** "10m", "5h", "3d" for a time span in ms (button labels). */
 fun spanLabel(ms: Long): String {
@@ -336,14 +366,16 @@ private fun ListeningView(c: Controller, card: Card) {
         if (r.phase == Phase.ASK) {
             // As on the Anki audio cards: nearly the whole screen is the Play button, to hit with a thumb without looking.
             // Holding it plays slowly (no separate Slow button).
-            BigPlay(c, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
-            // Undo sits on the left of Show answer, as Rehide sits on the left of Replay.
-            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton({ c.undo() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"), enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
+            // Undo sits in the Play button's bottom-left corner (the button curves around it), exactly where Rehide is
+            // once the answer shows; Show answer has the bottom row to itself, like Again / Good.
+            Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
+                BigPlay(c, Modifier.fillMaxSize(), shape = NotchedShape(BOTTOM_LEFT_W + BUTTON_GAP, BOTTOM_ROW_H + BUTTON_GAP, 28.dp))
+                OutlinedButton({ c.undo() }, Modifier.align(Alignment.BottomStart).width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"),
+                    enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
                 }
-                Button({ c.showAnswer() }, Modifier.weight(1f).height(BOTTOM_ROW_H).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
             }
+            Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).height(BOTTOM_ROW_H).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
         } else {
             // The answer scrolls, centred, in labelled parts. Only the Replay button plays (Alex: a tap on blank space
             // playing audio was confusing); words open their popup, links open.
@@ -362,13 +394,14 @@ private fun ListeningView(c: Controller, card: Card) {
                 p.origin?.let { Section("Origin"); OriginText(it, center = true) }
                 Spacer(Modifier.size(16.dp))
             }
-            // Replay on its own line; Rehide sits where Undo is on the hidden-answer screen, then Again and Good.
-            PlayStrip(c, Modifier.fillMaxWidth().height(64.dp))
-            RatingRow(c, card, suggested = null) {
+            // Rehide exactly where Undo was (same size), Replay to its right at the same height; Again / Good below.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton({ c.hideAnswer() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
                 }
+                PlayStrip(c, Modifier.weight(1f).height(BOTTOM_ROW_H))
             }
+            RatingRow(c, card, suggested = null)
         }
     }
 }
@@ -421,12 +454,12 @@ private fun PlaybackBar(c: Controller, color: androidx.compose.ui.graphics.Color
 
 /** The screen-filling Play button. While the sentence plays it shows a restart symbol. */
 @Composable
-private fun BigPlay(c: Controller, modifier: Modifier) {
+private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCornerShape(28.dp)) {
     val r = c.rev
     var pressed by remember { mutableStateOf(false) }
     val bg = (if (r.played) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary).let { if (pressed) it.copy(alpha = 0.85f) else it }
     val fg = if (r.played) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
-    Box(modifier.clip(RoundedCornerShape(28.dp)).background(bg).playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(shape).background(bg).playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         if (r.audioLoading) { // the first play is on its way: a spinner, and taps do nothing until it starts
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CircularProgressIndicator(Modifier.size(96.dp).testTag("play-loading"), color = fg, strokeWidth = 6.dp)

@@ -503,7 +503,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                     val real = runCatching { mp.currentPosition.toFloat() }.getOrNull() ?: 0f
                     if (real > 0f || now - asked > 300) { started = true; reanchor(minOf(real, 150f), anchorSpeed) }
                 }
-                if (started) progress = (estimatedPos(now) / dur).coerceIn(0f, 0.995f)
+                if (started) {
+                    val pos = estimatedPos(now)
+                    progress = (pos / dur).coerceIn(0f, 1f)
+                    // The clock says the sound is over: show Replay now (the player's own "completed" comes late).
+                    if (pos >= dur) { playing = false; break }
+                }
                 delay(16)
             }
         }
