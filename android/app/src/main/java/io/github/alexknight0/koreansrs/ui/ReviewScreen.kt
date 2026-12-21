@@ -1,5 +1,7 @@
 package io.github.alexknight0.koreansrs.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,7 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -53,6 +59,10 @@ import androidx.compose.ui.unit.sp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Phase
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.segAt
+import io.github.alexknight0.koreansrs.model.Prompt
+import io.github.alexknight0.koreansrs.model.WordDelay
+import io.github.alexknight0.koreansrs.model.WordInfo
 import io.github.alexknight0.koreansrs.typein.DiffOp
 import io.github.alexknight0.koreansrs.typein.Op
 import io.github.alexknight0.koreansrs.typein.TypeIn
@@ -215,6 +225,8 @@ private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedStri
 private fun ListeningView(c: Controller, card: Card) {
     val r = c.rev
     val p = card.prompt
+    var sel by remember(card.id) { mutableStateOf<String?>(null) }
+    sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, lemma, it, onClose = { sel = null }) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Listening", style = MaterialTheme.typography.labelMedium)
@@ -228,7 +240,8 @@ private fun ListeningView(c: Controller, card: Card) {
             if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
             if (r.phase == Phase.ASK) Text("Listen, then show the answer.")
             else {
-                Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
+                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it })
+                else Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
@@ -236,6 +249,90 @@ private fun ListeningView(c: Controller, card: Card) {
         }
         if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }
         else RatingRow(c, card, suggested = null)
+    }
+}
+
+/** Display label per word state (same wording as the website popup). */
+fun wordStateLabel(state: String) = when (state) {
+    "known" -> "Known"; "probable" -> "Probably known (reviews)"; "learning" -> "Learning"; "unknown" -> "Unknown"; "ignored" -> "Ignored"
+    else -> state
+}
+
+/** Text of the push-back note, same as the website. */
+fun delayText(d: WordDelay) = "Pushed back: needs ${d.requiredDays} days (was ${d.previous})"
+
+/** The answer sentence with each word coloured by its state; tapping a word (or its particle) reports the lemma. */
+@Composable
+private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val text = remember(p, dark) {
+        buildAnnotatedString {
+            var at = 0
+            for (s in p.segs.sortedBy { it.a }) {
+                if (s.a < at || s.b > p.ko.length || s.a >= s.b) continue
+                append(p.ko.substring(at, s.a))
+                val style = when (p.words[s.lemma]?.state) {
+                    "unknown" -> SpanStyle(color = WordColors.unknown(dark))
+                    "learning" -> SpanStyle(color = WordColors.learning(dark), textDecoration = TextDecoration.Underline)
+                    "probable" -> SpanStyle(textDecoration = TextDecoration.Underline)
+                    "ignored" -> SpanStyle(color = muted)
+                    else -> SpanStyle()
+                }
+                withStyle(style) { append(p.ko.substring(s.a, s.b)) }
+                at = s.b
+            }
+            append(p.ko.substring(at))
+        }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold,
+        onTextLayout = { layout = it },
+        modifier = Modifier.testTag("ans-ko").pointerInput(p) {
+            detectTapGestures { pos ->
+                val l = layout ?: return@detectTapGestures
+                segAt(p.segs, l.getOffsetForPosition(pos))?.let { onWord(it.lemma) }
+            }
+        },
+    )
+}
+
+/** Bottom sheet for one word: meaning, hanja, state and Known / Learning / Unknown. Online only for changes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () -> Unit) {
+    var note by remember(lemma) { mutableStateOf<String?>(null) }
+    var busy by remember(lemma) { mutableStateOf(false) }
+    val offline = c.online == false
+    ModalBottomSheet(onClose, Modifier.testTag("word-sheet")) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+            Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
+            for (h in info.hanja) {
+                Text(buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(h.sp) }
+                    append("  " + h.ch.filter { it.size >= 3 }.joinToString(" · ") { "${it[0]} ${it[1]} ${it[2]}" })
+                }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("ws-hanja"))
+            }
+            Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ws-state"))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((status, label) in listOf("known" to "Known", "learning" to "Learning", "unknown" to "Unknown")) {
+                    val on = info.state == status
+                    val mod = Modifier.weight(1f).testTag("ws-$status")
+                    val go = {
+                        busy = true; note = null
+                        c.setWordState(lemma, status,
+                            done = { r -> busy = false; note = r.delay?.takeIf { it.delayed || it.requiredDays > 0 }?.let(::delayText) },
+                            failed = { m -> busy = false; note = m })
+                    }
+                    if (on) Button(go, mod, enabled = !busy && !offline) { Text(label) }
+                    else FilledTonalButton(go, mod, enabled = !busy && !offline) { Text(label) }
+                }
+            }
+            if (offline) Text("Connect to change", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note"))
+            else note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note")) }
+        }
     }
 }
 

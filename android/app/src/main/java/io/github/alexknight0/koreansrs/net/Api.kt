@@ -9,6 +9,7 @@ import io.github.alexknight0.koreansrs.model.ReviewsRequest
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.SettingsResponse
+import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +37,7 @@ interface MalmunApi {
     suspend fun postReviews(events: List<Event>): ReviewsResponse
     suspend fun extraNew(n: Int? = null): ExtraNewResponse
     suspend fun wordAction(lemma: String, action: String) // action: suspend | known | unsuspend
+    suspend fun setWordState(lemma: String, status: String): StateResult // status: known | learning | unknown
     suspend fun markBad(sentenceId: String)
     suspend fun getSettings(): Settings
     suspend fun putSettings(s: Settings): Settings
@@ -84,6 +86,8 @@ class HttpMalmunApi(
     override suspend fun extraNew(n: Int?): ExtraNewResponse =
         MalmunJson.decodeFromString(String(call("/cards/extra-new", "POST", if (n == null) "{}" else """{"n":$n}""")))
     override suspend fun wordAction(lemma: String, action: String) { call("/words/${q(lemma)}/$action", "POST") }
+    override suspend fun setWordState(lemma: String, status: String): StateResult =
+        MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/state", "POST", """{"status":"$status"}""")))
     override suspend fun markBad(sentenceId: String) { call("/sentences/${q(sentenceId)}/bad", "POST") }
     override suspend fun getSettings(): Settings = get<SettingsResponse>("/settings").settings
     override suspend fun putSettings(s: Settings): Settings =

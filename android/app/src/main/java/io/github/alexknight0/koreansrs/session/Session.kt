@@ -108,6 +108,14 @@ class Session(
         state = state.copy(queue = state.queue.filter { it.lemma != lemma }, ops = state.ops + Op(type, lemma = lemma))
     }
 
+    /** After a word's state changed on the server: every saved card (queue and undo history) showing that lemma gets the new state. */
+    fun setWordState(lemma: String, newState: String) {
+        state = state.copy(
+            queue = state.queue.map { withWordState(it, lemma, newState) },
+            history = state.history.map { it.copy(card = withWordState(it.card, lemma, newState)) },
+        )
+    }
+
     /** The next events to send (at most [max]); they stay in the state until [acknowledge]. */
     fun pendingEvents(max: Int = 200): List<Event> = state.events.take(max)
 
@@ -147,6 +155,12 @@ class Session(
     }
 
     companion object {
+        /** [c] with the state of [lemma] replaced in its prompt (unchanged if the card does not show that word). */
+        fun withWordState(c: Card, lemma: String, newState: String): Card {
+            val w = c.prompt.words[lemma] ?: return c
+            return c.copy(prompt = c.prompt.copy(words = c.prompt.words + (lemma to w.copy(state = newState))))
+        }
+
         const val LEARN_AHEAD = 20 * 60_000L // same window as the server's learning cards
         const val MAX_HISTORY = 100
     }

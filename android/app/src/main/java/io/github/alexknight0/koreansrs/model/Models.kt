@@ -2,7 +2,17 @@ package io.github.alexknight0.koreansrs.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 
 /** JSON used for the wire and for files: unknown keys are ignored, nulls are left out. Matches shared/api-contract.md. */
 val MalmunJson = Json {
@@ -50,6 +60,46 @@ data class Preview(val good: Step? = null, val again: Step? = null)
 @Serializable
 data class Hint(val pattern: String = "", val shown: List<Int> = emptyList())
 
+/** A word inside a listening sentence: [a, b) are UTF-16 offsets into Prompt.ko (particle/ending included). On the wire it is `[a, b, "lemma"]`. */
+@Serializable(with = SegSerializer::class)
+data class Seg(val a: Int, val b: Int, val lemma: String)
+
+object SegSerializer : KSerializer<Seg> {
+    private val inner = JsonArray.serializer()
+    override val descriptor: SerialDescriptor = inner.descriptor
+    override fun deserialize(decoder: Decoder): Seg {
+        val arr = (decoder as JsonDecoder).decodeJsonElement() as JsonArray
+        return Seg(arr[0].jsonPrimitive.int, arr[1].jsonPrimitive.int, arr[2].jsonPrimitive.content)
+    }
+    override fun serialize(encoder: Encoder, value: Seg) {
+        (encoder as JsonEncoder).encodeJsonElement(JsonArray(listOf(JsonPrimitive(value.a), JsonPrimitive(value.b), JsonPrimitive(value.lemma))))
+    }
+}
+
+/** One hanja spelling of a word: [sp] e.g. "選擇" and [ch] = per character [char, reading, meaning]. */
+@Serializable
+data class HanjaSpelling(val sp: String = "", val ch: List<List<String>> = emptyList())
+
+/** Dictionary info and the user's state for one lemma in a sentence. state: known | probable | learning | unknown | ignored. */
+@Serializable
+data class WordInfo(val en: String = "", val hanja: List<HanjaSpelling> = emptyList(), val state: String = "unknown")
+
+/** What POST /words/:lemma/state returned. [delay] is set when a known-by-reviews word was pushed back. */
+@Serializable
+data class WordDelay(@SerialName("required_days") val requiredDays: Int = 0, val previous: Int = 0, val delayed: Boolean = false)
+
+@Serializable
+data class StateResult(
+    val lemma: String = "",
+    val status: String = "",
+    val applied: Boolean = true,
+    val state: String = "unknown",
+    val delay: WordDelay? = null,
+)
+
+/** The seg whose span contains UTF-16 [offset] (a tap on a particle maps to its word), or null. */
+fun segAt(segs: List<Seg>, offset: Int): Seg? = segs.firstOrNull { offset >= it.a && offset < it.b }
+
 /** Spelling prompts fill english/ko/origin/hint; listening prompts fill sentenceId/audioUrl/ko/en/lemma/word/origin. */
 @Serializable
 data class Prompt(
@@ -62,6 +112,9 @@ data class Prompt(
     val en: String? = null,
     val lemma: String? = null,
     val word: String? = null,
+    /** Listening only, absent on old batches: tappable words of [ko] and their info by lemma. */
+    val segs: List<Seg> = emptyList(),
+    val words: Map<String, WordInfo> = emptyMap(),
 )
 
 @Serializable

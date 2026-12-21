@@ -51,6 +51,11 @@ class FakeApi : MalmunApi {
         if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown")
         ops.add("$action:$lemma")
     }
+    val wordStates = mutableListOf<String>()
+    override suspend fun setWordState(lemma: String, status: String): io.github.alexknight0.koreansrs.model.StateResult {
+        wordStates.add("$status:$lemma")
+        return io.github.alexknight0.koreansrs.model.StateResult(lemma, status, true, status)
+    }
     override suspend fun markBad(sentenceId: String) { if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown"); ops.add("bad:$sentenceId") }
     override suspend fun getSettings() = Settings()
     override suspend fun putSettings(s: Settings) = s

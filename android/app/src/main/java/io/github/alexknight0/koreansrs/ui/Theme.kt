@@ -33,3 +33,9 @@ object DiffColors {
     val wrong = Color(0xFFD94B4B)
     val missing = Color(0xFF2E9E6B)
 }
+
+/** Word state colours for the answer sentence (same hues as the website); [dark] picks the variant readable on the theme. */
+object WordColors {
+    fun unknown(dark: Boolean) = if (dark) Color(0xFFFFD65C) else Color(0xFF9A6B00)
+    fun learning(dark: Boolean) = if (dark) Color(0xFF7EE2B8) else Color(0xFF0B7A55)
+}

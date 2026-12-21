@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.Settings
+import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.net.ApiError
 import io.github.alexknight0.koreansrs.net.AudioCache
@@ -290,6 +291,32 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         changed()
         showCurrent()
         sync()
+    }
+
+    /**
+     * Word popup: sets [lemma] to known / learning / unknown on the server. Online only. On success every saved card
+     * showing the word is recoloured and the result (new state, optional push-back) goes to [done]. Failures go to [failed] with a message.
+     */
+    fun setWordState(lemma: String, status: String, done: (StateResult) -> Unit, failed: (String) -> Unit) {
+        val a = api
+        if (a == null || online == false) { failed("Connect to change"); return }
+        scope.launch {
+            try {
+                val r = a.setWordState(lemma, status)
+                online = true
+                if (!r.applied) { failed("Word changes are switched off on the server."); return@launch }
+                session.setWordState(lemma, r.state)
+                changed()
+                rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, r.state)) }
+                done(r)
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e)
+                else {
+                    if (e.kind == ErrorKind.NETWORK) online = false
+                    failed(if (e.kind == ErrorKind.NETWORK) "Connect to change" else e.message ?: "Failed.")
+                }
+            }
+        }
     }
 
     /** "Study N more new cards": raises today's limit on the server, then fetches a batch. Needs the network. */
