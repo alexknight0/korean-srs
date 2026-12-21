@@ -86,6 +86,13 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var modesJob: Job? = null
     private var progressJob: Job? = null
     private var holding = false
+    // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
+    // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
+    private var anchorPos = 0L
+    private var anchorAt = 0L
+    private var anchorSpeed = 1f
+    private fun estimatedPos(now: Long) = anchorPos + ((now - anchorAt) * anchorSpeed).toLong()
+    private fun reanchor(pos: Long, speed: Float) { anchorPos = pos; anchorAt = android.os.SystemClock.uptimeMillis(); anchorSpeed = speed }
 
     /** The sentence audio is playing (Play shows a restart symbol), and how far along it is (0..1, a bar). */
     var playing by mutableStateOf(false)
@@ -444,16 +451,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Plays from the start; [slow] at the slow-replay rate (while the Play button is held). */
     private fun startPlayer(mp: MediaPlayer, slow: Boolean = false): Boolean = try {
-        mp.playbackParams = PlaybackParams().setSpeed(if (slow) slowSpeed else 1f)
+        val speed = if (slow) slowSpeed else 1f
+        mp.playbackParams = PlaybackParams().setSpeed(speed)
         mp.seekTo(0)
         mp.start()
         playing = true
         progress = 0f
+        reanchor(0, speed)
         progressJob?.cancel()
         progressJob = scope.launch {
-            while (playing && player === mp) {
-                runCatching { if (mp.duration > 0) progress = (mp.currentPosition.toFloat() / mp.duration).coerceIn(0f, 1f) }
-                delay(50)
+            val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
+            var lastCheck = 0L
+            while (playing && player === mp && dur > 0) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastCheck > 400) { // correct the clock only when it has drifted noticeably
+                    lastCheck = now
+                    val real = runCatching { mp.currentPosition.toLong() }.getOrNull()
+                    if (real != null && kotlin.math.abs(real - estimatedPos(now)) > 120) reanchor(real, anchorSpeed)
+                }
+                progress = maxOf(progress, (estimatedPos(now) / dur).coerceIn(0f, 1f)) // never moves backwards
+                delay(16)
             }
         }
         true
@@ -461,7 +478,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
     private fun setSpeed(mp: MediaPlayer, speed: Float) {
-        if (playing) runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed) }
+        if (playing) runCatching {
+            reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed)
+            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+        }
     }
 
     /** A tap on Play: from the start at normal speed. */
