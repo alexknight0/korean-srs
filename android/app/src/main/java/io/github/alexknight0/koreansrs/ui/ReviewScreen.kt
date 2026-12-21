@@ -205,7 +205,8 @@ private fun SpellingView(c: Controller, card: Card) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Spelling", style = MaterialTheme.typography.labelMedium)
             Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("prompt-en"))
-            p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
+            // The hint is only needed while typing; hiding it once answered leaves room for the verdict above the keyboard.
+            p.hint?.pattern?.takeIf { it.isNotEmpty() && !answered }?.let {
                 Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
             }
             if (answered) {
@@ -262,6 +263,8 @@ private fun ListeningView(c: Controller, card: Card) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Listening", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            // Hide sentence lives up here (rarely needed) so the bottom keeps room for the sentence, Play and the rating buttons.
+            if (!asking) TextButton({ c.hideAnswer() }, Modifier.testTag("hide")) { Text("Hide sentence") }
             FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
         }
         if (asking) {
@@ -278,11 +281,8 @@ private fun ListeningView(c: Controller, card: Card) {
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
             }
-            PlayButton(c, Modifier.fillMaxWidth().height(112.dp).padding(vertical = 4.dp), iconSize = 56.dp)
-            Column(Modifier.fillMaxWidth()) {
-                TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
-                RatingRow(c, card, suggested = null)
-            }
+            PlayButton(c, Modifier.fillMaxWidth().height(104.dp).padding(vertical = 4.dp), iconSize = 56.dp)
+            RatingRow(c, card, suggested = null)
         }
     }
 }
