@@ -494,26 +494,35 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         progressJob?.cancel()
         progressJob = scope.launch {
             val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
-            // Where the listener actually is: MediaPlayer.getTimestamp() maps a media time to the moment it comes out of
-            // the speaker (output latency included) and gives the clock rate (the slow-down while held), so the position
-            // can be worked out every frame, smoothly and in step with the sound. currentPosition, which moves in uneven
-            // steps and runs ahead of the speaker, is not used. Without a timestamp yet, a plain clock (time x speed).
+            // Where the listener actually is comes from MediaPlayer.getTimestamp() (the media time that reaches the speaker,
+            // output latency included, and the clock rate, i.e. the slow-down while held). Only timestamps the player has
+            // really measured count (anchor media time > 0): before that its projection runs ahead of the sound, and
+            // following it then caught up later made the bar stop part way. The bar itself never jumps or stops: it runs
+            // at the playback speed and leans up to 50% faster or slower to close the gap to that target.
+            // Without any measured timestamp after 400 ms, a plain clock (time x speed) is the target.
             val asked = android.os.SystemClock.uptimeMillis()
-            var started = false
+            var shown = 0f // ms of audio the bar shows
+            var last = asked
+            var lastLog = 0L
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
                 val ts = runCatching { mp.timestamp }.getOrNull()
-                val pos = if (ts != null && ts.anchorSystemNanoTime > 0) {
-                    started = true
-                    ts.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
-                } else {
-                    if (!started && now - asked > 300) { started = true; reanchor(0f, anchorSpeed) }
-                    if (started) estimatedPos(now) else 0f
+                val measured = ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0
+                val target: Float? = when {
+                    measured -> ts!!.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
+                    now - asked > 400 -> { if (anchorAt < asked) reanchor(0f, anchorSpeed); estimatedPos(now) }
+                    else -> null // not started yet as far as we know: the bar waits at 0
                 }
-                if (started) {
-                    progress = maxOf(progress, (pos / dur).coerceIn(0f, 1f))
+                val dt = (now - last).toFloat(); last = now
+                if (target != null) {
+                    val rate = if (measured) ts!!.mediaClockRate.coerceAtLeast(0f) else anchorSpeed
+                    val lean = ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)
+                    shown += dt * rate * (1f + lean) // never capped at the target: a lagging target only slows it down
+                    if (target - shown > 600f) shown = target // far behind (e.g. a seek): catch up at once
+                    progress = (shown / dur).coerceIn(0f, 1f)
+                    if (now - lastLog > 100) { lastLog = now; android.util.Log.d("MalmunBar", "t=${now - asked} target=${target.toInt()} shown=${shown.toInt()} measured=$measured rate=$rate dur=${dur.toInt()}") }
                     // The sound is over: show Replay now (the player's own "completed" comes late).
-                    if (pos >= dur) { playing = false; progress = 1f; break }
+                    if (shown >= dur) { playing = false; progress = 1f; break }
                 }
                 delay(16)
             }
