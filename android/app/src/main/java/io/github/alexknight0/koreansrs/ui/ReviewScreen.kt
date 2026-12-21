@@ -68,6 +68,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +109,11 @@ import io.github.alexknight0.koreansrs.typein.DiffOp
 import io.github.alexknight0.koreansrs.typein.Op
 import io.github.alexknight0.koreansrs.typein.TypeIn
 
+/** The bottom row (Undo / Show answer, Rehide / Again / Good) is tall so a thumb reaches it easily; Undo and
+ *  Rehide share one size and place. */
+private val BOTTOM_ROW_H = 88.dp
+private val BOTTOM_LEFT_W = 120.dp
+
 /** "10m", "5h", "3d" for a time span in ms (button labels). */
 fun spanLabel(ms: Long): String {
     val m = maxOf(1L, Math.round(ms / 60_000.0))
@@ -124,6 +133,7 @@ fun ReviewScreen(c: Controller) {
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     Column(Modifier.fillMaxSize()) {
         TopRow(c, card, onConfirm = { confirm = it })
+        UndoBanner(c)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
@@ -329,10 +339,10 @@ private fun ListeningView(c: Controller, card: Card) {
             BigPlay(c, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
             // Undo sits on the left of Show answer, as Rehide sits on the left of Replay.
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton({ c.undo() }, Modifier.height(64.dp).testTag("undo-low"), enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
+                OutlinedButton({ c.undo() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"), enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
                 }
-                Button({ c.showAnswer() }, Modifier.weight(1f).height(64.dp).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
+                Button({ c.showAnswer() }, Modifier.weight(1f).height(BOTTOM_ROW_H).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
             }
         } else {
             // The answer scrolls, centred, in labelled parts. Only the Replay button plays (Alex: a tap on blank space
@@ -352,13 +362,34 @@ private fun ListeningView(c: Controller, card: Card) {
                 p.origin?.let { Section("Origin"); OriginText(it, center = true) }
                 Spacer(Modifier.size(16.dp))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton({ c.hideAnswer() }, Modifier.height(64.dp).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
+            // Replay on its own line; Rehide sits where Undo is on the hidden-answer screen, then Again and Good.
+            PlayStrip(c, Modifier.fillMaxWidth().height(64.dp))
+            RatingRow(c, card, suggested = null) {
+                OutlinedButton({ c.hideAnswer() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
                 }
-                PlayStrip(c, Modifier.weight(1f).height(64.dp))
             }
-            RatingRow(c, card, suggested = null)
+        }
+    }
+}
+
+/** After an Undo: a slim banner just below the header ("Undid 삽 · Good" + Redo). Swipe it sideways to dismiss;
+ *  it also goes by itself after 8 s. It pushes the card down a little rather than covering any button. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UndoBanner(c: Controller) {
+    val text = c.undoBanner ?: return
+    key(text) {
+        val state = rememberSwipeToDismissBoxState()
+        LaunchedEffect(state.currentValue) { if (state.currentValue != SwipeToDismissBoxValue.Settled) c.dismissUndoBanner() }
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(8000); c.dismissUndoBanner() }
+        SwipeToDismissBox(state, backgroundContent = {}, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("undo-banner")) {
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.inverseSurface, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    if (c.canRedo) TextButton({ c.redo() }, Modifier.testTag("redo")) { Text("Redo", color = MaterialTheme.colorScheme.inversePrimary, fontWeight = FontWeight.Bold) }
+                }
+            }
         }
     }
 }
@@ -578,7 +609,7 @@ private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
 }
 
 @Composable
-private fun RatingRow(c: Controller, card: Card, suggested: Int?) {
+private fun RatingRow(c: Controller, card: Card, suggested: Int?, leading: (@Composable () -> Unit)? = null) {
     val now = System.currentTimeMillis()
     @Composable
     fun Btn(rating: Int, label: String, tag: String, step: io.github.alexknight0.koreansrs.model.Step?, mod: Modifier) {
@@ -588,11 +619,12 @@ private fun RatingRow(c: Controller, card: Card, suggested: Int?) {
                 step?.let { Text(spanLabel(maxOf(0L, it.inMs ?: (it.due - now))), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center) }
             }
         }
-        if (suggested == rating) Button({ c.rate(rating) }, mod.testTag(tag), content = { body() })
-        else FilledTonalButton({ c.rate(rating) }, mod.testTag(tag), content = { body() })
+        if (suggested == rating) Button({ c.rate(rating) }, mod.testTag(tag), shape = RoundedCornerShape(20.dp), content = { body() })
+        else FilledTonalButton({ c.rate(rating) }, mod.testTag(tag), shape = RoundedCornerShape(20.dp), content = { body() })
     }
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Btn(1, "Again", "again", card.preview?.again, Modifier.weight(1f))
-        Btn(3, "Good", "good", card.preview?.good, Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        leading?.invoke()
+        Btn(1, "Again", "again", card.preview?.again, Modifier.weight(1f).height(BOTTOM_ROW_H))
+        Btn(3, "Good", "good", card.preview?.good, Modifier.weight(1f).height(BOTTOM_ROW_H))
     }
 }

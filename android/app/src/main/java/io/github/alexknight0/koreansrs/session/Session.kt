@@ -13,7 +13,7 @@ import java.util.UUID
 
 /** An answered card, as it was before the answer (so undo can put it back). */
 @Serializable
-data class HistoryItem(val eventId: String, val card: Card)
+data class HistoryItem(val eventId: String, val card: Card, val rating: Int = 0, val typed: String? = null, val sentenceId: String? = null)
 
 /** Everything the study screen needs to survive a process death; saved by OfflineStore. */
 @Serializable
@@ -82,14 +82,19 @@ class Session(
         } else if (rating == 1) {
             queue = queue + card.copy(isNew = false, preview = null, localDue = now + 60_000)
         }
-        val history = (state.history + HistoryItem(ev.id, card)).takeLast(MAX_HISTORY)
+        val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId)).takeLast(MAX_HISTORY)
         state = state.copy(queue = queue, events = state.events + ev, history = history)
         return ev
     }
 
+    /** The answer the last [undo] took back (null if none). */
+    var lastUndone: HistoryItem? = null
+        private set
+
     /** Undoes the most recent answer: the card goes back to the front and an undo event is queued. Repeatable, works offline. */
     fun undo(now: Long): Event? {
         val h = state.history.lastOrNull() ?: return null
+        lastUndone = h
         val card = h.card.copy(localDue = null)
         val queue = listOf(card) + state.queue.filter { it.id != card.id }
         val ev = Event(id = newId(), cardId = card.id, at = now, kind = "undo", undoes = h.eventId)

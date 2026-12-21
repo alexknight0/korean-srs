@@ -88,11 +88,17 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var holding = false
     // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
     // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
-    private var anchorPos = 0L
+    // The clock starts when the player first reports a position (start() returns before the sound comes out), and drift
+    // is fixed by running the bar a little faster or slower for half a second, never by stopping it: snapping it back
+    // to a lagging position made it freeze part way through.
+    private var anchorPos = 0f
     private var anchorAt = 0L
     private var anchorSpeed = 1f
-    private fun estimatedPos(now: Long) = anchorPos + ((now - anchorAt) * anchorSpeed).toLong()
-    private fun reanchor(pos: Long, speed: Float) { anchorPos = pos; anchorAt = android.os.SystemClock.uptimeMillis(); anchorSpeed = speed }
+    private var anchorCorr = 0f // extra ms of position per ms, while catching up with the player
+    private fun estimatedPos(now: Long) = anchorPos + (now - anchorAt) * (anchorSpeed + anchorCorr)
+    private fun reanchor(pos: Float, speed: Float, corr: Float = 0f) {
+        anchorPos = pos; anchorAt = android.os.SystemClock.uptimeMillis(); anchorSpeed = speed; anchorCorr = corr
+    }
 
     /** The sentence audio is playing (Play shows a restart symbol), and how far along it is (0..1, a bar). */
     var playing by mutableStateOf(false)
@@ -319,6 +325,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val c = rev.card ?: return
         if (rev.phase != Phase.ANSWERED) return
         interacted = true
+        redo.clear(); undoBanner = null // a new answer: nothing to redo any more
         if (c.kind == "spelling") session.answer(c, rating, System.currentTimeMillis(), typed = rev.typed)
         else session.answer(c, rating, System.currentTimeMillis(), sentenceId = c.prompt.sentenceId)
         changed()
@@ -326,14 +333,39 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         sync()
     }
 
+    /** Answers taken back by Undo, newest last, so Redo can give them again. */
+    private val redo = ArrayList<io.github.alexknight0.koreansrs.session.HistoryItem>()
+
+    /** The banner under the header after an Undo ("Undid 삽 · Good", with Redo); null when hidden. */
+    var undoBanner by mutableStateOf<String?>(null)
+        private set
+    val canRedo get() = redo.isNotEmpty()
+
     fun undo() {
         if (session.undo(System.currentTimeMillis()) == null) return
         interacted = true
+        session.lastUndone?.let { h ->
+            redo.add(h)
+            undoBanner = "Undid ${h.card.lemma}${when (h.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}"
+        }
         changed()
         showCurrent()
-        say("Undid the last answer")
         sync()
     }
+
+    /** Gives the last undone answer again (same rating, same typed text / sentence) to the card it was for. */
+    fun redo() {
+        val h = redo.removeLastOrNull() ?: return
+        val card = session.state.queue.firstOrNull { it.id == h.card.id } ?: h.card
+        session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId)
+        undoBanner = redo.lastOrNull()?.let { p -> "Undid ${p.card.lemma}${when (p.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}" }
+        interacted = true
+        changed()
+        showCurrent()
+        sync()
+    }
+
+    fun dismissUndoBanner() { undoBanner = null }
 
     fun badSentence() {
         val c = rev.card ?: return
@@ -457,19 +489,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         mp.start()
         playing = true
         progress = 0f
-        reanchor(0, speed)
+        anchorSpeed = speed
         progressJob?.cancel()
         progressJob = scope.launch {
             val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
+            // Wait for the sound to actually start, then run from where the player says it is.
+            var started = false
             var lastCheck = 0L
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastCheck > 400) { // correct the clock only when it has drifted noticeably
+                val real = if (!started || now - lastCheck > 250) runCatching { mp.currentPosition.toFloat() }.getOrNull() else null
+                if (!started) {
+                    if (real != null && real > 0f) { started = true; lastCheck = now; reanchor(real, anchorSpeed.takeIf { it > 0f } ?: speed) }
+                } else if (real != null) {
                     lastCheck = now
-                    val real = runCatching { mp.currentPosition.toLong() }.getOrNull()
-                    if (real != null && kotlin.math.abs(real - estimatedPos(now)) > 120) reanchor(real, anchorSpeed)
+                    val est = estimatedPos(now)
+                    // Close the gap over the next 500 ms (bounded, so the bar always keeps moving forward).
+                    val corr = ((real - est) / 500f).coerceIn(-0.6f * anchorSpeed, 0.6f * anchorSpeed)
+                    reanchor(est, anchorSpeed, corr)
                 }
-                progress = maxOf(progress, (estimatedPos(now) / dur).coerceIn(0f, 1f)) // never moves backwards
+                if (started) progress = maxOf(progress, (estimatedPos(now) / dur).coerceIn(0f, 1f)) // never moves backwards
                 delay(16)
             }
         }
@@ -479,7 +518,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
     private fun setSpeed(mp: MediaPlayer, speed: Float) {
         if (playing) runCatching {
-            reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed)
+            reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed) // (before start: just the new speed)
             mp.playbackParams = mp.playbackParams.setSpeed(speed)
         }
     }
@@ -610,7 +649,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun failText(e: ApiError, offline: String) = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. $offline" else e.message ?: "Failed."
 
     fun open(s: Screen) {
-        if (s != Screen.REVIEW) stopAudio()
+        if (s != Screen.REVIEW) { stopAudio(); undoBanner = null }
         screen = s
         when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.SETTINGS -> loadSettings(); else -> {} }
     }
