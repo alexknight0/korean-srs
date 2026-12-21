@@ -42,6 +42,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.withLink
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -277,28 +282,40 @@ private fun ListeningView(c: Controller, card: Card) {
     val p = card.prompt
     var sel by remember(card.id) { mutableStateOf<String?>(null) }
     sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, lemma, it, onClose = { sel = null }) } }
+    val replay = { c.replay() }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Listening", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                val colors = if (r.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
-                Button({ c.replay() }, Modifier.testTag("play"), colors = colors) {
-                    Icon(Icons.Filled.PlayArrow, null); Text("Play")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Listening", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
+        }
+        if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
+        if (r.phase == Phase.ASK) {
+            // As on the Anki audio cards: nearly the whole screen is the Play button, to hit with a thumb without looking.
+            val colors = if (r.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
+            Button(replay, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp).testTag("play"), shape = RoundedCornerShape(28.dp), colors = colors) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(120.dp))
+                    Text(if (r.played) "Tap to play again" else "Tap to play", style = MaterialTheme.typography.titleMedium)
                 }
-                FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
             }
-            if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
-            if (r.phase == Phase.ASK) Text("Listen, then show the answer.")
-            else {
+            Button({ c.showAnswer() }, Modifier.fillMaxWidth().height(64.dp).padding(bottom = 8.dp).testTag("show")) { Text("Show answer", fontSize = 18.sp) }
+        } else {
+            // The answer scrolls; a tap on any empty part of it plays the sentence again (words open their card, links open).
+            Column(
+                Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = replay)
+                    .verticalScroll(rememberScrollState()).testTag("answer-area"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it })
                 else Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { OriginText(it) }
+                Spacer(Modifier.fillMaxWidth().heightIn(min = 160.dp)) // room to tap below the text
             }
-        }
-        if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }
-        else Column(Modifier.fillMaxWidth()) {
+            FilledTonalButton(replay, Modifier.fillMaxWidth().height(72.dp).testTag("play"), shape = RoundedCornerShape(20.dp)) {
+                Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(40.dp)); Text("Play", fontSize = 18.sp)
+            }
             TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
             RatingRow(c, card, suggested = null)
         }
