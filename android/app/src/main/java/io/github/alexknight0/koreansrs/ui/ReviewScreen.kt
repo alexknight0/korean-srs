@@ -47,6 +47,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -306,8 +311,8 @@ private fun ListeningView(c: Controller, card: Card) {
                     .verticalScroll(rememberScrollState()).testTag("answer-area"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it })
-                else Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
+                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, onMiss = replay)
+                else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { OriginText(it) }
@@ -333,15 +338,17 @@ fun delayText(d: WordDelay) = "Pushed back: needs ${d.requiredDays} days (was ${
 
 /** The answer sentence with each word coloured by its state; tapping a word (or its particle) reports the lemma. */
 @Composable
-private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
+private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit = {}) {
     val dark = isSystemInDarkTheme()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val joined = remember(p.ko) { WordJoined(p.ko) }
+    val segs = remember(p) { validSegs(p.segs, p.ko.length) }
     val text = remember(p, dark) {
         buildAnnotatedString {
             var at = 0
-            for (s in p.segs.sortedBy { it.a }) {
-                if (s.a < at || s.b > p.ko.length || s.a >= s.b) continue
-                append(p.ko.substring(at, s.a))
+            // Drawn with word joiners (no line break inside a word, only at spaces); spans use the mapped offsets.
+            for (s in segs) {
+                append(joined.text.substring(joined.toMapped(at), joined.toMapped(s.a)))
                 val style = when (p.words[s.lemma]?.state) {
                     "unknown" -> SpanStyle(color = WordColors.unknown(dark))
                     "learning" -> SpanStyle(color = WordColors.learning(dark), textDecoration = TextDecoration.Underline)
@@ -349,34 +356,46 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
                     "ignored" -> SpanStyle(color = muted)
                     else -> SpanStyle()
                 }
-                withStyle(style) { append(p.ko.substring(s.a, s.b)) }
+                withStyle(style) { append(joined.text.substring(joined.toMapped(s.a), joined.toMapped(s.b))) }
                 at = s.b
             }
-            append(p.ko.substring(at))
+            append(joined.text.substring(joined.toMapped(at)))
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val slop = with(LocalDensity.current) { 24.dp.toPx() }
     Text(
-        text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold,
+        text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold,
         onTextLayout = { layout = it },
         modifier = Modifier.testTag("ans-ko").pointerInput(p) {
             detectTapGestures { pos ->
                 val l = layout ?: return@detectTapGestures
-                segAt(p.segs, l.getOffsetForPosition(pos))?.let { onWord(it.lemma) }
+                // Each word's character boxes (per line); the tap goes to the nearest word within 24 dp, so a
+                // one-syllable word is easy to hit. A tap near no word plays the sentence, like the rest of the screen.
+                val boxes = segs.map { s ->
+                    (joined.toMapped(s.a) until joined.toMapped(s.b)).filter { text.text[it] != WORD_JOINER }.map {
+                        l.getBoundingBox(it).let { r -> HitBox(r.left, r.top, r.right, r.bottom) }
+                    }
+                }
+                nearestWord(boxes, pos.x, pos.y, slop)?.let { onWord(segs[it].lemma) } ?: onMiss()
             }
         },
     )
 }
 
-/** Bottom sheet for one word: meaning, hanja, state and Known / Learning / Unknown. Online only for changes. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Popup for one word (centred, the rest dimmed; a tap outside or Back closes it): meaning, hanja, state and
+ *  Known / Learning / Unknown. Online only for changes. */
 @Composable
 private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () -> Unit) {
     var note by remember(lemma) { mutableStateOf<String?>(null) }
     var busy by remember(lemma) { mutableStateOf(false) }
     val offline = c.online == false
-    ModalBottomSheet(onClose, Modifier.testTag("word-sheet")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            Modifier.fillMaxWidth(0.92f).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp).testTag("word-sheet"),
+            shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp,
+        ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val uri = LocalUriHandler.current
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                 Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
@@ -405,6 +424,7 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
             if (offline) Text("Connect to change", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note"))
             else note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note")) }
         }
+    }
     }
 }
 
