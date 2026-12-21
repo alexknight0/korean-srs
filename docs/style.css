@@ -84,6 +84,15 @@ button:disabled { opacity: 0.45; cursor: default; }
 .wc-dict { font-size: 0.8rem; white-space: nowrap; color: var(--accent); text-decoration: none; }
 .wc-dict:hover, .wc-hanja-char:hover { text-decoration: underline; }
 .wc-en { overflow-wrap: anywhere; }
+.wc-meanings { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.wc-meaning { overflow-wrap: anywhere; }
+.wc-meaning.has-defs { cursor: pointer; }
+.wc-meaning.has-defs .wc-mg::after { content: " ▸"; color: var(--muted); font-size: 0.7rem; }
+.wc-meaning.open .wc-mg::after { content: " ▾"; }
+.wc-mg { font-weight: 600; }
+.wc-mp { margin-left: 0.4rem; color: #c3bbff; font-size: 0.8rem; }
+.wc-mh { margin-left: 0.4rem; color: var(--muted); font-family: 'Noto Serif CJK KR', 'Noto Serif KR', 'Songti SC', serif; font-size: 0.85rem; }
+.wc-mdefs { margin: 0.15rem 0 0.2rem; padding-left: 1rem; color: var(--muted); font-size: 0.85rem; }
 .wc-hanja { display: flex; flex-direction: column; gap: 0.15rem; padding-top: 0.2rem; border-top: 1px solid var(--line); }
 .wc-hanja-word { font-family: 'Noto Serif CJK KR', 'Noto Serif KR', 'Songti SC', serif; font-size: 1.5rem; letter-spacing: 0.06em; }
 .wc-hanja-rows { display: grid; grid-template-columns: max-content max-content 1fr; align-items: baseline; gap: 0.15rem 0.7rem; }

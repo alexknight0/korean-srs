@@ -195,7 +195,7 @@ export function wordsPrompt(raw, vocab) {
   const words = {};
   for (const lemma of new Set(w.segs.map((g) => g[2]))) {
     const g = w.glosses?.[lemma] ?? {};
-    words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], state: stateOf(vocab.get(lemma)) };
+    words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], ...(g.meanings?.length ? { meanings: g.meanings } : {}), state: stateOf(vocab.get(lemma)) };
   }
   return { segs: w.segs, words };
 }

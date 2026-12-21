@@ -11,6 +11,7 @@ import { getLib } from './kiwi-check.mjs';
 export const DICT_DATA = process.env.DICT_DATA || path.join(os.homedir(), 'projects/korean-dict/data');
 export const DICT_URL = 'https://alexknight0.github.io/korean-dict/data/';
 const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
+const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 90;
 const HAN = /\p{Script=Han}/u;
 const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;
 
@@ -82,5 +83,23 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
     }
     return out;
   }
-  return { lookup, gloss, hanja };
+
+  /** Every English meaning of a lemma as a flat list, like the Smarter Subtitles popup (lib.meaningList): a gloss, its
+   *  part of speech, the English definitions and the homonym's hanja spelling (or the origin of a loanword).
+   *  `pos`: the dictionary parts of speech Kiwi read the word as (lib.posForTag), which come first.
+   *  -> [{ g: gloss, p?: 'n.', d?: [definition, ...], h?: '可視' }], at most MAX_MEANINGS. A meaning with no English
+   *  word uses its description as the gloss. */
+  async function meanings(lemma, { pos = [] } = {}) {
+    const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+    const out = [];
+    for (const r of lib.meaningList(await lookup(lemma), { pos, word: lemma })) {
+      const heading = r.gloss || r.defs[0] || '';
+      if (!heading) continue;
+      const defs = (r.gloss ? r.defs : r.defs.slice(1)).slice(0, MAX_DEFS).map((d) => cut(d, MAX_DEF));
+      out.push({ g: cut(heading, MAX_GLOSS), ...(r.pos ? { p: r.pos } : {}), ...(defs.length ? { d: defs } : {}), ...(r.hanja ? { h: r.hanja } : {}) });
+      if (out.length >= MAX_MEANINGS) break;
+    }
+    return out;
+  }
+  return { lookup, gloss, hanja, meanings, posForTag: (tag) => lib.posForTag(tag) };
 }

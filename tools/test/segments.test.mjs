@@ -109,3 +109,27 @@ test('buildWords stays under the Worker size limit', async () => {
   const { words } = await buildWords({ text, segments: segs, target: '단어0', dict: fat });
   assert.ok(JSON.stringify(words).length <= MAX_WORDS_CHARS, JSON.stringify(words).length);
 });
+
+test('meanings: the dictionary list goes into the gloss; hanja and part of speech come with it', async () => {
+  const ms = await dict.meanings('선택');
+  assert.equal(ms[0].g, 'choice');
+  assert.equal(ms[0].d[0], 'choosing');
+  assert.equal(ms[0].h, '選擇');
+  assert.ok(ms[0].p, 'part of speech');
+  const { words } = await buildWords({ text: SENT, segments, target: '앉다', targetEnglish: 'to sit', dict });
+  assert.equal(words.glosses['나무'].meanings[0].g, 'tree');
+  assert.equal(words.glosses['앉다'].meanings, undefined, 'a word with no entry has no list');
+  assert.deepEqual(await dict.meanings('없는말'), []);
+});
+
+test('buildWords trims long meaning lists of the other words to fit the limit', async () => {
+  const long = Array.from({ length: 8 }, (_, i) => ({ g: `meaning ${i}`, p: 'n.', d: ['d'.repeat(90), 'e'.repeat(90)] }));
+  const fat = { ...dict, meanings: async () => structuredClone(long) };
+  const text = Array.from({ length: 14 }, (_, i) => `단어${i}`).join(' ');
+  const segs = text.split(' ').flatMap((t, i) => [...(i ? [seg(' ')] : []), seg(t, t)]);
+  const { words } = await buildWords({ text, segments: segs, target: '단어0', dict: fat });
+  assert.ok(JSON.stringify(words).length <= MAX_WORDS_CHARS, JSON.stringify(words).length);
+  assert.equal(words.glosses['단어0'].meanings.length, 8, 'the target keeps its list');
+  assert.ok(Object.entries(words.glosses).some(([l, g]) => l !== '단어0' && !g.meanings[0].d), 'the others were shortened first');
+  assert.ok(words.glosses['단어0'].meanings[0].d, 'the target keeps its definitions');
+});

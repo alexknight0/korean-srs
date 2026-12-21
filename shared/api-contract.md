@@ -62,7 +62,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
 * `audioUrl` is relative to the base URL and needs the Authorization header.
 * Listening prompts whose sentence has word data also carry (additive; absent otherwise, old clients ignore them):
   `prompt.segs` = `[[a, b, "lemma"], ...]` (UTF-16 offsets into `prompt.ko`, `b` exclusive, the span includes particle/ending;
-  gaps are plain text) and `prompt.words` = `{ lemma: { "en": "tree" (may be ""), "hanja": [{ "sp": "選擇", "ch": [["選","선","choose"], ...] }] ([] when none),
+  gaps are plain text) and `prompt.words` = `{ lemma: { "en": "tree" (may be ""), "hanja": [{ "sp": "選擇", "ch": [["選","선","choose"], ...] }] ([] when none), "meanings": [{ "g": "tree", "p": "n.", "d": ["definition", ...], "h": "木" }] (optional, up to 8; p, d, h optional),
   "state": "known|probable|learning|unknown|ignored" } }`. Spelling prompts never carry them. Adds roughly 550 bytes per listening card.
 
 ### `POST /sync/reviews` (device)

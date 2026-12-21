@@ -488,7 +488,8 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
 POPUP_KO = "책을 고르다 달이 별 의자요"
 POPUP_WORDS = {
-    "책": {"en": "book", "hanja": [{"sp": "冊", "ch": [["冊", "책", "book"]]}], "state": "known"},
+    "책": {"en": "book", "hanja": [{"sp": "冊", "ch": [["冊", "책", "book"]]}], "state": "known",
+           "meanings": [{"g": "book", "p": "n.", "d": ["A set of printed pages bound together.", "A volume of a work."], "h": "冊"}, {"g": "counter for volumes", "p": "n."}]},
     "고르다": {"en": "to choose; to pick", "hanja": [], "state": "learning"},
     "달": {"en": "moon", "hanja": [], "state": "probable"},
     "별": {"en": "star", "hanja": [], "state": "unknown"},
@@ -556,6 +557,14 @@ def test_word_popup(browser, base, info, admin, errors):
     card = page.inner_text("#word-card")
     hj = page.eval_on_selector_all("#word-card .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
     check("책" in card and "book" in card and hj == ["冊", "책", "book"] and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r} {hj}")
+    check(page.locator("#word-card .wc-meaning").count() == 2 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book") and page.locator("#word-card .wc-mdefs").count() == 0,
+          "popup: the meanings are listed one per row, definitions closed")
+    page.click("#word-card .wc-meaning >> nth=0")
+    check(page.locator("#word-card .wc-mdefs li").count() == 2 and "printed pages" in page.inner_text("#word-card .wc-mdefs"), "popup: clicking a meaning opens its definitions")
+    check(page.locator("#word-card .wc-meaning.has-defs").count() == 1, "popup: a meaning without definitions is not expandable")
+    page.click("#word-card .wc-meaning >> nth=0")
+    check(page.locator("#word-card .wc-mdefs").count() == 0, "popup: clicking again closes the definitions")
+    card = page.inner_text("#word-card")
     check("null" not in card and "undefined" not in card, f"popup: the card shows no null/undefined text {card!r}")
     check(page.get_attribute("#word-card .wc-dict", "href") == "https://alexknight0.github.io/korean-dict/#w=%EC%B1%85" and page.get_attribute("#word-card .wc-dict", "target") == "_blank",
           "popup: a dictionary link to korean-dict for the word")

@@ -82,7 +82,17 @@ data class HanjaSpelling(val sp: String = "", val ch: List<List<String>> = empty
 
 /** Dictionary info and the user's state for one lemma in a sentence. state: known | probable | learning | unknown | ignored. */
 @Serializable
-data class WordInfo(val en: String = "", val hanja: List<HanjaSpelling> = emptyList(), val state: String = "unknown")
+data class WordInfo(
+    val en: String = "",
+    val hanja: List<HanjaSpelling> = emptyList(),
+    /** The dictionary's meanings as one list (like the Smarter Subtitles popup); empty on older sentences. */
+    val meanings: List<Meaning> = emptyList(),
+    val state: String = "unknown",
+)
+
+/** One dictionary meaning: [g] gloss, [p] part of speech, [d] English definitions, [h] the homonym's hanja (or loanword origin). */
+@Serializable
+data class Meaning(val g: String, val p: String = "", val d: List<String> = emptyList(), val h: String = "")
 
 /** What POST /words/:lemma/state returned. [delay] is set when a known-by-reviews word was pushed back. */
 @Serializable

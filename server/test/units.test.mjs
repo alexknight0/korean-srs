@@ -204,8 +204,13 @@ test("checkWords: offsets must lie inside ko; shape and size are checked", () =>
   assert.match(checkWords({ ...ok, segs: [[0, 9, "책"]] }, "책을"), /inside ko/);
   assert.match(checkWords({ ...ok, segs: [[2, 2, "책"]] }, "책을 보다"), /inside ko/);
   assert.match(checkWords({ ...ok, segs: [[0, 2]] }, "책을 보다"), /entries/);
-  assert.match(checkWords({ segs: [], glosses: { x: { en: "y".repeat(5000) } } }, "책"), /bytes/);
+  assert.match(checkWords({ segs: [], glosses: { x: { en: "y".repeat(21000) } } }, "책"), /bytes/);
   assert.match(checkWords({ segs: [] }, "책"), /glosses/);
+  const m = (meanings) => checkWords({ segs: [], glosses: { 책: { en: "", meanings } } }, "책");
+  assert.equal(m([{ g: "book", p: "n.", d: ["a thing"], h: "冊" }, { g: "x" }]), null);
+  assert.match(m([{ p: "n." }]), /gloss/);
+  assert.match(m([{ g: "a", d: "not a list" }]), /list of strings/);
+  assert.match(m(Array.from({ length: 13 }, () => ({ g: "a" }))), /at most 12/);
   assert.equal(checkShape({ lemma: "책", ko: "책을 보다", en: "x", lemmas: ["책"], words: ok }), null);
   assert.match(checkShape({ lemma: "책", ko: "책", en: "x", lemmas: ["책"], words: { segs: [[0, 5, "책"]], glosses: {} } }), /inside ko/);
 });

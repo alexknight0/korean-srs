@@ -35,6 +35,20 @@ class WordPopupTest {
     }
 
     @Test
+    fun decodesTheListOfMeanings() {
+        val p = MalmunJson.decodeFromString<Prompt>("""{"sentenceId":"s","ko":"가시","en":"x","segs":[[0,2,"가시"]],
+          "words":{"가시":{"en":"needle","hanja":[],"meanings":[{"g":"needle","p":"n.","d":["A sharp point."],"h":""},{"g":"visibility","p":"n.","h":"可視"}],"state":"learning"}}}""")
+        val ms = p.words["가시"]!!.meanings
+        assertEquals(2, ms.size)
+        assertEquals("needle", ms[0].g)
+        assertEquals(listOf("A sharp point."), ms[0].d)
+        assertEquals("可視", ms[1].h)
+        assertTrue(ms[1].d.isEmpty())
+        // an older sentence has no list: the short gloss is used
+        assertTrue(MalmunJson.decodeFromString<Prompt>(promptJson).words["나무"]!!.meanings.isEmpty())
+    }
+
+    @Test
     fun oldPromptsWithoutSegsStillDecode() {
         val p = MalmunJson.decodeFromString<Prompt>("""{"sentenceId":"s","ko":"문장","en":"x"}""")
         assertTrue(p.segs.isEmpty())

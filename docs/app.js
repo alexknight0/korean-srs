@@ -336,6 +336,25 @@ const dictLink = (lemma) => `${DICT_URL}#w=${encodeURIComponent(lemma.normalize(
 const hanjaLink = (c) => `${DICT_URL}#h=${encodeURIComponent(c)}`;
 const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: "_blank", rel: "noopener", title, text });
 
+/** The dictionary's meanings as one numbered list (like the Smarter Subtitles popup): the gloss, its part of speech and
+ *  the homonym's hanja; a click opens a meaning's English definitions. Without a list, the short gloss. */
+function meaningsView(info) {
+  const ms = info.meanings ?? [];
+  if (!ms.length) return el("div", { class: "wc-en", text: info.en || "No meaning found" });
+  popup.open ??= new Set();
+  return el("ol", { class: "wc-meanings" }, ms.map((m, i) => {
+    const hasDefs = (m.d ?? []).length > 0;
+    const open = hasDefs && popup.open.has(i);
+    return el("li", { class: "wc-meaning" + (hasDefs ? " has-defs" : "") + (open ? " open" : ""), "aria-expanded": hasDefs ? String(open) : null,
+      onclick: hasDefs ? () => { popup.open.has(i) ? popup.open.delete(i) : popup.open.add(i); renderPopup(); } : null },
+      el("div", { class: "wc-mtop" },
+        el("span", { class: "wc-mg", text: m.g }),
+        m.p ? el("span", { class: "wc-mp", text: m.p }) : null,
+        m.h ? el("span", { class: "wc-mh", text: m.h }) : null),
+      open ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null);
+  }));
+}
+
 /** One hanja spelling: the spelling, then a row per character: the character (a link to its dictionary page), its reading, its meaning. */
 function hanjaView(h) {
   const rows = (h.ch ?? []).flatMap(([c, reading, meaning]) => [
@@ -360,7 +379,7 @@ function renderPopup() {
     el("div", { class: "wc-head" },
       el("div", { class: "wc-lemma", text: popup.lemma }),
       extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`)),
-    el("div", { class: "wc-en", text: info.en || "No meaning found" }),
+    meaningsView(info),
     ...(info.hanja ?? []).map(hanjaView),
     el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }),
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),

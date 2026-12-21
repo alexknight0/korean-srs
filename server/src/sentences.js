@@ -31,9 +31,9 @@ export function checkShape(s) {
   return null;
 }
 
-export const MAX_WORDS_BYTES = 4096;
+export const MAX_WORDS_BYTES = 20000;
 
-/** Checks the optional `words` of a sentence: {segs: [[a, b, lemma], ...], glosses: {lemma: {en, hanja?}}}.
+/** Checks the optional `words` of a sentence: {segs: [[a, b, lemma], ...], glosses: {lemma: {en, hanja?, meanings?: [{g, p?, d?, h?}]}}}.
  *  a and b are UTF-16 offsets into `ko` (b exclusive). Returns an error string or null. */
 export function checkWords(w, ko) {
   if (!w || typeof w !== "object" || Array.isArray(w)) return "words must be an object";
@@ -46,6 +46,14 @@ export function checkWords(w, ko) {
   for (const [lemma, g] of Object.entries(w.glosses)) {
     if (!g || typeof g !== "object" || typeof g.en !== "string") return `words.glosses.${lemma}.en must be a string`;
     if (g.hanja !== undefined && !Array.isArray(g.hanja)) return `words.glosses.${lemma}.hanja must be an array`;
+    if (g.meanings !== undefined) {
+      if (!Array.isArray(g.meanings) || g.meanings.length > 12) return `words.glosses.${lemma}.meanings must be a list of at most 12`;
+      for (const m of g.meanings) {
+        if (!m || typeof m !== "object" || typeof m.g !== "string" || !m.g) return `words.glosses.${lemma}.meanings need a gloss g`;
+        if ((m.p !== undefined && typeof m.p !== "string") || (m.h !== undefined && typeof m.h !== "string")) return `words.glosses.${lemma}.meanings p and h must be strings`;
+        if (m.d !== undefined && (!Array.isArray(m.d) || m.d.length > 4 || m.d.some((d) => typeof d !== "string"))) return `words.glosses.${lemma}.meanings d must be a list of strings`;
+      }
+    }
   }
   if (JSON.stringify(w).length > MAX_WORDS_BYTES) return `words is over ${MAX_WORDS_BYTES} bytes`;
   return null;

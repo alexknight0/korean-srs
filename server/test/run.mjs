@@ -499,7 +499,7 @@ async function main() {
   check("stats: today's reviews are counted", r.data.reviews_per_day.at(-1).reviews > 5);
 
   // ---------- word popup: segs/words in the prompt, POST /words/:lemma/state ----------
-  const sn1Words = { segs: [[0, 3, "사과"], [4, 6, "먹다"]], glosses: { 사과: { en: "apple", hanja: [{ sp: "沙果", ch: [["沙", "사", "sand"], ["果", "과", "fruit"]] }] }, 먹다: { en: "to eat" } } };
+  const sn1Words = { segs: [[0, 3, "사과"], [4, 6, "먹다"]], glosses: { 사과: { en: "apple", hanja: [{ sp: "沙果", ch: [["沙", "사", "sand"], ["果", "과", "fruit"]] }] }, 먹다: { en: "to eat", meanings: [{ g: "eat", p: "v.", d: ["To take food."], h: "" }, { g: "get older" }] } } };
   check("admin sentence-words rejects offsets outside ko", (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 99, "사과"]], glosses: {} } }] } })).status === 400);
   check("admin sentence-words rejects a bad shape and an unknown id",
     (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 3]], glosses: {} } }] } })).status === 400
@@ -514,7 +514,7 @@ async function main() {
   const page2 = await A.call("GET", `/admin/sentences?missing=all&limit=2&after=${r.data.sentences[1].id}`);
   check("missing=all pages through every sentence by id", r.data.sentences.length === 2 && page2.data.sentences.length > 0 && page2.data.sentences[0].id > r.data.sentences[1].id && r.data.sentences.some((x) => x.id === "sn1") === ("sn1" <= r.data.sentences[1].id));
   check("missing= something else is 400", (await A.call("GET", "/admin/sentences?missing=nope")).status === 400);
-  check("sentences are rejected when words is over 4 KB", (await A.call("POST", "/admin/sentences", { body: { sentences: [{ ...sent("big", "삽", ["삽"]), words: { segs: [], glosses: { x: { en: "y".repeat(5000) } } } }] } })).status === 400);
+  check("sentences are rejected when words is over 20 KB", (await A.call("POST", "/admin/sentences", { body: { sentences: [{ ...sent("big", "삽", ["삽"]), words: { segs: [], glosses: { x: { en: "y".repeat(21000) } } } }] } })).status === 400);
 
   A.vocab.set("사과", "learning");
   A.vocab.set("먹다", "known");
@@ -526,6 +526,10 @@ async function main() {
     wc && JSON.stringify(wc.prompt.segs) === JSON.stringify(sn1Words.segs) && wc.prompt.words["사과"].en === "apple" && wc.prompt.words["사과"].hanja[0].sp === "沙果"
     && wc.prompt.words["사과"].state === "learning" && wc.prompt.words["먹다"].state === "known", JSON.stringify(wc?.prompt));
   const sa = r.data.cards.find((c) => c.kind === "listening" && c.prompt.sentenceId !== "sn1");
+  check("meanings pass through to the prompt, and a word without them has none",
+    JSON.stringify(wc?.prompt.words["먹다"].meanings) === JSON.stringify(sn1Words.glosses["먹다"].meanings) && !("meanings" in wc.prompt.words["사과"]), JSON.stringify(wc?.prompt.words));
+  check("admin sentence-words rejects a bad meanings list",
+    (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 3, "사과"]], glosses: { 사과: { en: "", meanings: [{ p: "n." }] } } } }] } })).status === 400);
   check("a listening prompt without words has no segs or words", sa && !("segs" in sa.prompt) && !("words" in sa.prompt), JSON.stringify(sa?.prompt));
 
   const state = (lemma, status, opts = {}) => A.call("POST", `/words/${encodeURIComponent(lemma)}/state`, { body: { status }, ...opts });

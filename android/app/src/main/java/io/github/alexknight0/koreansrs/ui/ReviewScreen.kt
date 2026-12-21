@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Phase
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.Meaning
 import io.github.alexknight0.koreansrs.model.segAt
 import io.github.alexknight0.koreansrs.model.Prompt
 import io.github.alexknight0.koreansrs.model.WordDelay
@@ -314,7 +316,8 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
                 Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
                 TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
             }
-            Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
+            if (info.meanings.isEmpty()) Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
+            else MeaningList(info.meanings)
             // Each hanja spelling, then one row per character (the character links to its dictionary page).
             for (h in info.hanja) {
                 Column(Modifier.fillMaxWidth().testTag("ws-hanja"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -346,6 +349,28 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
             }
             if (offline) Text("Connect to change", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note"))
             else note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note")) }
+        }
+    }
+}
+
+/** The meanings as one numbered list; tapping a meaning that has definitions opens them. */
+@Composable
+private fun MeaningList(meanings: List<Meaning>) {
+    val open = remember(meanings) { mutableStateListOf<Int>() }
+    Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        meanings.forEachIndexed { i, m ->
+            val expandable = m.d.isNotEmpty()
+            val isOpen = expandable && i in open
+            Column(Modifier.fillMaxWidth().then(if (expandable) Modifier.clickable { if (isOpen) open.remove(i) else open.add(i) } else Modifier).testTag("ws-meaning")) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    Text("${i + 1}.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(m.g + if (expandable) (if (isOpen) " ▾" else " ▸") else "", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                    if (m.p.isNotEmpty()) Text(m.p, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                    if (m.h.isNotEmpty()) Text(m.h, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (isOpen) for (d in m.d) Text("• $d", Modifier.padding(start = 24.dp).testTag("ws-def"), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

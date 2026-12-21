@@ -3,7 +3,7 @@
 // a, b are UTF-16 offsets into the sentence (b exclusive). A word's span includes its particle or ending
 // (나무에 -> one span, lemma 나무); grammar is never a word.
 
-export const MAX_WORDS_CHARS = 3900; // the Worker rejects more than 4096
+export const MAX_WORDS_CHARS = 19000; // the Worker rejects more than 20000
 
 /** Spans of the counted words. `segments` are lib.wordSegments' output; their texts join back to `text`. */
 export function spansOf(text, segments) {
@@ -37,18 +37,28 @@ export function withTargetSpan(text, spans, target, form) {
   return { spans: [...kept, [a, b, target]].sort((p, q) => p[0] - q[0]), viaForm: true };
 }
 
-/** Builds the words object: one gloss per distinct lemma (target's falls back to `targetEnglish`).
- *  `dict` = { gloss(lemma, fallback), hanja(lemma) } from dict.mjs. Shrinks to fit the Worker's size limit. */
+/** Builds the words object: one gloss per distinct lemma (target's falls back to `targetEnglish`), with the list of
+ *  meanings (glosses.<lemma>.meanings, see dict.meanings; parts of speech first that Kiwi read the word as).
+ *  `dict` = { gloss(lemma, fallback), hanja(lemma), meanings?(lemma, {pos}), posForTag?(tag) } from dict.mjs.
+ *  Shrinks to fit the Worker's size limit. */
 export async function buildWords({ text, segments, target, form, targetEnglish = '', dict }) {
   const { spans, viaForm } = withTargetSpan(text, spansOf(text, segments), target, form);
   const glosses = {};
+  const tagOf = new Map(segments.filter((s) => s.kind === 'word' && s.lemma && s.tag).map((s) => [s.lemma, s.tag]));
   for (const lemma of new Set(spans.map((s) => s[2]))) {
     const hanja = await dict.hanja(lemma);
-    glosses[lemma] = { en: await dict.gloss(lemma, lemma === target ? targetEnglish : ''), ...(hanja.length ? { hanja } : {}) };
+    const pos = dict.posForTag && tagOf.has(lemma) ? dict.posForTag(tagOf.get(lemma)) : [];
+    const meanings = dict.meanings ? await dict.meanings(lemma, { pos }) : [];
+    glosses[lemma] = { en: await dict.gloss(lemma, lemma === target ? targetEnglish : ''), ...(hanja.length ? { hanja } : {}), ...(meanings.length ? { meanings } : {}) };
   }
   const words = { segs: spans, glosses };
-  // Too big: drop hanja of non-target words first, then of all, then cut the glosses.
+  // Too big: shorten the meaning lists of the other words (definitions, then all but 3 meanings), then the target's,
+  // then drop hanja of non-target words, then of all, then cut the glosses.
   const size = () => JSON.stringify(words).length;
+  const others = (f) => { for (const [lemma, g] of Object.entries(glosses)) if (size() > MAX_WORDS_CHARS && lemma !== target && g.meanings) f(g); };
+  others((g) => g.meanings.forEach((m) => delete m.d));
+  others((g) => { g.meanings = g.meanings.slice(0, 3); });
+  if (size() > MAX_WORDS_CHARS && glosses[target]?.meanings) glosses[target].meanings.forEach((m) => delete m.d);
   for (const only of [(l) => l !== target, () => true]) {
     for (const [lemma, g] of Object.entries(glosses)) if (size() > MAX_WORDS_CHARS && only(lemma)) delete g.hanja;
   }
