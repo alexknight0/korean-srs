@@ -12,7 +12,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { lemmasOfMany, judgeWithForm, cutForm } from './kiwi-check.mjs';
+import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany } from './kiwi-check.mjs';
+import { openDict } from './dict.mjs';
+import { buildWords } from './segments.mjs';
 import { generate } from './gemini.mjs';
 import { synthesize, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
@@ -67,6 +69,7 @@ if (opt.words) {
 }
 if (opt['max-words']) todo = todo.slice(0, parseInt(opt['max-words'], 10));
 
+let dict = null;
 const summary = [];
 for (const w of todo) {
   const need = Math.min(perWord, MAX_POOL) - w.unseen;
@@ -101,7 +104,7 @@ for (const w of todo) {
       }
       seenKo.add(key);
       if (verdict.ok && accepted.length < need) {
-        accepted.push({ ko: c.ko, en: c.en, lemmas: verdict.lemmas, extra: verdict.extra });
+        accepted.push({ ko: c.ko, en: c.en, form: c.form, lemmas: verdict.lemmas, extra: verdict.extra });
         if (verdict.extra) lockedExtra = verdict.extra;
       } else if (verdict.ok) verdict = { ...verdict, ok: false, reason: 'valid but surplus (pool is full)' };
       if (verdict.lemmas.includes(w.lemma) || verdict.viaForm) everFoundTarget = true;
@@ -117,11 +120,23 @@ for (const w of todo) {
   }
   console.log(`=> ${w.lemma}: ${accepted.length}/${need} accepted`);
 
+  // Word spans, glosses and hanja for the popup on the listening card.
+  if (accepted.length) {
+    dict ??= openDict();
+    const segLists = await segmentsOfMany(accepted.map((a) => a.ko));
+    for (const [i, a] of accepted.entries()) {
+      a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: w.lemma, form: a.form, targetEnglish: w.english, dict })).words;
+      console.log(`   words: ${a.ko}`);
+      console.log(`     segs  ${a.words.segs.map(([x, y, l]) => `${a.ko.slice(x, y)}→${l}`).join('  ')}`);
+      for (const [l, g] of Object.entries(a.words.glosses)) console.log(`     ${l}: ${g.en || '(no gloss)'}${g.hanja ? `  [${g.hanja.map((h) => h.sp).join(' / ')}]` : ''}`);
+    }
+  }
+
   if (!opt['dry-run'] && accepted.length) {
     const rows = [];
     for (const [i, a] of accepted.entries()) {
       const voice = voices[i % voices.length];
-      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, audio: await synthesize(a.ko, voice) });
+      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: await synthesize(a.ko, voice) });
     }
     await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
     for (const r of rows) await api('PUT', `/admin/audio/${encodeURIComponent(r.id)}`, r.audio, { 'Content-Type': 'audio/mpeg' });

@@ -23,6 +23,16 @@ function load() {
   return loading;
 }
 
+/** The extension's lib.js (pure code, no model): dictKey, dictSummary, hanjaSpellings, wordSegments... */
+export const getLib = () => createRequire(import.meta.url)(path.join(KIWI_ROOT, 'src/lib.js'));
+
+/** Word segments of each text as lib.wordSegments makes them: [{text, lemma, kind, ...} | {text}]. The texts of
+ *  the segments join back to the input, so offsets can be summed up (see segments.mjs). */
+export async function segmentsOfMany(texts) {
+  const { analyser, lib } = await load();
+  return analyser.analyse(texts).map((tokens, i) => lib.wordSegments(texts[i], tokens));
+}
+
 /** Counted dictionary-form words of each text, in order (repeats kept): string[][]. */
 export async function lemmasOfMany(texts) {
   const { analyser, lib } = await load();

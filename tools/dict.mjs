@@ -1,0 +1,81 @@
+// Dictionary lookups for the word popup: an English gloss and the hanja of a lemma, read from the korean-dict
+// site's data (see the korean-dict skill). DICT_DATA is a local copy of its data/ (default ~/projects/korean-dict/data);
+// when a shard is not there it is fetched from the published site. Clients never fetch dictionary data: the result
+// goes into the sentence's `words`.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { getLib } from './kiwi-check.mjs';
+
+export const DICT_DATA = process.env.DICT_DATA || path.join(os.homedir(), 'projects/korean-dict/data');
+export const DICT_URL = 'https://alexknight0.github.io/korean-dict/data/';
+const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
+const HAN = /\p{Script=Han}/u;
+const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;
+
+/** FNV-1a over UTF-16 code units, as data.js and build.py of korean-dict. */
+export function fnv1a(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h;
+}
+export const dictKey = (s) => s.normalize('NFC').replace(/[\s^\-]/g, '');
+export const entryShardName = (key) => (fnv1a(key) % ENTRY_SHARDS).toString(16).padStart(3, '0');
+export const hanjaShardName = (c) => (c.codePointAt(0) % HANJA_SHARDS).toString(16).padStart(2, '0');
+
+/** `dir`: local data directory or null; `fetchFn`: injectable for tests. Shards are cached in memory. */
+export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = {}) {
+  const cache = new Map();
+  async function shard(kind, name) {
+    const id = `${kind}/${name}`;
+    if (!cache.has(id)) {
+      cache.set(id, (async () => {
+        const file = dir && path.join(dir, `${id}.json.gz`);
+        if (file && fs.existsSync(file)) return JSON.parse(zlib.gunzipSync(fs.readFileSync(file)));
+        const res = await fetchFn(`${DICT_URL}${id}.json.gz`);
+        if (res.status === 404) return {}; // no such shard: the word has no entry
+        if (!res.ok) throw new Error(`dictionary shard ${id}: HTTP ${res.status}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        return JSON.parse((buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf) : buf).toString('utf8'));
+      })());
+    }
+    return cache.get(id);
+  }
+  const lookup = async (lemma) => { const key = dictKey(lemma); return (await shard('e', entryShardName(key)))[key] ?? null; };
+
+  /** English gloss of a lemma: the first sense of each 기초사전 homonym (up to 3; lib.dictEntries drops romanised
+   *  and empty glosses), joined with "; "; else 우리말샘's English; else `fallback` (e.g. Malmun's own english
+   *  of the target); else "". */
+  async function gloss(lemma, fallback = '') {
+    const { main } = lib.dictEntries(await lookup(lemma), { word: lemma });
+    const parts = [];
+    for (const h of main) {
+      const en = h.senses.find((s) => s.en)?.en;
+      if (en && !parts.includes(en)) parts.push(en);
+    }
+    const en = parts.slice(0, 3).join('; ') || fallback;
+    return en.length > MAX_GLOSS ? `${en.slice(0, MAX_GLOSS - 1)}…` : en;
+  }
+
+  /** Hanja spellings of a lemma (max 2), each with its characters: [{sp, ch: [[char, reading, meaning], ...]}].
+   *  The reading is the syllable of the lemma when the spelling lines up with it, else every reading of the character. */
+  async function hanja(lemma) {
+    const spellings = lib.hanjaSpellings(await lookup(lemma), lemma).slice(0, MAX_HANJA_SPELLINGS);
+    const out = [];
+    let left = MAX_HANJA_CHARS;
+    for (const sp of spellings) {
+      const chars = Array.from(sp), syl = Array.from(lemma), aligned = chars.length === syl.length;
+      const ch = [];
+      for (const [i, c] of chars.entries()) {
+        if (!HAN.test(c) || left <= 0) continue;
+        const [readings = '', meaning = ''] = (await shard('h', hanjaShardName(c)).catch(() => ({})))[c] ?? [];
+        ch.push([c, aligned ? syl[i] : readings, meaning.length > MAX_MEANING ? `${meaning.slice(0, MAX_MEANING - 1)}…` : meaning]);
+        left--;
+      }
+      if (ch.length) out.push({ sp, ch });
+    }
+    return out;
+  }
+  return { lookup, gloss, hanja };
+}
