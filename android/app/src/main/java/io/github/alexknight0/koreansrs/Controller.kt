@@ -88,9 +88,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var holding = false
     // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
     // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
-    // The clock starts when the player first reports a position (start() returns before the sound comes out), and drift
-    // is fixed by running the bar a little faster or slower for half a second, never by stopping it: snapping it back
-    // to a lagging position made it freeze part way through.
+    // The bar runs on a steady clock from when the sound starts; any correction from the player's own (uneven) position
+    // made it stutter or freeze on the phone.
     private var anchorPos = 0f
     private var anchorAt = 0L
     private var anchorSpeed = 1f
@@ -493,22 +492,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         progressJob?.cancel()
         progressJob = scope.launch {
             val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
-            // Wait for the sound to actually start, then run from where the player says it is.
+            // A steady clock: position = time x speed (holding to slow changes the speed from that moment). The player is
+            // only asked once, to know when the sound has started (or after 300 ms at most); its position is never used
+            // again, because on phones it moves in uneven steps. The end of the sound sets the bar full.
+            val asked = android.os.SystemClock.uptimeMillis()
             var started = false
-            var lastCheck = 0L
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
-                val real = if (!started || now - lastCheck > 250) runCatching { mp.currentPosition.toFloat() }.getOrNull() else null
                 if (!started) {
-                    if (real != null && real > 0f) { started = true; lastCheck = now; reanchor(real, anchorSpeed.takeIf { it > 0f } ?: speed) }
-                } else if (real != null) {
-                    lastCheck = now
-                    val est = estimatedPos(now)
-                    // Close the gap over the next 500 ms (bounded, so the bar always keeps moving forward).
-                    val corr = ((real - est) / 500f).coerceIn(-0.6f * anchorSpeed, 0.6f * anchorSpeed)
-                    reanchor(est, anchorSpeed, corr)
+                    val real = runCatching { mp.currentPosition.toFloat() }.getOrNull() ?: 0f
+                    if (real > 0f || now - asked > 300) { started = true; reanchor(minOf(real, 150f), anchorSpeed) }
                 }
-                if (started) progress = maxOf(progress, (estimatedPos(now) / dur).coerceIn(0f, 1f)) // never moves backwards
+                if (started) progress = (estimatedPos(now) / dur).coerceIn(0f, 0.995f)
                 delay(16)
             }
         }
