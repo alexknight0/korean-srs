@@ -60,6 +60,10 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
 * `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.
 * `audioUrl` is relative to the base URL and needs the Authorization header.
+* Listening prompts whose sentence has word data also carry (additive; absent otherwise, old clients ignore them):
+  `prompt.segs` = `[[a, b, "lemma"], ...]` (UTF-16 offsets into `prompt.ko`, `b` exclusive, the span includes particle/ending;
+  gaps are plain text) and `prompt.words` = `{ lemma: { "en": "tree" (may be ""), "hanja": [{ "sp": "選擇", "ch": [["選","선","choose"], ...] }] ([] when none),
+  "state": "known|probable|learning|unknown|ignored" } }`. Spelling prompts never carry them. Adds roughly 550 bytes per listening card.
 
 ### `POST /sync/reviews` (device)
 Body: `{ "device": "pixel-1", "events": [ ... ] }` (1-200 events; `device` is ignored for device tokens, which use their own id).
@@ -103,6 +107,15 @@ both cards without adding any review events; `unsuspend` makes the word study-ab
 { "lemma": "파다", "state": "active", "status": "learning", "was": "suspended" }
 ```
 
+### `POST /words/:lemma/state` (device)
+Word popup: body `{ "status": "known" | "learning" | "unknown" }` (400 otherwise, or for a lemma over 60 chars / with control characters; 502 when the vocab API fails, cache unchanged).
+Writes the status to the vocab API (`unknown` is a PUT of status `unknown`, not a DELETE), deletes a pending outbox row for the lemma, and updates the cache. When the word was known through reviews and
+the new status is `learning`, the Worker also calls the vocab API's delay (push back how long until it counts as probably known) and re-reads the effective state, so `state` may be `probable`.
+```json
+{ "lemma": "달", "status": "learning", "applied": true, "state": "learning", "delay": { "required_days": 120, "previous": 60, "delayed": true } }
+```
+`delay` is `null` when nothing was pushed back (a failed delay after a successful write also gives `null`). With `VOCAB_WRITE` off: `{ "lemma", "status", "applied": false, "dry": true, "state": <current>, "delay": null }` and nothing changes.
+
 ### `POST /sentences/:id/bad` (device)
 Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 404 if unknown.
 
@@ -140,6 +153,7 @@ words that are active or learning but have no servable sentence.
 * `POST /admin/words` body `{ "words": [ { "lemma": "삽", "english": "shovel", "origin": "text", "deck": "Friends" } ] }` (1-500). Upserts the word text and creates both cards as new (existing state is kept). Returns `{ "words": 1 }`.
 * `POST /admin/sentences` body `{ "sentences": [ { "id": "optional", "lemma": "삽", "ko": "...", "en": "...", "lemmas": ["삽","나"], "extras": ["x"], "voice": "Leda" } ] }` (1-200). `lemmas` must be strings and contain `lemma`; `extras` at most 1 and a subset of `lemmas` (a word allowed to be outside the known set). An existing id is updated but keeps its status. Returns `{ "stored": 1, "ids": ["..."] }`. A sentence is served only after audio exists.
 * `PUT /admin/audio/:sentenceId` raw mp3 body (up to 5 MB). Stores it in R2 as `audio/<id>.mp3` and returns `{ "id", "key", "bytes" }`.
+* `GET /admin/sentences?missing=words|all&limit=&after=<id>` returns `{ "sentences": [ { "id", "lemma", "ko", "lemmas", "extras" } ] }` (for backfilling word data) and `POST /admin/sentence-words` body `{ "items": [ { "id", "words" } ] }` (<= 200) stores it. `POST /admin/sentences` also accepts an optional `words` (offsets must lie inside `ko`, at most 4096 chars).
 * `GET /admin/pool` returns `{ "words": [ { "lemma", "english", "state": "new|active", "status": "known|learning|ignored|unknown", "valid": 14, "unseen": 6 } ] }` (servable sentences and those not yet used this cycle).
 * `GET /admin/vocab-snapshot` returns `{ "known": [...], "learning": [...], "ignored": [...], "now": ... }` from the cached effective status (with probably-known).
 * `POST /admin/vocab-refresh` forces a cache refresh: `{ "refreshed": true, "full": false, "rows": 3 }` (or `{ "refreshed": false, "error": "..." }`).

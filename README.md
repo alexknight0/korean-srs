@@ -130,6 +130,23 @@ https://korean-srs.alexknight0.workers.dev.
 * Lemmas follow the Smarter Subtitles extension's `lib.wordSegments` (grammar patterns merged, 하다 verbs whole),
   so the same word means the same thing everywhere.
 
+## Word popup (listening answer)
+
+After "Show answer" on a listening card each word of the sentence is coloured by its state and tappable (website: hover or tap;
+Android: tap, a particle maps to its word). A popup/bottom sheet shows the lemma, English meaning, hanja per character, the state and
+Known / Learning / Unknown buttons. Data comes with the card (`prompt.segs`/`prompt.words`, see `shared/api-contract.md`); a change calls
+`POST /words/:lemma/state`, recolours every saved card showing the word, and shows "Pushed back: needs N days (was M)" when a known-by-reviews word was set to learning.
+
+Decisions:
+* **Colours** (same hues as the website): unknown amber, learning green with an underline, probably known underlined plain, ignored muted, known plain.
+  Android uses darker variants of amber and green on a light theme.
+* **Probable look**: dashed underline on the web, plain underline on Android (no dashed text decoration in Compose); label "Probably known (reviews)". No button is pressed for probable or ignored.
+* **Button wording**: Known, Learning, Unknown.
+* **Payload size**: about 550 bytes per listening card; stored in D1 (`sentences.words`, limit 4096 chars).
+* **Spelling card excluded**: the answer is the word itself, so there is nothing to look up.
+* **Offline**: changes need the server; offline the buttons are disabled with "Connect to change" and nothing is changed or queued. Already saved cards show the data they were fetched with, recoloured after any change made on the device.
+* **Server writes**: the route writes to the vocab API only when `VOCAB_WRITE=on`; tests use the fake vocab API in `server/test/fixture.mjs` only.
+
 ## Operations
 
 * **Generate sentences**: `cd tools && node generate.mjs --all-learning` (or `--words 삽,숯`, `--per-word 12`,
@@ -183,9 +200,11 @@ Verified:
 * Website deployed on Pages, version.js matches the pushed commit; Playwright covers review, hints, undo, offline
   queue, settings, stats, pairing against a local Worker.
 * Android on the emulator against a local Worker: pairing link, spelling card with hint, undo, listening autoplay
-  and replay, offline answer then sync after airplane mode.
+  and replay, offline answer then sync after airplane mode. Word popup on the emulator (local fixture Worker and fake
+  vocab API): coloured answer sentence, tap 책을 opens the sheet with meaning and hanja, Unknown sent one PUT to the fake vocab API and recoloured the word.
 
 Not verified:
+* Word popup: the push-back message on Android (only unit-decoded; the website test covers the delay flow), real touch use on a phone, and any write to the production vocab API.
 * Real Google sign-in on the website (headless tests use fake Firebase) and the website calling the production
   Worker cross-origin (CORS is in the code, not exercised).
 * The Android app on a real phone, against the production Worker, pairing from a real website session, and a release build.
