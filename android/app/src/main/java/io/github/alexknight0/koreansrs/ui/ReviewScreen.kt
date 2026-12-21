@@ -65,6 +65,9 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -156,7 +159,7 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
     val now = when { card == null -> null; card.isNew -> 0; card.state == 2 -> 2; else -> 1 }
     val kinds = listOf(Triple(counts.new, CountColors.new(dark), "New"), Triple(counts.learning, CountColors.learning(dark), "Learning"), Triple(counts.review, CountColors.review(dark), "Review"))
     Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton({ c.open(io.github.alexknight0.koreansrs.Screen.HOME) }, Modifier.testTag("back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Home") }
+        IconButton({ c.open(io.github.alexknight0.koreansrs.Screen.HOME) }, Modifier.testTag("back")) { Icon(Icons.Filled.Home, "Home") }
         Row(Modifier.weight(1f).testTag("counts"), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             kinds.forEachIndexed { i, (n, col, _) ->
                 Text(n.toString(), color = col, fontSize = 18.sp, fontWeight = FontWeight.Bold,
@@ -176,7 +179,8 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
                 if (pending > 0) Text(pending.toString(), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.offset(x = 6.dp, y = (-6).dp))
             }
         }
-        IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+        // A listening card has its Undo next to Show answer; elsewhere it stays up here.
+        if (card?.isListening != true) IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo") }
         Box {
             IconButton({ menu = true }, Modifier.testTag("menu")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
@@ -317,39 +321,42 @@ private fun ListeningView(c: Controller, card: Card) {
     var sel by remember(card.id) { mutableStateOf<String?>(null) }
     sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, p, lemma, it, onPick = { l -> sel = l }, onClose = { sel = null }) } }
     val replay = { c.replay() }
-    val slowReplay = { c.replay(slow = true) }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
         if (r.phase == Phase.ASK) {
             // As on the Anki audio cards: nearly the whole screen is the Play button, to hit with a thumb without looking.
             // Holding it plays slowly (no separate Slow button).
-            BigPlay(r.played, r.audioLoading, onTap = replay, onHold = slowReplay, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
-            Button({ c.showAnswer() }, Modifier.fillMaxWidth().height(64.dp).padding(bottom = 8.dp).testTag("show")) { Text("Show answer", fontSize = 18.sp) }
+            BigPlay(c, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
+            // Undo sits on the left of Show answer, as Rehide sits on the left of Replay.
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton({ c.undo() }, Modifier.height(64.dp).testTag("undo-low"), enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
+                }
+                Button({ c.showAnswer() }, Modifier.weight(1f).height(64.dp).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
+            }
         } else {
-            // The answer scrolls, centred, in labelled parts; a tap on any empty part plays the sentence again
-            // (hold: slowly). Words open their popup, links open.
+            // The answer scrolls, centred, in labelled parts. Only the Replay button plays (Alex: a tap on blank space
+            // playing audio was confusing); words open their popup, links open.
             Column(
-                Modifier.weight(1f).fillMaxWidth()
-                    .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = replay, onLongClick = slowReplay)
-                    .verticalScroll(rememberScrollState()).padding(top = 8.dp).testTag("answer-area"),
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp).testTag("answer-area"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Section("Korean")
-                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, onMiss = replay, selected = sel, center = true)
+                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, selected = sel, center = true)
                 else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-ko"))
                 Section("English")
                 Text(p.en ?: "", fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-en"))
                 Section("Word")
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Section("Origin"); OriginText(it, center = true) }
-                Spacer(Modifier.fillMaxWidth().heightIn(min = 120.dp)) // room to tap below the text
+                Spacer(Modifier.size(16.dp))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton({ c.hideAnswer() }, Modifier.height(64.dp).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
-                    Icon(Icons.Filled.VisibilityOff, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
                 }
-                PlayStrip("Replay", onTap = replay, onHold = slowReplay, Modifier.weight(1f).height(64.dp))
+                PlayStrip(c, Modifier.weight(1f).height(64.dp))
             }
             RatingRow(c, card, suggested = null)
         }
@@ -363,17 +370,33 @@ private fun Section(title: String) {
         textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp).testTag("section-${title.lowercase()}"))
 }
 
-/** The screen-filling Play button: tap plays, hold plays slowly. */
-@OptIn(ExperimentalFoundationApi::class)
+/** Tap = play from the start; press and hold = slow down what is playing (or start it slowly), back to normal speed on
+ *  release, playing once per hold. [pressed] mirrors the finger for the button's look. */
+private fun Modifier.playGestures(c: Controller, enabled: Boolean, pressed: (Boolean) -> Unit) = pointerInput(enabled) {
+    if (!enabled) return@pointerInput
+    detectTapGestures(
+        onPress = { pressed(true); tryAwaitRelease(); pressed(false); c.holdEnd() },
+        onLongPress = { c.holdStart() },
+        onTap = { c.replay() },
+    )
+}
+
+/** Non-interactive bar: how far along the sentence audio is. */
 @Composable
-private fun BigPlay(played: Boolean, loading: Boolean, onTap: () -> Unit, onHold: () -> Unit, modifier: Modifier) {
-    val bg = if (played) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary
-    val fg = if (played) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
-    Box(
-        modifier.clip(RoundedCornerShape(28.dp)).background(bg).combinedClickable(enabled = !loading, onClick = onTap, onLongClick = onHold).testTag("play"),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (loading) { // the first play is on its way: a spinner, and taps do nothing until it starts
+private fun PlaybackBar(c: Controller, color: androidx.compose.ui.graphics.Color, modifier: Modifier) {
+    LinearProgressIndicator(progress = { c.progress }, modifier = modifier.height(4.dp).clip(RoundedCornerShape(2.dp)).testTag("progress"),
+        color = color, trackColor = color.copy(alpha = 0.25f), drawStopIndicator = {})
+}
+
+/** The screen-filling Play button. While the sentence plays it shows a restart symbol. */
+@Composable
+private fun BigPlay(c: Controller, modifier: Modifier) {
+    val r = c.rev
+    var pressed by remember { mutableStateOf(false) }
+    val bg = (if (r.played) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary).let { if (pressed) it.copy(alpha = 0.85f) else it }
+    val fg = if (r.played) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
+    Box(modifier.clip(RoundedCornerShape(28.dp)).background(bg).playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
+        if (r.audioLoading) { // the first play is on its way: a spinner, and taps do nothing until it starts
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CircularProgressIndicator(Modifier.size(96.dp).testTag("play-loading"), color = fg, strokeWidth = 6.dp)
                 Text("Loading audio…", style = MaterialTheme.typography.titleMedium, color = fg)
@@ -381,29 +404,30 @@ private fun BigPlay(played: Boolean, loading: Boolean, onTap: () -> Unit, onHold
             return@Box
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(120.dp), tint = fg)
-            Text(if (played) "Tap to replay" else "Tap to play", style = MaterialTheme.typography.titleMedium, color = fg)
+            Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(120.dp), tint = fg)
+            Text(when { c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, style = MaterialTheme.typography.titleMedium, color = fg)
             Text("Hold to play slowly", style = MaterialTheme.typography.bodySmall, color = fg.copy(alpha = 0.75f))
+            PlaybackBar(c, fg, Modifier.width(200.dp).padding(top = 8.dp))
         }
     }
 }
 
-/** A wide Play/Replay button: tap plays, hold plays slowly. */
-@OptIn(ExperimentalFoundationApi::class)
+/** The wide Replay button under the answer: same gestures as the big one, with the playback bar along its bottom. */
 @Composable
-private fun PlayStrip(label: String, onTap: () -> Unit, onHold: () -> Unit, modifier: Modifier) {
-    Box(
-        modifier.clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.secondaryContainer).combinedClickable(onClick = onTap, onLongClick = onHold).testTag("play"),
-        contentAlignment = Alignment.Center,
-    ) {
+private fun PlayStrip(c: Controller, modifier: Modifier) {
+    var pressed by remember { mutableStateOf(false) }
+    val fg = MaterialTheme.colorScheme.onSecondaryContainer
+    val bg = MaterialTheme.colorScheme.secondaryContainer.let { if (pressed) it.copy(alpha = 0.8f) else it }
+    Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Replay, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
             Spacer(Modifier.size(8.dp))
             Column {
-                Text(label, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                Text("hold: slow", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f))
+                Text(if (c.playing) "Restart" else "Replay", fontSize = 18.sp, color = fg)
+                Text("hold: slow", style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.7f))
             }
         }
+        PlaybackBar(c, fg, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
     }
 }
 
@@ -453,7 +477,7 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
             detectTapGestures { pos ->
                 val l = layout ?: return@detectTapGestures
                 // Each word's character boxes (per line); the tap goes to the nearest word within 24 dp, so a
-                // one-syllable word is easy to hit. A tap near no word plays the sentence, like the rest of the screen.
+                // one-syllable word is easy to hit. A tap near no word does nothing (onMiss).
                 val boxes = segs.map { s ->
                     (joined.toMapped(s.a) until joined.toMapped(s.b)).filter { text.text[it] != WORD_JOINER }.map {
                         l.getBoundingBox(it).let { r -> HitBox(r.left, r.top, r.right, r.bottom) }

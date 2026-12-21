@@ -150,6 +150,11 @@ class Session(
         state = state.copy(meta = BatchMeta(b.now, b.day, b.settings, b.counts), queue = b.cards)
     }
 
+    /** Puts [card] (the one on screen) first in the queue, replacing the queue's copy of it. */
+    fun keepFront(card: Card) {
+        state = state.copy(queue = listOf(card) + state.queue.filter { it.id != card.id })
+    }
+
     fun updateSettings(s: Settings) {
         state.meta?.let { state = state.copy(meta = it.copy(settings = s)) }
     }

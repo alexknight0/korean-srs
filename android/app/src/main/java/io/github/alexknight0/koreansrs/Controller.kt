@@ -27,6 +27,9 @@ import io.github.alexknight0.koreansrs.store.OfflineStore
 import io.github.alexknight0.koreansrs.store.Pairing
 import io.github.alexknight0.koreansrs.typein.TypeIn
 import kotlinx.coroutines.CoroutineScope
+import io.github.alexknight0.koreansrs.model.Batch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -77,6 +80,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var emptyChecked = false
     private var interacted = false
     private var prefetchJob: Job? = null
+    /** Batches fetched ahead (when the app opens) for each way of studying, so choosing one on the home screen
+     *  shows its first card at once; a fresh batch then replaces it in the background. mode -> (batch, fetched at). */
+    private val prefetched = mutableMapOf<String, Pair<Batch, Long>>()
+    private var modesJob: Job? = null
+    private var progressJob: Job? = null
+    private var holding = false
+
+    /** The sentence audio is playing (Play shows a restart symbol), and how far along it is (0..1, a bar). */
+    var playing by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf(0f)
+        private set
 
     var device by mutableStateOf<Device?>(store.loadDevice())
         private set
@@ -184,9 +199,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         interacted = false
         emptyChecked = false
         showCurrent()
+        if (screen == Screen.HOME) loadOverview() // the home counts don't wait for the cards
         scope.launch {
             refill(initial = true)
-            if (screen == Screen.HOME) loadOverview()
+            prefetchModes()
+        }
+    }
+
+    /** Fetches the batch (and the sentence audio) of the other ways of studying, one after another, in the background. */
+    private fun prefetchModes() {
+        val a = api ?: return
+        modesJob?.cancel()
+        modesJob = scope.launch {
+            for (m in listOf("all", "spelling", "listening")) {
+                if (m == session.mode) continue // that one is the session's own queue
+                try {
+                    val b = a.getBatch(30, m.takeIf { it != "all" })
+                    prefetched[m] = b to System.currentTimeMillis()
+                    downloadAudio(b.cards)
+                } catch (e: ApiError) { if (e.isAuth) authProblem(e); return@launch }
+            }
         }
     }
 
@@ -201,12 +233,14 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     /** Flush + new batch. [initial] only replaces the card on screen if the user has not started answering. */
-    suspend fun refill(initial: Boolean = false) {
+    suspend fun refill(initial: Boolean = false, keepScreen: Boolean = false) {
         val e = engine ?: return
         rev = rev.copy(loading = rev.card == null)
         val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
         online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
         if (r.ok) {
+            // A card already on screen stays there (and keeps its sentence and audio); the fresh queue follows it.
+            if (keepScreen) rev.card?.let { session.keepFront(it); changed() }
             if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
             prefetch()
         } else {
@@ -362,6 +396,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun stopAudio() {
         player?.let { runCatching { it.stop() }; runCatching { it.release() } }
         player = null
+        progressJob?.cancel()
+        playing = false
+        progress = 0f
+        holding = false
     }
 
     private suspend fun audioFile(card: Card): File {
@@ -372,7 +410,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     private fun wantedAudio(): Set<String> =
-        (session.state.queue + session.state.history.map { it.card }).mapNotNull { if (it.isListening) it.prompt.sentenceId else null }.toSet()
+        (session.state.queue + session.state.history.map { it.card } + prefetched.values.flatMap { it.first.cards })
+            .mapNotNull { if (it.isListening) it.prompt.sentenceId else null }.toSet()
 
     /** Autoplays once when a listening card opens. */
     private fun startListening(card: Card, forToken: Int) {
@@ -385,7 +424,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                         setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
                         setDataSource(f.path)
                         prepare()
-                    }
+                    }.also { p -> p.setOnCompletionListener { if (player === p) { playing = false; progress = 1f; progressJob?.cancel() } } }
                 }
             } catch (e: Exception) {
                 if (forToken == token) {
@@ -401,20 +440,53 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Plays from the start; [slow] at the slow-replay rate (holding the Play button). */
+    private val slowSpeed get() = slowRate.toFloat().coerceIn(0.3f, 1f)
+
+    /** Plays from the start; [slow] at the slow-replay rate (while the Play button is held). */
     private fun startPlayer(mp: MediaPlayer, slow: Boolean = false): Boolean = try {
-        mp.playbackParams = PlaybackParams().setSpeed(if (slow) slowRate.toFloat().coerceIn(0.3f, 1f) else 1f)
+        mp.playbackParams = PlaybackParams().setSpeed(if (slow) slowSpeed else 1f)
         mp.seekTo(0)
         mp.start()
+        playing = true
+        progress = 0f
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            while (playing && player === mp) {
+                runCatching { if (mp.duration > 0) progress = (mp.currentPosition.toFloat() / mp.duration).coerceIn(0f, 1f) }
+                delay(50)
+            }
+        }
         true
     } catch (e: Exception) { false }
 
-    /** Tap = play again; hold = play slowly. */
+    /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
+    private fun setSpeed(mp: MediaPlayer, speed: Float) {
+        if (playing) runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed) }
+    }
+
+    /** A tap on Play: from the start at normal speed. */
     fun replay(slow: Boolean = false) {
         if (rev.audioLoading) return // the autoplay is about to start: a tap now would only restart it
         val mp = player
         if (mp == null) { say(rev.audioErr.ifEmpty { "Audio isn't ready yet." }); return }
         if (startPlayer(mp, slow)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
+    }
+
+    /** Play is held down: what is playing slows down where it is; if nothing is playing it starts, slowly. It plays
+     *  once per hold (nothing restarts while the finger stays down). */
+    fun holdStart() {
+        if (rev.audioLoading || holding) return
+        val mp = player ?: return
+        holding = true
+        if (playing) setSpeed(mp, slowSpeed)
+        else if (startPlayer(mp, slow = true)) rev = rev.copy(played = true)
+    }
+
+    /** The hold ends: back to normal speed for whatever is left. */
+    fun holdEnd() {
+        if (!holding) return
+        holding = false
+        player?.let { setSpeed(it, 1f) }
     }
 
     /** Choose what to study: all, spelling only or listening only. Refetches the queue for that kind (offline: filters what is saved). */
@@ -425,14 +497,27 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (m !in listOf("all", "spelling", "listening")) return
         screen = Screen.REVIEW
         if (m == d.mode) { showCurrent(); return }
+        val old = d.mode
         val n = d.copy(mode = m)
         store.saveDevice(n)
         device = n
-        session.mode = m
         emptyChecked = false
-        rev = ReviewState(loading = true)
         stopAudio()
-        scope.launch { refill() }
+        // Keep what the old mode had, for when it is chosen again.
+        session.state.meta?.let { meta -> prefetched[old] = Batch(meta.now, meta.day, meta.settings, meta.counts, session.state.queue) to System.currentTimeMillis() }
+        session.mode = m
+        val cached = prefetched.remove(m)?.takeIf { System.currentTimeMillis() - it.second < PREFETCH_MAX_AGE }?.first
+        if (cached != null) {
+            // Instant: the batch fetched ahead (minus cards answered since), then the server's fresh one in the background.
+            val answered = session.state.history.map { it.card.id }.toSet() + session.state.events.map { it.cardId }
+            session.replaceBatch(cached.copy(cards = cached.cards.filter { it.id !in answered }))
+            changed()
+            showCurrent()
+            scope.launch { refill(keepScreen = true) }
+        } else {
+            rev = ReviewState(loading = true)
+            scope.launch { refill() }
+        }
     }
 
     fun toggleSlow() {
@@ -444,12 +529,19 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Downloads the audio of queued listening cards (3 at a time) and drops files nobody needs once the cache is over its cap. */
     private fun prefetch() {
-        val a = api ?: return
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
-            val todo = ArrayDeque(session.state.queue.filter { it.isListening && it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null })
-            val keep = wantedAudio()
-            withContext(Dispatchers.IO) { audioCache.trim(keep) }
+            withContext(Dispatchers.IO) { audioCache.trim(wantedAudio()) }
+            downloadAudio(session.state.queue)
+        }
+    }
+
+    /** Downloads the sentence audio of [cards] that is not saved yet, 3 at a time. */
+    private suspend fun downloadAudio(cards: List<Card>) {
+        val a = api ?: return
+        val todo = ArrayDeque(cards.filter { it.isListening && it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null })
+        val keep = wantedAudio()
+        coroutineScope {
             (1..3).map {
                 async {
                     while (true) {
@@ -521,3 +613,6 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
 /** The same card with the same sentence: re-showing it would only restart its audio. */
 fun sameCard(a: Card, b: Card) = a.id == b.id && a.reps == b.reps && a.prompt.sentenceId == b.prompt.sentenceId
+
+/** A batch fetched ahead is used for at most this long; after that choosing the mode fetches a new one. */
+const val PREFETCH_MAX_AGE = 10 * 60_000L

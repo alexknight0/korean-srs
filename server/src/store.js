@@ -165,10 +165,24 @@ async function loadSentences(db, lemmas) {
   return out;
 }
 
-async function seenFor(db, lemma) {
-  const rows = await rowsOf(q(db, "SELECT sentence_id, cycle, at FROM sentence_seen WHERE lemma = ?1 ORDER BY at, rowid", lemma));
+function seenOf(rows) {
   const cycle = rows.reduce((m, r) => Math.max(m, r.cycle), 1);
   return { seen: new Set(rows.filter((r) => r.cycle === cycle).map((r) => r.sentence_id)), lastId: rows.length ? rows[rows.length - 1].sentence_id : null };
+}
+
+async function seenFor(db, lemma) {
+  return seenOf(await rowsOf(q(db, "SELECT sentence_id, cycle, at FROM sentence_seen WHERE lemma = ?1 ORDER BY at, rowid", lemma)));
+}
+
+/** seenFor for many lemmas in one query (each D1 query is a network round trip). */
+async function seenForMany(db, lemmas) {
+  const by = new Map(lemmas.map((l) => [l, []]));
+  if (lemmas.length) {
+    const rows = await rowsOf(q(db, `SELECT lemma, sentence_id, cycle, at FROM sentence_seen WHERE lemma IN (SELECT value FROM json_each(?1))
+      ORDER BY at, rowid`, JSON.stringify(lemmas)));
+    for (const r of rows) by.get(r.lemma)?.push(r);
+  }
+  return new Map([...by].map(([l, rows]) => [l, seenOf(rows)]));
 }
 
 async function todayState(db, settings, now) {
@@ -205,12 +219,15 @@ async function queueContext(env, settings, now) {
   const db = env.DB;
   await refreshCache(env);
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
-  const vocab = await loadVocab(db);
+  // Independent reads run together (each is a round trip to D1).
+  const [vocab, rows, today] = await Promise.all([
+    loadVocab(db),
+    rowsOf(db.prepare(`SELECT c.*, w.state AS word_state, w.english, w.origin, w.created_at AS word_created
+      FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.created_at, w.lemma`)),
+    todayState(db, settings, now),
+  ]);
   const statuses = statusesOf(vocab);
   const known = knownSetFrom(statuses);
-  const rows = await rowsOf(db.prepare(`SELECT c.*, w.state AS word_state, w.english, w.origin, w.created_at AS word_created
-    FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.created_at, w.lemma`));
-  const today = await todayState(db, settings, now);
   const introducedToday = rows.filter((r) => r.first_review_at !== null && dayKey(r.first_review_at, settings) === today.day).length;
   const sentencesBy = await loadSentences(db, [...new Set(rows.filter((r) => r.kind === "listening").map((r) => r.lemma))]);
   const hasSentence = (lemma) => (sentencesBy.get(lemma) ?? []).some((s) => validateForServe(s, known));
@@ -244,6 +261,21 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
   const wanted = [...qd.learning, ...qd.review, ...qd.fresh].slice(0, limit);
   // Pool the hints are compared within: other words that are learning/known or already introduced.
   const pool = rows.filter((r) => r.kind === "spelling" && (r.state !== 0 || ["learning", "known"].includes(statuses.get(r.lemma))));
+  // Which sentence each listening card gets: the "seen" lists in one query, the texts of the picked ones in another
+  // (was two queries per card: about a second for a full batch).
+  const listening = wanted.filter((c) => c.kind === "listening");
+  const seenBy = await seenForMany(db, [...new Set(listening.map((c) => c.lemma))]);
+  const pickedFor = new Map();
+  for (const c of listening) {
+    const { seen, lastId } = seenBy.get(c.lemma);
+    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`)));
+    if (picked) pickedFor.set(c.id, picked.sentence.id);
+  }
+  const texts = new Map();
+  if (pickedFor.size) {
+    const rs = await rowsOf(q(db, "SELECT id, ko, en, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...new Set(pickedFor.values())])));
+    for (const r of rs) texts.set(r.id, r);
+  }
   const out = [];
   for (const c of wanted) {
     const base = { ...cardView(c, now, settings), isNew: c.state === 0, english: c.english, origin: c.origin };
@@ -252,10 +284,8 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
       const hint = hintFor(c.lemma, rivals, seededRng(hashString(`${c.id}#${c.reps}`)));
       out.push({ ...base, prompt: { english: c.english, ko: c.lemma, origin: c.origin, hint } });
     } else {
-      const { seen, lastId } = await seenFor(db, c.lemma);
-      const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`)));
-      if (!picked) continue;
-      const full = await q(db, "SELECT id, ko, en, words FROM sentences WHERE id = ?1", picked.sentence.id).first();
+      const full = texts.get(pickedFor.get(c.id));
+      if (!full) continue;
       const prompt = { sentenceId: full.id, audioUrl: `/audio/${encodeURIComponent(full.id)}`, ko: full.ko, en: full.en, lemma: c.lemma, word: c.english, origin: c.origin };
       Object.assign(prompt, wordsPrompt(full.words, vocab));
       out.push({ ...base, prompt });
@@ -318,22 +348,25 @@ export async function unsuspendWord(env, lemma) {
 export async function stats(env, settings) {
   const db = env.DB;
   const now = Date.now();
-  const statuses = await loadStatuses(db);
-  const known = knownSetFrom(statuses);
   const since = now - 31 * 86400_000;
-  const evs = await rowsOf(q(db, `SELECT at FROM reviews r WHERE kind = 'review' AND at >= ?1
-    AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since));
+  // Independent reads run together (each is a round trip to D1).
+  const [statuses, evs, cards, words] = await Promise.all([
+    loadStatuses(db),
+    rowsOf(q(db, `SELECT at FROM reviews r WHERE kind = 'review' AND at >= ?1
+      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since)),
+    rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended'`)),
+    rowsOf(db.prepare("SELECT lemma, state FROM words WHERE state != 'suspended'")),
+  ]);
+  const known = knownSetFrom(statuses);
   const perDay = {};
   for (const e of evs) { const d = dayKey(e.at, settings); perDay[d] = (perDay[d] ?? 0) + 1; }
   const days = [];
   for (let i = 29; i >= 0; i--) { const d = dayKey(now - i * 86400_000, settings); days.push({ day: d, reviews: perDay[d] ?? 0 }); }
 
   const end = nextDayStart(now, settings);
-  const cards = await rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended'`));
   const dueNow = cards.filter((c) => c.state !== 0 && c.due <= now).length;
   const dueToday = cards.filter((c) => c.state !== 0 && c.due <= end).length;
 
-  const words = await rowsOf(db.prepare("SELECT lemma, state FROM words WHERE state != 'suspended'"));
   const sentences = await loadSentences(db, words.map((w) => w.lemma));
   const pool = [];
   let needs = 0;
