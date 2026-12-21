@@ -510,6 +510,10 @@ async function main() {
   r = await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: sn1Words }] } });
   check("admin sentence-words stores words", r.status === 200 && r.data.updated === 1, JSON.stringify(r.data));
   check("a sentence with words is no longer listed as missing", !(await A.call("GET", "/admin/sentences?missing=words")).data.sentences.some((x) => x.id === "sn1"));
+  r = await A.call("GET", "/admin/sentences?missing=all&limit=2");
+  const page2 = await A.call("GET", `/admin/sentences?missing=all&limit=2&after=${r.data.sentences[1].id}`);
+  check("missing=all pages through every sentence by id", r.data.sentences.length === 2 && page2.data.sentences.length > 0 && page2.data.sentences[0].id > r.data.sentences[1].id && r.data.sentences.some((x) => x.id === "sn1") === ("sn1" <= r.data.sentences[1].id));
+  check("missing= something else is 400", (await A.call("GET", "/admin/sentences?missing=nope")).status === 400);
   check("sentences are rejected when words is over 4 KB", (await A.call("POST", "/admin/sentences", { body: { sentences: [{ ...sent("big", "삽", ["삽"]), words: { segs: [], glosses: { x: { en: "y".repeat(5000) } } } }] } })).status === 400);
 
   A.vocab.set("사과", "learning");

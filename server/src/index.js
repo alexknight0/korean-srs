@@ -138,9 +138,12 @@ async function route(request, env, url, cors, identity) {
       return json(await upsertWords(db, body.words), 200, cors);
     }
     if (pathname === "/admin/sentences" && method === "GET") {
-      if (url.searchParams.get("missing") !== "words") throw new HttpError(400, "missing must be words");
+      // missing=words: sentences without word data; missing=all (with after=<last id> to page): every active sentence, to redo them.
+      const missing = url.searchParams.get("missing");
+      if (missing !== "words" && missing !== "all") throw new HttpError(400, "missing must be words or all");
       const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), 500);
-      const { results } = await db.prepare("SELECT id, lemma, ko, lemmas, extras FROM sentences WHERE words IS NULL AND status = 'active' ORDER BY id LIMIT ?1").bind(limit).all();
+      const after = url.searchParams.get("after") ?? "";
+      const { results } = await db.prepare(`SELECT id, lemma, ko, lemmas, extras FROM sentences WHERE ${missing === "words" ? "words IS NULL AND" : ""} status = 'active' AND id > ?2 ORDER BY id LIMIT ?1`).bind(limit, after).all();
       return json({ sentences: results.map((r) => ({ ...r, lemmas: JSON.parse(r.lemmas), extras: JSON.parse(r.extras) })) }, 200, cors);
     }
     if (pathname === "/admin/sentence-words" && method === "POST") {

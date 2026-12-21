@@ -59,9 +59,14 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
   }
 
   /** Hanja spellings of a lemma (max 2), each with its characters: [{sp, ch: [[char, reading, meaning], ...]}].
-   *  The reading is the syllable of the lemma when the spelling lines up with it, else every reading of the character. */
+   *  Only spellings of the homonyms whose meaning the gloss shows count (not every 우리말샘 homonym: 나무 is not 南無);
+   *  when the gloss comes from 우리말샘 alone, all spellings of the entry do. The reading is the syllable of the lemma when the spelling lines up with it, else every reading of the character. */
   async function hanja(lemma) {
-    const spellings = lib.hanjaSpellings(await lookup(lemma), lemma).slice(0, MAX_HANJA_SPELLINGS);
+    const entry = await lookup(lemma);
+    const { main } = lib.dictEntries(entry, { word: lemma });
+    const shown = new Set(main.filter((h) => h.senses.some((s) => s.en)).slice(0, 3).map((h) => h.word));
+    const own = (entry?.kr ?? []).filter((e) => shown.has(e.w)).flatMap((e) => lib.hanjaSpellings({ kr: [e] }, lemma));
+    const spellings = [...new Set(shown.size ? own : lib.hanjaSpellings(entry, lemma))].slice(0, MAX_HANJA_SPELLINGS);
     const out = [];
     let left = MAX_HANJA_CHARS;
     for (const sp of spellings) {

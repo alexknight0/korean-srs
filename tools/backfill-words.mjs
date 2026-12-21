@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Gives existing sentences their `words` (word spans, English gloss, hanja) for the popup on the listening card.
 //
-//   node backfill-words.mjs [--dry-run] [--limit 50] [--batch 50]
+//   node backfill-words.mjs [--dry-run] [--limit 50] [--batch 50] [--all]
 //
 // Reads GET /admin/sentences?missing=words and writes POST /admin/sentence-words, both on Malmun's own Worker.
 // Never touches the vocab API. --dry-run prints the spans and glosses and writes nothing. Re-runnable: only
-// sentences without `words` are listed. The target's English falls back to the Malmun word's own english.
+// sentences without `words` are listed (--all redoes every active sentence, e.g. after the dictionary rules changed). The target's English falls back to the Malmun word's own english.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,7 @@ import { buildWords } from './segments.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const TOKEN_FILE = process.env.KOREAN_SRS_TOKEN_FILE || path.join(os.homedir(), '.config/korean-srs/api-token');
-const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, limit: { type: 'string' }, batch: { type: 'string', default: '50' } } });
+const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, all: { type: 'boolean', default: false }, limit: { type: 'string' }, batch: { type: 'string', default: '50' } } });
 const batch = Math.min(Math.max(parseInt(opt.batch, 10) || 50, 1), 200);
 const limit = opt.limit ? parseInt(opt.limit, 10) : Infinity;
 
@@ -30,10 +30,12 @@ async function api(method, route, obj) {
 
 const english = new Map((await api('GET', '/admin/pool')).words.map((w) => [w.lemma, w.english]));
 const dict = openDict();
+let after = '';
 let done = 0, noTarget = 0, bytes = 0, skipped = 0;
 const seenIds = new Set();
 while (done + skipped < limit) {
-  const { sentences } = await api('GET', `/admin/sentences?missing=words&limit=${Math.min(batch, 500)}`);
+  const { sentences } = await api('GET', `/admin/sentences?missing=${opt.all ? `all&after=${encodeURIComponent(after)}` : 'words'}&limit=${Math.min(batch, 500)}`);
+  if (sentences.length) after = sentences.at(-1).id;
   const todo = sentences.filter((s) => !seenIds.has(s.id)).slice(0, limit - done - skipped);
   if (!todo.length) break;
   const segLists = await segmentsOfMany(todo.map((s) => s.ko));
