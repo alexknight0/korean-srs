@@ -554,7 +554,17 @@ def test_word_popup(browser, base, info, admin, errors):
     page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
     page.wait_for_selector("#word-card")
     card = page.inner_text("#word-card")
-    check("책" in card and "book" in card and "冊 책 book" in card and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r}")
+    hj = page.eval_on_selector_all("#word-card .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
+    check("책" in card and "book" in card and hj == ["冊", "책", "book"] and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r} {hj}")
+    check("null" not in card and "undefined" not in card, f"popup: the card shows no null/undefined text {card!r}")
+    check(page.get_attribute("#word-card .wc-dict", "href") == "https://alexknight0.github.io/korean-dict/#w=%EC%B1%85" and page.get_attribute("#word-card .wc-dict", "target") == "_blank",
+          "popup: a dictionary link to korean-dict for the word")
+    check(page.get_attribute("#word-card .wc-hanja-char", "href") == "https://alexknight0.github.io/korean-dict/#h=%E5%86%8A", "popup: each hanja character links to its korean-dict page")
+    with page.expect_popup() as pop:  # the link opens in a new tab (the card must not swallow the click)
+        page.click("#word-card .wc-dict")
+    check("korean-dict/#w=" in pop.value.url, f"popup: clicking the dictionary link opens it {pop.value.url}")
+    pop.value.close()
+    page.wait_for_selector("#word-card")
     check(page.get_attribute('#word-card [data-status="known"]', "aria-pressed") == "true" and page.get_attribute('#word-card [data-status="learning"]', "aria-pressed") == "false", "popup: the current state button is marked")
     page.evaluate("window.__plays.length = 0")
     page.keyboard.press("r")
@@ -584,13 +594,13 @@ def test_word_popup(browser, base, info, admin, errors):
     puts = [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT"]
     check(any(c["path"] == "/words/달" and c["body"]["status"] == "learning" for c in puts), "popup: the fake vocab API got PUT 달 learning")
 
-    # known -> learning: no delay; saved card updated
+    # known -> learning: the Worker always asks the API for a delay, which does nothing for a known word (no message); saved card updated
     b = word_box(page, "책")
     page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '책'")
     page.click('#word-card [data-status="learning"]')
     page.wait_for_function("document.querySelector('#ans-ko .w[data-lemma=\"책\"]').classList.contains('w-learning')")
-    check(get_json(ctl + "/vocab-delays") == ["달"], "popup: known -> learning does not call delay")
+    check(get_json(ctl + "/vocab-delays") == ["달", "책"], "popup: known -> learning asks the API for a delay (it is a no-op there)")
     check("Pushed back" not in page.inner_text("#word-card"), "popup: no delay message for a known word")
     saved = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.words")
     check(saved["책"]["state"] == "learning" and saved["달"]["state"] == "learning", f"popup: the saved card holds the new states {saved['책']['state']}, {saved['달']['state']}")
@@ -632,6 +642,9 @@ def test_word_popup(browser, base, info, admin, errors):
         r = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; }")
         dims = page.evaluate("[document.documentElement.scrollWidth, innerWidth]")
         check(r[0] >= 0 and r[1] <= 390 and r[2] >= 0 and r[3] <= 844 and dims[0] <= dims[1], f"popup: 390px, card inside the screen for {lemma} {r} {dims}")
+        if lemma == "의자":
+            tops = page.eval_on_selector_all("#word-card .wc-hanja-char", "es => es.map(e => Math.round(e.getBoundingClientRect().top))")
+            check(len(tops) == 2 and tops[0] < tops[1], f"popup: the hanja characters are listed one below the other {tops}")
         page.mouse.move(5, 700)
         page.wait_for_selector("#word-card", state="detached")
     check(not any("vocab-api.alexknight0" in u for u in hosts), "popup: no request went to the real vocab API")

@@ -33,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -307,13 +309,25 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
     val offline = c.online == false
     ModalBottomSheet(onClose, Modifier.testTag("word-sheet")) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+            val uri = LocalUriHandler.current
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+                TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
+            }
             Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
+            // Each hanja spelling, then one row per character (the character links to its dictionary page).
             for (h in info.hanja) {
-                Text(buildAnnotatedString {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(h.sp) }
-                    append("  " + h.ch.filter { it.size >= 3 }.joinToString(" · ") { "${it[0]} ${it[1]} ${it[2]}" })
-                }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("ws-hanja"))
+                Column(Modifier.fillMaxWidth().testTag("ws-hanja"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(h.sp, fontSize = 26.sp, fontFamily = FontFamily.Serif, letterSpacing = 1.sp)
+                    for (ch in h.ch.filter { it.size >= 3 }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                            Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, textDecoration = TextDecoration.Underline,
+                                modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
+                            Text(ch[1], fontWeight = FontWeight.Bold)
+                            Text(ch[2], Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
             Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ws-state"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

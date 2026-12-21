@@ -178,8 +178,8 @@ export async function flushOutbox(env) {
 export const WORD_STATUSES = ["known", "learning", "unknown"];
 
 /** The user changes a word from the popup. The vocab API is written synchronously (unknown is a PUT status
- *  there, not a delete). A probably-known word set to learning is then pushed back with a delay so it stops
- *  counting as known; the cache is re-read for that word so the Worker agrees with the API. Throws HttpError
+ *  there, not a delete). Setting a word to learning always asks the API to push it back (a no-op unless it is
+ *  probably known) so a probably-known word stops counting as known; the cache is re-read for that word so the Worker agrees with the API. Throws HttpError
  *  502 (nothing changed here) when the vocab API fails. With VOCAB_WRITE off nothing is sent or changed. */
 export async function setWordState(env, lemma, status, HttpError) {
   const db = env.DB;
@@ -197,17 +197,21 @@ export async function setWordState(env, lemma, status, HttpError) {
 
   let delay = null;
   let row = status === "unknown" ? undefined : { status, via: "explicit" };
-  if (status === "learning" && cached?.status === "known" && cached.via === "reviews") {
+  if (status === "learning") {
+    // Always ask for the push-back: the vocab API does nothing (delayed: false) unless the word is probably known
+    // RIGHT NOW, so this does not depend on the Worker's cached copy of the statuses, which can be a few minutes old.
     try {
       const d = await vocabFetch(env, `${env.VOCAB_API}/words/${path}/delay?lang=ko`, { method: "POST", headers: authHeaders(env) });
       if (!d.ok) throw new Error(`answered ${d.status}`);
       const body = await d.json();
-      delay = { required_days: body.required_days, previous: body.previous, delayed: !!body.delayed };
-      // The word may still look probably-known to the API: ask what it is now.
-      const e = await vocabFetch(env, `${env.VOCAB_API}/words/${path}?lang=ko&effective=1&probably_known=1`, { headers: authHeaders(env) });
-      if (e.ok) {
-        const eb = await e.json();
-        row = eb.status === "unknown" || eb.via === "none" ? undefined : { status: eb.status, via: eb.via };
+      if (body.delayed) {
+        delay = { required_days: body.required_days, previous: body.previous, delayed: true };
+        // The word may still look probably-known to the API: ask what it is now.
+        const e = await vocabFetch(env, `${env.VOCAB_API}/words/${path}?lang=ko&effective=1&probably_known=1`, { headers: authHeaders(env) });
+        if (e.ok) {
+          const eb = await e.json();
+          row = eb.status === "unknown" || eb.via === "none" ? undefined : { status: eb.status, via: eb.via };
+        }
       }
     } catch (err) { console.error(`delay for ${lemma} failed`, err); }
   }

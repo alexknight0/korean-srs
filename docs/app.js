@@ -330,6 +330,22 @@ function positionPopup() {
   n.style.top = `${top}px`;
 }
 
+// Links into Alex's dictionary site (the same ones the Smarter Subtitles extension uses).
+const DICT_URL = "https://alexknight0.github.io/korean-dict/";
+const dictLink = (lemma) => `${DICT_URL}#w=${encodeURIComponent(lemma.normalize("NFC").replace(/[\s^-]/g, ""))}`;
+const hanjaLink = (c) => `${DICT_URL}#h=${encodeURIComponent(c)}`;
+const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: "_blank", rel: "noopener", title, text });
+
+/** One hanja spelling: the spelling, then a row per character: the character (a link to its dictionary page), its reading, its meaning. */
+function hanjaView(h) {
+  const rows = (h.ch ?? []).flatMap(([c, reading, meaning]) => [
+    extLink("wc-hanja-char", hanjaLink(c), c, `Words written with ${c}`),
+    el("span", { class: "wc-hanja-reading", text: reading }),
+    el("span", { class: "wc-hanja-meaning", text: meaning }),
+  ]);
+  return el("div", { class: "wc-hanja" }, el("div", { class: "wc-hanja-word", text: h.sp }), rows.length ? el("div", { class: "wc-hanja-rows" }, rows) : null);
+}
+
 function renderPopup() {
   if (!popup || !R.card) return;
   const info = R.card.prompt.words?.[popup.lemma];
@@ -339,15 +355,19 @@ function renderPopup() {
     type: "button", "data-status": status, "aria-pressed": String(info.state === status), disabled: online ? null : true,
     onclick: () => changeWord(popup.lemma, status),
   }, label);
-  popup.node.replaceChildren(
-    el("div", { class: "wc-lemma", text: popup.lemma }),
+  // replaceChildren turns a null into the text "null", so the list is filtered first.
+  const kids = [
+    el("div", { class: "wc-head" },
+      el("div", { class: "wc-lemma", text: popup.lemma }),
+      extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`)),
     el("div", { class: "wc-en", text: info.en || "No meaning found" }),
-    ...(info.hanja ?? []).map((h) => el("div", { class: "wc-hanja" }, el("b", { text: h.sp }), " ", (h.ch ?? []).map(([c, rd, mn]) => `${c} ${rd} ${mn}`).join(" · "))),
+    ...(info.hanja ?? []).map(hanjaView),
     el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }),
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
     online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
-  );
+  ].filter(Boolean);
+  popup.node.replaceChildren(...kids);
   positionPopup();
 }
 

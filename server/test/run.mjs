@@ -538,8 +538,10 @@ async function main() {
   check("the next batch shows the new state", r.data.cards.find((c) => c.id === "사과:listening")?.prompt.words["사과"].state === "known");
   r = await state("사과", "unknown");
   check("state unknown is a PUT of status unknown and removes the cache row", r.status === 200 && r.data.state === "unknown" && A.vocab.puts().at(-1).body.status === "unknown", JSON.stringify(r.data));
-  check("explicit known -> learning does not call delay", (await state("사과", "known")).status === 200 && (await state("사과", "learning")).data.state === "learning" && A.vocab.delays.length === 0);
-  check("unknown -> learning does not call delay", (await state("사과", "unknown")).status === 200 && (await state("사과", "learning")).data.delay === null && A.vocab.delays.length === 0);
+  A.vocab.delays.length = 0;
+  check("explicit known -> learning asks the API to delay, which does nothing: no delay in the answer", (await state("사과", "known")).status === 200 && (await state("사과", "learning")).data.delay === null && A.vocab.delays.length === 1);
+  check("unknown -> learning: the delay call is a no-op, so the answer has no delay", (await state("사과", "unknown")).status === 200 && (await state("사과", "learning")).data.delay === null);
+  check("known / unknown never call delay", (A.vocab.delays.length = 0, await state("사과", "known"), await state("사과", "unknown"), A.vocab.delays.length === 0));
   r = await A.call("GET", "/sync/batch?limit=200&kind=listening");
   A.vocab.set("먹다", "known");
   A.vocab.setProbable("먹다");
@@ -553,6 +555,12 @@ async function main() {
     r.status === 200 && A.vocab.delays.length === 1 && r.data.delay.required_days === 120 && r.data.delay.previous === 60 && r.data.delay.delayed === true && r.data.state === "learning", JSON.stringify([r.data, A.vocab.delays]));
   r = await A.call("GET", "/admin/vocab-snapshot");
   check("after the delay the Worker cache holds the word as learning (not known)", r.data.learning.includes("먹다") && !r.data.known.includes("먹다"), JSON.stringify(r.data.learning));
+  // A stale Worker cache: the API says probably known, the Worker has not refreshed yet (no /admin/vocab-refresh).
+  A.vocab.set("먹다", "known");
+  A.vocab.setProbable("먹다");
+  A.vocab.delays.length = 0;
+  r = await state("먹다", "learning");
+  check("a stale cache does not matter: the delay is applied because the API decides", r.status === 200 && r.data.delay?.delayed === true && A.vocab.delays.length === 1, JSON.stringify([r.data, A.vocab.delays]));
 
   A.vocab.calls.length = 0;
   check("state: bad status is 400", (await state("사과", "ignored")).status === 400 && (await A.call("POST", "/words/x/state", { body: {} })).status === 400);
