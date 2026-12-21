@@ -174,7 +174,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (device == null) return
         interacted = false
         emptyChecked = false
-        showCurrent()
+        showCurrent(keepIfSame = true)
         scope.launch { refill(initial = true) }
     }
 
@@ -195,7 +195,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
         online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
         if (r.ok) {
-            if (!initial || !interacted) showCurrent() else rev = rev.copy(loading = false)
+            if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
             prefetch()
         } else {
             rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
@@ -225,9 +225,17 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     // ---------------------------------------------------------------- review
-    fun showCurrent() {
+    /** [keepIfSame]: refill, open and mode changes re-show the card already on screen without restarting it. rate/undo/hide never set it. */
+    fun showCurrent(keepIfSame: Boolean = false) {
+        val next = session.nextCard(System.currentTimeMillis())
+        val shown = rev.card
+        if (keepIfSame && session.isSameShown(shown, next)) {
+            session.pin(shown!!) // a refill may have brought another sentence for it: the one on screen stays
+            rev = rev.copy(loading = false, offlineEmpty = false)
+            return
+        }
         stopAudio()
-        val card = session.nextCard(System.currentTimeMillis())
+        val card = next
         if (card != null) emptyChecked = false
         token++
         rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
@@ -407,7 +415,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         device = n
         session.mode = m
         emptyChecked = false
-        showCurrent()
+        showCurrent(keepIfSame = true)
         scope.launch { refill() }
     }
 

@@ -54,6 +54,18 @@ class Session(
         return q.minByOrNull { it.localDue ?: Long.MAX_VALUE }
     }
 
+    /**
+     * Whether [next] is the card already on screen, so showing it again must not restart it (audio, typed text).
+     * Same card id and reps; the sentence may differ after a refill, the one on screen then stays (see [pin]).
+     */
+    fun isSameShown(shown: Card?, next: Card?) = shown != null && next != null && shown.id == next.id && shown.reps == next.reps
+
+    /** Puts the card on screen back into the queue in place of a refilled copy of it (e.g. one with another sentence). */
+    fun pin(shown: Card) {
+        if (state.queue.none { it.id == shown.id && it != shown }) return
+        state = state.copy(queue = state.queue.map { if (it.id == shown.id) shown else it })
+    }
+
     /** New / learning / review cards left in the queue. */
     fun counts(): QueueCounts {
         var n = 0; var l = 0; var r = 0
