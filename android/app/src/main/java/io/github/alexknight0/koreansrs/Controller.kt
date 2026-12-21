@@ -70,7 +70,9 @@ sealed interface Loaded<out T> {
  */
 class Controller(private val app: Context, private val scope: CoroutineScope) {
     private val store = OfflineStore(File(app.filesDir, "malmun"))
-    private val audioCache = AudioCache(File(app.filesDir, "audio"))
+    // "audio-2": the sentence audio was re-uploaded with its silence trimmed (2026-12-22), so files saved before then
+    // are not used (the old folder is deleted below).
+    private val audioCache = AudioCache(File(app.filesDir, "audio-2")).also { runCatching { File(app.filesDir, "audio").deleteRecursively() } }
     private val session = Session(store.loadState())
     private val mutex = Mutex() // one flush/refill at a time
     private var api: MalmunApi? = null

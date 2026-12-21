@@ -16,7 +16,7 @@ import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany } from './kiwi-che
 import { openDict } from './dict.mjs';
 import { buildWords } from './segments.mjs';
 import { generate } from './gemini.mjs';
-import { synthesize, DEFAULT_VOICE } from './tts.mjs';
+import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
@@ -136,7 +136,7 @@ for (const w of todo) {
     const rows = [];
     for (const [i, a] of accepted.entries()) {
       const voice = voices[i % voices.length];
-      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: await synthesize(a.ko, voice) });
+      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
     }
     await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
     for (const r of rows) await api('PUT', `/admin/audio/${encodeURIComponent(r.id)}`, r.audio, { 'Content-Type': 'audio/mpeg' });
