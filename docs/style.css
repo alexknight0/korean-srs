@@ -72,7 +72,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .kind { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
 .prompt-en { font-size: 1.6rem; font-weight: 600; overflow-wrap: anywhere; }
 .hint { font-size: 1.5rem; letter-spacing: 0.15em; white-space: pre; color: var(--warn); }
-.ko-big { font-size: 2rem; font-weight: 600; overflow-wrap: anywhere; }
+.ko-big { font-size: 2rem; font-weight: 600; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.6; }
 .w { border-radius: 0.2rem; cursor: pointer; }
 .w:hover { background: #ffffff2e; } /* as in the extension: a word lights up under the mouse */
 .w[data-open] { outline: 1px solid #ffffff73; outline-offset: 2px; } /* the word whose card is open */
@@ -114,9 +114,13 @@ button:disabled { opacity: 0.45; cursor: default; }
 .wc-note { font-size: 0.8rem; color: var(--warn); }
 .en-line { font-size: 1.1rem; color: var(--muted); overflow-wrap: anywhere; }
 .origin { font-size: 0.85rem; color: var(--muted); max-width: 30rem; white-space: pre-line; overflow-wrap: anywhere; }
-.diff { font-size: 1.6rem; min-height: 1.6em; overflow-wrap: anywhere; }
+.diff { font-size: 1.6rem; min-height: 1.6em; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.5; }
 .diff.typed { color: var(--muted); }
 .d-ok { color: var(--good); } .d-wrong, .d-extra { color: var(--again); text-decoration: underline; } .d-missing { color: var(--warn); background: #3a2f1a; }
+.card.correct { background: #81c78424; } /* spelling typed exactly right: the whole answer area is tinted green */
+.card.correct .diff { color: var(--good); }
+.verdict-ok { font-size: 2.2rem; font-weight: 700; color: var(--good); }
+.verdict-bad { font-size: 1.1rem; font-weight: 600; color: var(--danger); }
 .audio-row { display: flex; gap: 0.6rem; align-items: center; }
 .play { font-size: 1.1rem; padding: 0.8rem 1.4rem; border-radius: 999px; }
 .play.attention { border-color: var(--warn); box-shadow: 0 0 0 3px #ffb74d55; }

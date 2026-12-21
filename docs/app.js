@@ -249,7 +249,8 @@ function renderSpelling(card, area, dock) {
   } else {
     const d = renderDiff(diff(R.typed, p.ko));
     d.typed.id = "diff-typed"; d.answer.id = "diff-answer";
-    area.append(el("div", { class: "muted", id: "verdict", text: R.correct ? "Correct" : R.typed ? "Not quite" : "Answer" }), R.typed ? d.typed : null, d.answer);
+    area.classList.toggle("correct", !!R.correct);
+    area.append(el("div", { class: R.correct ? "verdict-ok" : R.typed ? "verdict-bad" : "muted", id: "verdict", text: R.correct ? "✓ Correct" : R.typed ? "Not quite" : "Answer" }), R.typed ? d.typed : null, d.answer);
     if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
     dock.append(ratingRow(card, R.correct ? 3 : 1));
   }

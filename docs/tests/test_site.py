@@ -223,6 +223,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(page.get_attribute("#boot", "hidden") is not None, "loading screen is hidden once signed in")
     type_and_check(page, "고루다")
     check(page.locator("#diff-typed .d-wrong").count() >= 1 and page.inner_text("#diff-answer").strip() == "고르다", "wrong answer shows the diff and the right word")
+    check(page.locator("#card.correct").count() == 0 and page.inner_text("#verdict") == "Not quite", "wrong answer is not green")
     check("suggested" in page.get_attribute("#again", "class") and "suggested" not in page.get_attribute("#good", "class"), "wrong answer suggests Again")
     check("고르다 어원" in page.inner_text("#origin"), "origin is shown with the answer")
     page.keyboard.press("1")  # hotkey 1 = Again
@@ -230,7 +231,10 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(second_card_differs(page, first), "hotkey 1 (Again) rated the card and moved on")
     second = page.inner_text("#prompt-en").strip()
     type_and_check(page, KO[second])
-    check("suggested" in page.get_attribute("#good", "class") and page.inner_text("#verdict") == "Correct", "correct answer shows Good")
+    check("suggested" in page.get_attribute("#good", "class") and page.inner_text("#verdict") == "✓ Correct", "correct answer shows Good")
+    check(page.evaluate("getComputedStyle(document.querySelector('#verdict')).color") == page.evaluate("getComputedStyle(document.querySelector('#diff-answer')).color"), "correct verdict and answer share the green")
+    check(page.evaluate("getComputedStyle(document.querySelector('#card')).backgroundColor") != "rgba(0, 0, 0, 0)" and page.locator("#card.correct").count() == 1, "correct answer tints the answer area")
+    check(page.evaluate("getComputedStyle(document.querySelector('#diff-answer')).wordBreak") == "keep-all", "answer text keeps words together")
     page.keyboard.press("2")  # hotkey 2 = Good
     page.wait_for_selector("#typed")
     third = page.inner_text("#prompt-en").strip()
@@ -294,6 +298,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(page.evaluate("window.__plays.length") == 2, "replay works before Show answer")
     page.click("#show")
     page.wait_for_selector("#ans-ko")
+    check(page.evaluate("getComputedStyle(document.querySelector('#ans-ko')).wordBreak") == "keep-all" and page.evaluate("parseFloat(getComputedStyle(document.querySelector('#ans-ko')).lineHeight) / parseFloat(getComputedStyle(document.querySelector('#ans-ko')).fontSize)") >= 1.5, "answer sentence keeps words whole with roomy lines")
     check("문장" in page.inner_text("#ans-ko") and "sentence" in page.inner_text("#ans-en") and "어원" in page.inner_text("#origin"), "Show answer reveals Korean, English and the origin")
     page.click("#play")
     check(page.evaluate("window.__plays.length") == 3, "replay works after Show answer")
