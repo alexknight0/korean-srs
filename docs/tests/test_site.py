@@ -489,7 +489,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 POPUP_KO = "책을 고르다 달이 별 의자요"
 POPUP_WORDS = {
     "책": {"en": "book", "hanja": [{"sp": "冊", "ch": [["冊", "책", "book"]]}], "state": "known",
-           "meanings": [{"g": "book", "p": "n.", "d": ["A set of printed pages bound together.", "A volume of a work."], "h": "冊"}, {"g": "counter for volumes", "p": "n."}]},
+           "meanings": [{"g": "book", "p": "n.", "d": ["A set of printed pages bound together.", "A volume of a work."], "h": "冊"}, {"g": "counter for volumes", "p": "n.", "d": ["Used when counting books."]}, {"g": "plain meaning", "p": "n."}]},
     "고르다": {"en": "to choose; to pick", "hanja": [], "state": "learning"},
     "달": {"en": "moon", "hanja": [], "state": "probable"},
     "별": {"en": "star", "hanja": [], "state": "unknown",
@@ -571,27 +571,38 @@ def test_word_popup(browser, base, info, admin, errors):
     page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
     page.wait_for_selector("#word-card")
     card = page.inner_text("#word-card")
-    hj = page.eval_on_selector_all("#word-card .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
-    check("책" in card and "book" in card and hj == ["冊", "책", "book"] and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r} {hj}")
+    check("책" in card and "book" in card and "Known" in card, f"popup: hovering the particle opens the card with its meanings {card!r}")
+    check(page.locator("#word-card .wc-state").count() == 0, "popup: a known word does not repeat its state above the buttons")
+    check(page.locator("#word-card .wc-hanja").count() == 0, "popup: the hanja are inside the meanings, not in a separate section")
     check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).outlineStyle") == "solid", "popup: the word whose card is open is outlined")
     check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).cursor") == "pointer", "popup: words have a pointer cursor")
     page.hover("#word-card .wc-meaning >> nth=0")
     check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).backgroundColor") != "rgba(0, 0, 0, 0)", "popup: a clickable meaning lights up under the mouse")
     check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).cursor") == "pointer", "popup: a clickable meaning has a pointer cursor")
     check(page.eval_on_selector("#word-card .wc-mp >> nth=0", "e => getComputedStyle(e).cursor + ':' + e.title") == "help:noun", "popup: the part of speech is hover-only: help cursor and its full name")
-    check(page.eval_on_selector("#word-card .wc-meaning >> nth=1", "e => getComputedStyle(e).cursor") == "default", "popup: a meaning with nothing to open has the plain cursor")
-    check(page.locator("#word-card .wc-meaning").count() == 2 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book") and page.locator("#word-card .wc-mdefs").count() == 0,
-          "popup: the meanings are listed one per row, definitions closed")
-    page.click("#word-card .wc-meaning >> nth=0")
+    check(page.eval_on_selector("#word-card .wc-meaning >> nth=2", "e => getComputedStyle(e).cursor") == "default", "popup: a meaning with nothing to open has the plain cursor")
+    check(page.locator("#word-card .wc-meaning").count() == 3 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book") and page.locator("#word-card .wc-mbody").count() == 0,
+          "popup: the meanings are listed one per row, all closed")
+    page.click("#word-card .wc-mtop >> nth=0")
     check(page.locator("#word-card .wc-mdefs li").count() == 2 and "printed pages" in page.inner_text("#word-card .wc-mdefs"), "popup: clicking a meaning opens its definitions")
-    check(page.locator("#word-card .wc-meaning.has-defs").count() == 1, "popup: a meaning without definitions is not expandable")
-    page.click("#word-card .wc-meaning >> nth=0")
-    check(page.locator("#word-card .wc-mdefs").count() == 0, "popup: clicking again closes the definitions")
+    hj = page.eval_on_selector_all("#word-card .wc-meaning >> nth=0 >> .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
+    check(hj == ["冊", "책", "book"] and page.inner_text("#word-card .wc-hanja-word") == "冊", f"popup: the hanja of the meaning are shown inside it {hj}")
+    check(page.locator("#word-card .wc-meaning.has-defs").count() == 2, "popup: a meaning with no definitions and no hanja is not expandable")
+    page.click("#word-card .wc-mtop >> nth=1")
+    check(page.locator("#word-card .wc-mbody").count() == 1 and "counting books" in page.inner_text("#word-card .wc-mbody") and page.locator("#word-card .wc-hanja").count() == 0,
+          "popup: only one meaning is open at a time (opening another closes the first)")
+    page.click("#word-card .wc-mtop >> nth=1")
+    check(page.locator("#word-card .wc-mbody").count() == 0, "popup: clicking again closes the meaning")
+    page.click("#word-card .wc-mtop >> nth=0")  # open the first again: its hanja link is checked below
     card = page.inner_text("#word-card")
     check("null" not in card and "undefined" not in card, f"popup: the card shows no null/undefined text {card!r}")
     check(page.get_attribute("#word-card .wc-dict", "href") == "https://alexknight0.github.io/korean-dict/#w=%EC%B1%85" and page.get_attribute("#word-card .wc-dict", "target") == "_blank",
           "popup: a dictionary link to korean-dict for the word")
     check(page.get_attribute("#word-card .wc-hanja-char", "href") == "https://alexknight0.github.io/korean-dict/#h=%E5%86%8A", "popup: each hanja character links to its korean-dict page")
+    with page.expect_popup() as pop0:
+        page.click("#word-card .wc-hanja-char")
+    pop0.value.close()
+    check(page.locator("#word-card .wc-mbody").count() == 1, "popup: clicking a hanja link does not close the opened meaning")
     with page.expect_popup() as pop:  # the link opens in a new tab (the card must not swallow the click)
         page.click("#word-card .wc-dict")
     check("korean-dict/#w=" in pop.value.url, f"popup: clicking the dictionary link opens it {pop.value.url}")

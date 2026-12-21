@@ -11,7 +11,8 @@ import { getLib } from './kiwi-check.mjs';
 export const DICT_DATA = process.env.DICT_DATA || path.join(os.homedir(), 'projects/korean-dict/data');
 export const DICT_URL = 'https://alexknight0.github.io/korean-dict/data/';
 const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
-const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 90;
+const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 90, MAX_MEANING_SPELLINGS = 4;
+export { MAX_MEANING_SPELLINGS };
 const HAN = /\p{Script=Han}/u;
 const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;
 
@@ -67,7 +68,13 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
     const { main } = lib.dictEntries(entry, { word: lemma });
     const shown = new Set(main.filter((h) => h.senses.some((s) => s.en)).slice(0, 3).map((h) => h.word));
     const own = (entry?.kr ?? []).filter((e) => shown.has(e.w)).flatMap((e) => lib.hanjaSpellings({ kr: [e] }, lemma));
-    const spellings = [...new Set(shown.size ? own : lib.hanjaSpellings(entry, lemma))].slice(0, MAX_HANJA_SPELLINGS);
+    return hanjaOf([...new Set(shown.size ? own : lib.hanjaSpellings(entry, lemma))].slice(0, MAX_HANJA_SPELLINGS), lemma);
+  }
+
+  /** The characters of the given hanja spellings: [{sp, ch: [[char, reading, meaning], ...]}] (spellings with no hanja
+   *  character are left out). The reading is the syllable of the lemma when the spelling lines up with it. Used for the
+   *  spellings of a word's meanings (`meanings[].h`), which the popup shows inside each meaning. */
+  async function hanjaOf(spellings, lemma) {
     const out = [];
     let left = MAX_HANJA_CHARS;
     for (const sp of spellings) {
@@ -101,5 +108,5 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
     }
     return out;
   }
-  return { lookup, gloss, hanja, meanings, posForTag: (tag) => lib.posForTag(tag) };
+  return { lookup, gloss, hanja, hanjaOf, meanings, posForTag: (tag) => lib.posForTag(tag) };
 }

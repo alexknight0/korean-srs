@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Phase
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.HanjaSpelling
 import io.github.alexknight0.koreansrs.model.Meaning
 import io.github.alexknight0.koreansrs.model.segAt
 import io.github.alexknight0.koreansrs.model.Prompt
@@ -320,22 +321,11 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
                 TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
             }
             if (info.meanings.isEmpty()) Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
-            else MeaningList(info.meanings)
-            // Each hanja spelling, then one row per character (the character links to its dictionary page).
-            for (h in info.hanja) {
-                Column(Modifier.fillMaxWidth().testTag("ws-hanja"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(h.sp, fontSize = 26.sp, fontFamily = FontFamily.Serif, letterSpacing = 1.sp)
-                    for (ch in h.ch.filter { it.size >= 3 }) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
-                            Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, textDecoration = TextDecoration.Underline,
-                                modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
-                            Text(ch[1], fontWeight = FontWeight.Bold)
-                            Text(ch[2], Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-            Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ws-state"))
+            else MeaningList(info.meanings, info.hanja)
+            // Older sentences have no list of meanings: their hanja are shown here, otherwise they are inside the meanings.
+            if (info.meanings.isEmpty()) for (h in info.hanja) HanjaBlock(h)
+            // The pressed Known / Learning / Unknown button says the state; only probably known and ignored have none.
+            if (info.state == "probable" || info.state == "ignored") Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ws-state"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((status, label) in listOf("known" to "Known", "learning" to "Learning", "unknown" to "Unknown")) {
                     val on = info.state == status
@@ -356,23 +346,44 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
     }
 }
 
-/** The meanings as one numbered list; tapping a meaning that has definitions opens them. */
+/** One hanja spelling: the spelling, then a row per character (the character links to its dictionary page). */
 @Composable
-private fun MeaningList(meanings: List<Meaning>) {
-    val open = remember(meanings) { mutableStateListOf<Int>() }
+private fun HanjaBlock(h: HanjaSpelling) {
+    val uri = LocalUriHandler.current
+    Column(Modifier.fillMaxWidth().testTag("ws-hanja"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(h.sp, fontSize = 26.sp, fontFamily = FontFamily.Serif, letterSpacing = 1.sp)
+        for (ch in h.ch.filter { it.size >= 3 }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, textDecoration = TextDecoration.Underline,
+                    modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
+                Text(ch[1], fontWeight = FontWeight.Bold)
+                Text(ch[2], Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** The meanings as one numbered list. Tapping a meaning with definitions and/or hanja opens them (one at a time). */
+@Composable
+private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
+    var open by remember(meanings) { mutableStateOf<Int?>(null) }
     Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         meanings.forEachIndexed { i, m ->
-            val expandable = m.d.isNotEmpty()
-            val isOpen = expandable && i in open
-            Column(Modifier.fillMaxWidth().then(if (expandable) Modifier.clickable { if (isOpen) open.remove(i) else open.add(i) } else Modifier).testTag("ws-meaning")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+            val expandable = m.d.isNotEmpty() || m.h.isNotEmpty()
+            val isOpen = expandable && open == i
+            Column(Modifier.fillMaxWidth().testTag("ws-meaning")) {
+                Row(Modifier.fillMaxWidth().then(if (expandable) Modifier.clickable { open = if (isOpen) null else i } else Modifier),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                     Text("${i + 1}.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(m.g + if (expandable) (if (isOpen) " ▾" else " ▸") else "", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
                     if (m.p.isNotEmpty()) Text(m.p, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                    if (m.h.isNotEmpty()) Text(m.h, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (isOpen) for (d in m.d) Text("• $d", Modifier.padding(start = 24.dp).testTag("ws-def"), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (isOpen) Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (d in m.d) Text("• $d", Modifier.testTag("ws-def"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // The hanja of this meaning; a spelling with no character details (a loanword's origin) is plain text.
+                    if (m.h.isNotEmpty()) hanja.firstOrNull { it.sp == m.h }?.let { HanjaBlock(it) }
+                        ?: Text(m.h, fontFamily = FontFamily.Serif, modifier = Modifier.testTag("ws-hanja"))
+                }
             }
         }
     }

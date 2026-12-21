@@ -46,9 +46,11 @@ export async function buildWords({ text, segments, target, form, targetEnglish =
   const glosses = {};
   const tagOf = new Map(segments.filter((s) => s.kind === 'word' && s.lemma && s.tag).map((s) => [s.lemma, s.tag]));
   for (const lemma of new Set(spans.map((s) => s[2]))) {
-    const hanja = await dict.hanja(lemma);
     const pos = dict.posForTag && tagOf.has(lemma) ? dict.posForTag(tagOf.get(lemma)) : [];
     const meanings = dict.meanings ? await dict.meanings(lemma, { pos }) : [];
+    // The popup shows the hanja inside each meaning (its `h` spelling): details for those spellings, else the word's own.
+    const spellings = [...new Set(meanings.map((m) => m.h).filter((h) => /\p{Script=Han}/u.test(h)))].slice(0, 4);
+    const hanja = meanings.length && dict.hanjaOf ? await dict.hanjaOf(spellings, lemma) : await dict.hanja(lemma);
     glosses[lemma] = { en: await dict.gloss(lemma, lemma === target ? targetEnglish : ''), ...(hanja.length ? { hanja } : {}), ...(meanings.length ? { meanings } : {}) };
   }
   const words = { segs: spans, glosses };

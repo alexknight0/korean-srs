@@ -99,6 +99,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .wc-meaning:not(.has-defs) { cursor: default; }
 .wc-mh { margin-left: 0.4rem; color: var(--muted); font-family: 'Noto Serif CJK KR', 'Noto Serif KR', 'Songti SC', serif; font-size: 0.85rem; }
 .wc-mdefs { margin: 0.15rem 0 0.2rem; padding-left: 1rem; color: var(--muted); font-size: 0.85rem; }
+.wc-mbody { cursor: default; }
+.wc-meaning .wc-hanja { border-top: 0; padding-top: 0.15rem; }
 .wc-hanja { display: flex; flex-direction: column; gap: 0.15rem; padding-top: 0.2rem; border-top: 1px solid var(--line); }
 .wc-hanja-word { font-family: 'Noto Serif CJK KR', 'Noto Serif KR', 'Songti SC', serif; font-size: 1.5rem; letter-spacing: 0.06em; }
 .wc-hanja-rows { display: grid; grid-template-columns: max-content max-content 1fr; align-items: baseline; gap: 0.15rem 0.7rem; }

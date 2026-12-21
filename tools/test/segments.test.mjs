@@ -133,3 +133,12 @@ test('buildWords trims long meaning lists of the other words to fit the limit', 
   assert.ok(Object.entries(words.glosses).some(([l, g]) => l !== '단어0' && !g.meanings[0].d), 'the others were shortened first');
   assert.ok(words.glosses['단어0'].meanings[0].d, 'the target keeps its definitions');
 });
+
+test('hanjaOf gives the characters of any spelling; buildWords uses the spellings of the meanings', async () => {
+  const [one] = await dict.hanjaOf(['選擇'], '선택');
+  assert.deepEqual(one.ch.map((c) => c[0]), ['選', '擇']);
+  assert.deepEqual(await dict.hanjaOf(['solo'], '솔로'), [], 'a loanword origin has no hanja characters');
+  const odd = { ...dict, meanings: async () => [{ g: 'x', h: '選擇' }, { g: 'y', h: 'solo' }, { g: 'z' }], hanja: async () => { throw new Error('not used when meanings exist'); } };
+  const { words } = await buildWords({ text: '선택을', segments: [seg('선택을', '선택')], target: '선택', dict: odd });
+  assert.deepEqual(words.glosses['선택'].hanja.map((h) => h.sp), ['選擇']);
+});

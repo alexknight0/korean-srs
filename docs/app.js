@@ -348,18 +348,25 @@ const POS_NAMES = { "n.": "noun", "pron.": "pronoun", "v.": "verb", "adj.": "adj
 function meaningsView(info) {
   const ms = info.meanings ?? [];
   if (!ms.length) return el("div", { class: "wc-en", text: info.en || "No meaning found" });
-  popup.open ??= new Set();
   return el("ol", { class: "wc-meanings" }, ms.map((m, i) => {
-    const hasDefs = (m.d ?? []).length > 0;
-    const open = hasDefs && popup.open.has(i);
-    return el("li", { class: "wc-meaning" + (hasDefs ? " has-defs" : "") + (open ? " open" : ""), "aria-expanded": hasDefs ? String(open) : null,
-      onclick: hasDefs ? () => { popup.open.has(i) ? popup.open.delete(i) : popup.open.add(i); renderPopup(); } : null },
-      el("div", { class: "wc-mtop" },
+    const expandable = (m.d ?? []).length > 0 || !!m.h; // definitions and/or hanja to show
+    const open = expandable && popup.open === i; // one meaning is open at a time
+    return el("li", { class: "wc-meaning" + (expandable ? " has-defs" : "") + (open ? " open" : ""), "aria-expanded": expandable ? String(open) : null },
+      // Only the heading row toggles, so clicking a link inside the opened meaning does not close it.
+      el("div", { class: "wc-mtop", onclick: expandable ? () => { popup.open = open ? null : i; renderPopup(); } : null },
         el("span", { class: "wc-mg", text: m.g }),
-        m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null,
-        m.h ? el("span", { class: "wc-mh", text: m.h }) : null),
-      open ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null);
+        m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null),
+      open ? el("div", { class: "wc-mbody" },
+        (m.d ?? []).length ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null,
+        m.h ? hanjaOfMeaning(m.h, info.hanja ?? []) : null) : null);
   }));
+}
+
+/** The hanja of one meaning: its spelling and a row per character; a spelling with no character details (a loanword's
+ *  origin such as "solo") is shown as plain text. */
+function hanjaOfMeaning(spelling, details) {
+  const d = details.find((x) => x.sp === spelling);
+  return d ? hanjaView(d) : el("div", { class: "wc-hanja" }, el("div", { class: "wc-hanja-word", text: spelling }));
 }
 
 /** One hanja spelling: the spelling, then a row per character: the character (a link to its dictionary page), its reading, its meaning. */
@@ -387,8 +394,9 @@ function renderPopup() {
       el("div", { class: "wc-lemma", text: popup.lemma }),
       extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`)),
     meaningsView(info),
-    ...(info.hanja ?? []).map(hanjaView),
-    el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }),
+    ...((info.meanings ?? []).length ? [] : (info.hanja ?? []).map(hanjaView)), // with a meaning list the hanja are inside the meanings
+    // The pressed Known / Learning / Unknown button already says the state; only probably known and ignored have none.
+    info.state === "probable" || info.state === "ignored" ? el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }) : null,
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
     online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
