@@ -226,7 +226,7 @@ function ratingRow(card, suggested) {
   const now = Date.now();
   const btn = (id, label, rating, key) => {
     const p = card.preview?.[key];
-    const when = p ? span(Math.max(0, p.due - now)) : null;
+    const when = p ? span(Math.max(0, p.in ?? p.due - now)) : null; // `in` = the wait when the batch was made (does not shrink while the card is open)
     const hotkey = rating === 1 ? "1" : "2"; // keyboard: 1 = Again, 2 = Good
     return el("button", { id, type: "button", title: `${label} (key ${hotkey})`, class: "rate" + (suggested === rating ? " suggested" : ""), onclick: () => rate(rating) },
       label, when && el("small", { text: when }));
@@ -335,9 +335,14 @@ function toggleSlow() {
 }
 
 // ------------------------------------------------------------------ answering and the other actions
+/** Keys 1 / 2 rate a listening card straight away (before or after Show answer); a spelling card once it is checked. */
+function canRateNow() {
+  return !!R.card && !R.loading && (R.card.kind === "listening" || R.phase === "answered");
+}
+
 function rate(rating) {
   const card = R.card;
-  if (!card || R.phase !== "answered") return;
+  if (!card || !canRateNow()) return;
   off.answer(card, rating, card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId });
   showCurrent();
   syncNow();
@@ -389,8 +394,8 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (R.phase === "ask") { if (R.card.kind === "listening") showAnswer(); }
     else rate(R.card.kind === "spelling" && !R.correct ? 1 : 3);
-  } else if (R.phase === "answered" && e.key === "1") rate(1);
-  else if (R.phase === "answered" && e.key === "2") rate(3);
+  } else if (e.key === "1" && canRateNow()) rate(1);
+  else if (e.key === "2" && canRateNow()) rate(3);
 });
 
 // ------------------------------------------------------------------ stats

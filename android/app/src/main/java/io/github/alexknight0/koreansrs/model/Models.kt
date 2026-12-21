@@ -41,7 +41,7 @@ data class Counts(
 )
 
 @Serializable
-data class Step(val due: Long, val state: Int, val stability: Double = 0.0)
+data class Step(val due: Long, val state: Int, val stability: Double = 0.0, @SerialName("in") val inMs: Long? = null)
 
 /** What a card becomes after each button (for button labels and offline play). */
 @Serializable

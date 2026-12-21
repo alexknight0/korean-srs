@@ -81,6 +81,7 @@ export function preview(cardRow, now, settings) {
   const f = scheduler(settings);
   const card = cardRow.fsrs_json ? cardFromJson(cardRow.fsrs_json) : createEmptyCard(new Date(now));
   const r = f.repeat(card, new Date(now));
-  const one = (g) => ({ due: r[g].card.due.getTime(), state: r[g].card.state, stability: r[g].card.stability });
+  // `in` is the wait in ms from `now`: clients label buttons with it, so "10m" does not drift to "9m" while the card is on screen.
+  const one = (g) => ({ due: r[g].card.due.getTime(), state: r[g].card.state, stability: r[g].card.stability, in: r[g].card.due.getTime() - now });
   return { good: one(GOOD), again: one(AGAIN) };
 }

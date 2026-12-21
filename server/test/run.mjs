@@ -292,6 +292,8 @@ async function main() {
     check("hint pattern shows only the chosen syllable", choose.prompt.hint.pattern.split(" ").filter((x) => x !== "_").length === choose.prompt.hint.shown.length);
     check("the shown syllable differs from the confusable word at that position", [..."고르다"][sh] !== [..."선택하다"][sh] || sh >= 4);
   }
+  check("previews carry the wait in ms (`in`), measured from the batch time",
+    r.data.cards.every((c) => !c.preview || (c.preview.good.in === c.preview.good.due - r.data.now && c.preview.again.in === c.preview.again.due - r.data.now)), JSON.stringify(r.data.cards[0]?.preview));
   check("a word with no similar gloss has no hint", byId["삽:spelling"].prompt.hint === null && byId["사과:spelling"].prompt.hint === null);
   const again = await A.call("GET", "/sync/batch?limit=200");
   check("the hint is stable across refreshes", JSON.stringify(again.data.cards.find((c) => c.id === choose.id).prompt.hint) === JSON.stringify(choose.prompt.hint));

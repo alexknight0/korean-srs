@@ -319,10 +319,9 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     if page.query_selector("#play"):
         page.wait_for_timeout(400)
         check(page.evaluate("window.__plays.length") == n_plays + 1, "next listening card autoplays once")
-        page.click("#show")
-        page.keyboard.press("2")
-        page.wait_for_function("!document.getElementById('ans-ko')", timeout=15000)
-        check(True, "hotkey 2 (Good) rated the listening card")
+        page.keyboard.press("2")  # before Show answer
+        page.wait_for_function("document.getElementById('play') === null || document.getElementById('show') !== null && document.getElementById('ans-ko') === null", timeout=15000)
+        check(page.query_selector("#ans-ko") is None, "hotkey 2 (Good) rates a listening card before the answer is shown")
     settle(page)
 
     # ---------------------------------------------------------------- suspend and I know this word

@@ -247,7 +247,7 @@ private fun RatingRow(c: Controller, card: Card, suggested: Int?) {
         val body: @Composable () -> Unit = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(label)
-                step?.let { Text(spanLabel(maxOf(0L, it.due - now)), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center) }
+                step?.let { Text(spanLabel(maxOf(0L, it.inMs ?: (it.due - now))), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center) }
             }
         }
         if (suggested == rating) Button({ c.rate(rating) }, mod.testTag(tag), content = { body() })
