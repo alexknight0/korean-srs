@@ -3,6 +3,7 @@ package io.github.alexknight0.koreansrs
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.util.Log
 import android.media.PlaybackParams
 import android.net.ConnectivityManager
 import android.net.Network
@@ -397,6 +398,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         else mp.playbackParams = PlaybackParams().setSpeed(1f)
         mp.seekTo(0)
         mp.start()
+        Log.i("MalmunAudio", "start ${rev.card?.id} ${rev.card?.prompt?.sentenceId}") // lets a test count how often a card's audio starts
         true
     } catch (e: Exception) { false }
 
