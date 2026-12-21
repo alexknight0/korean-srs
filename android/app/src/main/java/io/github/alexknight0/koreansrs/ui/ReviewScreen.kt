@@ -7,6 +7,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -20,8 +33,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -101,6 +112,10 @@ fun ReviewScreen(c: Controller) {
                 else -> ListeningView(c, card)
             }
         }
+        // Keyboard space kept free on listening cards in All mode so nothing jumps when the next spelling card brings it up.
+        val imeNow = WindowInsets.ime.getBottom(LocalDensity.current)
+        val reserve = reservedImeSpace(c.mode, card?.isListening == true, c.device?.imeHeightPx ?: 0, imeNow)
+        if (reserve > 0) Spacer(Modifier.height(with(LocalDensity.current) { reserve.toDp() }).testTag("ime-reserve"))
     }
     confirm?.let { which ->
         val lemma = card?.lemma ?: ""
@@ -132,7 +147,7 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
     val pending = c.ss.events.size + c.ss.ops.size
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("${counts.new} new · ${counts.learning} learn · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
+        Text("${counts.new} new · ${counts.learning} learning · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
         val label = when {
             c.online == false && pending > 0 -> "Offline, $pending queued"
             c.online == false -> "Offline"
@@ -183,7 +198,9 @@ private fun SpellingView(c: Controller, card: Card) {
     val p = card.prompt
     var text by remember(card.id, card.reps) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(card.id, card.reps, r.phase) { if (r.phase == Phase.ASK) runCatching { focus.requestFocus() } }
+    val answered = r.phase == Phase.ANSWERED
+    // The field stays composed for the whole card (and the next spelling card), so the keyboard never goes away and comes back.
+    LaunchedEffect(card.id, card.reps) { runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Spelling", style = MaterialTheme.typography.labelMedium)
@@ -191,35 +208,43 @@ private fun SpellingView(c: Controller, card: Card) {
             p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
                 Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
             }
-            if (r.phase == Phase.ANSWERED) {
-                Text(if (r.correct) "Correct" else if (r.typed.isNotEmpty()) "Not quite" else "Answer", modifier = Modifier.testTag("verdict"), style = MaterialTheme.typography.labelLarge)
+            if (answered) {
                 val ops = TypeIn.diff(r.typed, p.ko)
-                if (r.typed.isNotEmpty()) Text(diffText(ops, typedSide = true), fontSize = 26.sp, modifier = Modifier.testTag("diff-typed"))
-                Text(diffText(ops, typedSide = false), fontSize = 26.sp, modifier = Modifier.testTag("diff-answer"))
+                val tint = if (r.correct) DiffColors.correct.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent
+                val ok = if (r.correct) DiffColors.correct else null
+                Column(Modifier.fillMaxWidth().background(tint, RoundedCornerShape(16.dp)).padding(if (r.correct) 16.dp else 0.dp).testTag("answer-area"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (r.correct) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Check, null, tint = DiffColors.correct, modifier = Modifier.size(36.dp))
+                        Text("Correct", Modifier.testTag("verdict"), color = DiffColors.correct, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    } else Text(if (r.typed.isNotEmpty()) "Not quite" else "Answer", modifier = Modifier.testTag("verdict"),
+                        style = MaterialTheme.typography.labelLarge, color = if (r.typed.isNotEmpty()) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
+                    if (r.typed.isNotEmpty()) Text(diffText(ops, typedSide = true, okColor = ok), fontSize = 26.sp, modifier = Modifier.testTag("diff-typed"))
+                    Text(diffText(ops, typedSide = false, okColor = ok), fontSize = 26.sp, modifier = Modifier.testTag("diff-answer"))
+                }
                 p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
             }
         }
-        if (r.phase == Phase.ASK) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
-                    textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
-                    keyboardActions = KeyboardActions(onDone = { c.check(text) }),
-                )
-                Button({ c.check(text) }, Modifier.testTag("check")) { Text("Check") }
-            }
-        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1)
+        if (answered) RatingRow(c, card, suggested = if (r.correct) 3 else 1)
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                if (answered) r.typed else text, { if (!answered) text = it }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
+                textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                // Done checks the card; once answered it rates it (Good when right, else Again).
+                keyboardActions = KeyboardActions(onDone = { if (answered) c.rate(if (r.correct) 3 else 1) else c.check(text) }),
+            )
+            if (!answered) Button({ c.check(text) }, Modifier.testTag("check")) { Text("Check") }
+        }
     }
 }
 
 /** The typed answer (wrong/extra coloured) or the correct answer (missing coloured), one coloured span per syllable. */
-private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedString {
+private fun diffText(ops: List<DiffOp>, typedSide: Boolean, okColor: androidx.compose.ui.graphics.Color? = null) = buildAnnotatedString {
     for (o in ops) {
         val t = if (typedSide) o.typed else o.answer
         if (t.isEmpty()) continue
         val style = when (o.op) {
-            Op.OK -> SpanStyle()
+            Op.OK -> if (okColor != null) SpanStyle(color = okColor) else SpanStyle()
             Op.WRONG, Op.EXTRA -> if (typedSide) SpanStyle(color = DiffColors.wrong, textDecoration = TextDecoration.LineThrough) else SpanStyle(color = DiffColors.missing)
             Op.MISSING -> SpanStyle(color = DiffColors.missing, textDecoration = TextDecoration.Underline)
         }
@@ -233,31 +258,41 @@ private fun ListeningView(c: Controller, card: Card) {
     val p = card.prompt
     var sel by remember(card.id) { mutableStateOf<String?>(null) }
     sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, lemma, it, onClose = { sel = null }) } }
+    val asking = r.phase == Phase.ASK
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Listening", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                val colors = if (r.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
-                Button({ c.replay() }, Modifier.testTag("play"), colors = colors) {
-                    Icon(Icons.Filled.PlayArrow, null); Text("Play")
-                }
-                FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
-            }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Listening", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
+        }
+        if (asking) {
+            // Huge Play target for the thumb: takes all the free height and the full width.
+            PlayButton(c, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), iconSize = 120.dp)
             if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
-            if (r.phase == Phase.ASK) Text("Listen, then show the answer.")
-            else {
+            Button({ c.showAnswer() }, Modifier.fillMaxWidth().height(72.dp).padding(bottom = 8.dp).testTag("show")) { Text("Show answer", fontSize = 22.sp) }
+        } else {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
                 if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it })
                 else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 45.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
             }
+            PlayButton(c, Modifier.fillMaxWidth().height(112.dp).padding(vertical = 4.dp), iconSize = 56.dp)
+            Column(Modifier.fillMaxWidth()) {
+                TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
+                RatingRow(c, card, suggested = null)
+            }
         }
-        if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }
-        else Column(Modifier.fillMaxWidth()) {
-            TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
-            RatingRow(c, card, suggested = null)
-        }
+    }
+}
+
+/** The big Play button (replays; works before and after the answer is shown). */
+@Composable
+private fun PlayButton(c: Controller, modifier: Modifier, iconSize: androidx.compose.ui.unit.Dp) {
+    val colors = if (c.rev.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
+    Button({ c.replay() }, modifier.testTag("play"), shape = RoundedCornerShape(28.dp), colors = colors) {
+        Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(iconSize))
     }
 }
 
@@ -316,15 +351,16 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
     )
 }
 
-/** Bottom sheet for one word: meaning, hanja, state and Known / Learning / Unknown. Online only for changes. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Centred full-focus popup for one word: meaning, hanja, state and Known / Learning / Unknown. Online only for changes. */
 @Composable
 private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () -> Unit) {
     var note by remember(lemma) { mutableStateOf<String?>(null) }
     var busy by remember(lemma) { mutableStateOf(false) }
     val offline = c.online == false
-    ModalBottomSheet(onClose, Modifier.testTag("word-sheet")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val maxH = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxWidth(0.92f).heightIn(max = maxH).testTag("word-sheet"), shape = RoundedCornerShape(28.dp), tonalElevation = 6.dp) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val uri = LocalUriHandler.current
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                 Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
@@ -352,6 +388,7 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
             }
             if (offline) Text("Connect to change", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note"))
             else note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note")) }
+        }
         }
     }
 }

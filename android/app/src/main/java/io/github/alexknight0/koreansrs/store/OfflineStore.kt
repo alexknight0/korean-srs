@@ -7,9 +7,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/** The paired device: the token is secret (never logged or sent anywhere but [api]). [slow] is the slow-replay toggle and [mode] which cards to study (all, spelling or listening). */
+/** The paired device: the token is secret (never logged or sent anywhere but [api]). [slow] is the slow-replay toggle and [mode] which cards to study (all, spelling or listening). [imeHeightPx] is the tallest keyboard seen, kept so listening cards in All mode can reserve its space. */
 @Serializable
-data class Device(val token: String, val api: String, val slow: Boolean = false, val mode: String = "all")
+data class Device(val token: String, val api: String, val slow: Boolean = false, val mode: String = "all", val imeHeightPx: Int = 0)
 
 /**
  * JSON files in [dir] (the app's filesDir): `state.json` (queue, pending events, ops, undo history) and `device.json`.

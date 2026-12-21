@@ -131,7 +131,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             try {
                 HttpMalmunApi(info.api, info.token, "android").getSettings() // any device route proves the token works
                 if (device?.api != info.api) { session.state = SessionState(); changed() } // another server: the old queue is not ours
-                val d = Device(info.token, info.api, device?.slow ?: false, device?.mode ?: "all")
+                val d = Device(info.token, info.api, device?.slow ?: false, device?.mode ?: "all", device?.imeHeightPx ?: 0)
                 store.saveDevice(d)
                 device = d
                 connect(d)
@@ -417,6 +417,15 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         emptyChecked = false
         showCurrent(keepIfSame = true)
         scope.launch { refill() }
+    }
+
+    /** Remembers the tallest keyboard seen (settled value, in px); saved so the first listening card after a restart can reserve it. */
+    fun noteIme(px: Int) {
+        val d = device ?: return
+        if (px <= d.imeHeightPx) return
+        val n = d.copy(imeHeightPx = px)
+        store.saveDevice(n)
+        device = n
     }
 
     fun toggleSlow() {
