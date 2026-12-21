@@ -70,7 +70,7 @@ export function replay(events, settings, cardEpoch = 0) {
     reps: card.reps,
     lapses: card.lapses,
     last_review: introduced && card.last_review ? card.last_review.getTime() : null,
-    // A passive event never introduces a card, so first_review_at only looks at real reviews.
+    // 'passive' rows are legacy (shared credit was removed); none are written any more. They never introduce a card.
     first_review_at: first,
     live,
   };

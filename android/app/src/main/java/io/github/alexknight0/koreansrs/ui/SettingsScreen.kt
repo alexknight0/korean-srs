@@ -70,7 +70,6 @@ private fun SettingsForm(c: Controller, cur: Settings) {
     var dayStart by remember(cur) { mutableStateOf(cur.dayStartHour.toString()) }
     var tz by remember(cur) { mutableStateOf(cur.timezone) }
     var slow by remember(cur) { mutableStateOf(cur.slowReplayRate.toString()) }
-    var lose by remember(cur) { mutableStateOf(cur.loseCreditForAllWords) }
     var err by remember(cur) { mutableStateOf("") }
 
     @Composable
@@ -87,10 +86,6 @@ private fun SettingsForm(c: Controller, cur: Settings) {
     Field("Day starts at (hour, 0-12)", dayStart, "set-day_start_hour") { dayStart = it }
     Field("Time zone", tz, "set-timezone", false) { tz = it }
     Field("Slow replay speed (0.3-1)", slow, "set-slow_replay_rate") { slow = it }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Switch(lose, { lose = it }, Modifier.testTag("set-lose_credit_for_all_words"))
-        Text("An Again on a sentence also takes credit from its other known words (off: only Good gives credit)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-    }
     val msg = err.ifEmpty { c.settingsMsg }
     if (msg.isNotEmpty()) Text(msg, modifier = Modifier.testTag("settings-msg"))
     Button({
@@ -98,6 +93,6 @@ private fun SettingsForm(c: Controller, cur: Settings) {
         val v = revert.toDoubleOrNull(); val d = dayStart.toIntOrNull(); val sr = slow.toDoubleOrNull()
         val list = steps.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         if (n == null || e == null || r == null || k == null || v == null || d == null || sr == null || list.isEmpty()) err = "Check the numbers."
-        else { err = ""; c.saveSettings(Settings(list, n, e, r, k, v, d, tz.trim(), lose, sr)) }
+        else { err = ""; c.saveSettings(Settings(list, n, e, r, k, v, d, tz.trim(), sr)) }
     }, Modifier.testTag("settings-save")) { Text("Save settings") }
 }

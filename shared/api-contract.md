@@ -39,7 +39,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
   "day": "2026-12-19",
   "settings": { "learning_steps": ["1m","10m"], "new_per_day": 10, "extra_new_step": 10, "desired_retention": 0.9,
     "known_threshold": 21, "revert_threshold": 14, "day_start_hour": 4, "timezone": "Australia/Brisbane",
-    "lose_credit_for_all_words": false, "slow_replay_rate": 0.7 },
+    "slow_replay_rate": 0.7 },
   "counts": { "learning": 2, "review": 7, "new_available": 4, "new_left": 8, "new_limit": 10,
     "introduced_today": 2, "extra_new_today": 0, "needs_sentences": 1 },
   "cards": [
@@ -72,8 +72,8 @@ Event shapes:
 ```
 `kind` is `review` (default) or `undo`. `rating` is `1` (Again) or `3` (Good). `at` is when it happened on the device (clamped to now+5 min);
 events may arrive in any order and are replayed by `(at, arrival, id)`. An undo may arrive before the review it cancels. An undo of an undo is rejected.
-A listening review with `sentenceId` records the sentence as used and hands out passive credit to the other known words in it.
-Undoing that review also removes the passive credit it gave.
+A listening review with `sentenceId` records the sentence as used. A review only ever changes the card it names (as in Anki):
+the other words in the sentence get no credit and no penalty.
 
 Response:
 ```json
@@ -85,7 +85,7 @@ Response:
   "now": 1797675815921
 }
 ```
-`cards` holds every card whose state changed (including cards that got passive credit). `statusChanges` are the known/learning writes decided
+`cards` holds every card whose state changed (the cards the events name). `statusChanges` are the known/learning writes decided
 for the vocab API (real when `VOCAB_WRITE=on`, otherwise recorded as dry rows). `rejected.reason` is one of `unknown card`,
 `cannot undo an undo`, `undo names another card's event`.
 
@@ -114,7 +114,7 @@ Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 40
 ### `GET /settings` (device), `PUT /settings`
 `{ "settings": { ...all keys as in the batch example... } }`. PUT takes a partial object, validates every key (400 on unknown keys or bad values), and returns all settings.
 Keys: `learning_steps` (list like `"1m"`, `"10m"`, `"1h"`, `"1d"`), `new_per_day` 0-500, `extra_new_step` 1-200, `desired_retention` 0.7-0.99, `known_threshold` days,
-`revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `lose_credit_for_all_words` bool, `slow_replay_rate` 0.3-1.
+`revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `slow_replay_rate` 0.3-1.
 
 ### `GET /stats` (device)
 ```json
@@ -148,6 +148,6 @@ words that are active or learning but have no servable sentence.
 ## Rules the server applies
 
 * Both cards need stability >= `known_threshold` (21 d) to promote a word to `known`; a known word drops to `learning` only when either card is below `revert_threshold` (14 d) and both cards have been introduced. `ignored` is never overwritten except by `unsuspend`. Introducing a word writes `learning` only if the vocab API has no status for it.
-* A Good listening review gives each other known word in the sentence (with an introduced listening card) one passive Good per card per app day; with `lose_credit_for_all_words` Again gives passive Again the same way. Passive events never introduce a card.
+* A review changes only the card it names. The other words in a listening sentence get no credit and no penalty (the Anki model).
 * A sentence is served only when every lemma except its target and extras is known or ignored in the vocab API's effective status (probably-known included), checked at serve time. Sentences do not repeat until the word's pool is used up, then a new cycle starts; the same sentence is never served twice in a row.
 * The vocab cache refreshes lazily (older than 2 min on batch/review/admin calls) and every 30 minutes by cron.

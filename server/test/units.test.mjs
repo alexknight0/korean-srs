@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { replay, preview, sortEvents } from "../src/fsrs.js";
 import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
-import { passiveCredits } from "../src/credit.js";
 import { validateForServe, pick, checkShape } from "../src/sentences.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
@@ -115,19 +114,6 @@ test("known/learning hysteresis", () => {
   assert.equal(decide(cards(5, 0, true, false), "unknown", S), "learning");
   assert.equal(decide(cards(0, 0, false, false), "unknown", S), null);
   assert.equal(decide(cards(5, 0, true, false), "known", S), null, "no demotion until both cards exist");
-});
-
-test("passive credit", () => {
-  const others = new Map([
-    ["a", { introduced: true, known: true, passiveToday: false }],
-    ["b", { introduced: true, known: true, passiveToday: true }],
-    ["c", { introduced: false, known: true, passiveToday: false }],
-    ["d", { introduced: true, known: false, passiveToday: false }],
-  ]);
-  const base = { targetLemma: "t", sentenceLemmas: ["t", "a", "b", "c", "d", "a", "zz"], others };
-  assert.deepEqual(passiveCredits({ ...base, rating: 3, settings: S }), [{ lemma: "a", rating: 3 }]);
-  assert.deepEqual(passiveCredits({ ...base, rating: 1, settings: S }), []);
-  assert.deepEqual(passiveCredits({ ...base, rating: 1, settings: { ...S, lose_credit_for_all_words: true } }), [{ lemma: "a", rating: 1 }]);
 });
 
 test("sentence validation, extras and shape", () => {

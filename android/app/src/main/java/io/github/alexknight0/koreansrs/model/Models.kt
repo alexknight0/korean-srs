@@ -22,7 +22,6 @@ data class Settings(
     @SerialName("revert_threshold") val revertThreshold: Double = 14.0,
     @SerialName("day_start_hour") val dayStartHour: Int = 4,
     val timezone: String = "Australia/Brisbane",
-    @SerialName("lose_credit_for_all_words") val loseCreditForAllWords: Boolean = false,
     @SerialName("slow_replay_rate") val slowReplayRate: Double = 0.7,
 )
 
@@ -118,7 +117,7 @@ data class ReviewsRequest(val device: String, val events: List<Event>)
 @Serializable
 data class Rejected(val id: String, val reason: String = "")
 
-/** A card whose state changed on the server (answered, or given passive credit). */
+/** A card whose state changed on the server (answered or undone). */
 @Serializable
 data class ServerCard(
     val id: String,

@@ -40,7 +40,7 @@ https://korean-srs.alexknight0.workers.dev.
 
 | Path | What |
 | --- | --- |
-| `server/` | Worker: `src/index.js` routes, `auth.js` (Firebase / device / API token), `fsrs.js` (replay of the review log), `queue.js` (what to study now), `credit.js` (passive credit), `known.js` (known/learning rule), `hints.js` (confusability + hint), `sentences.js` (serve-time check, rotation), `vocab.js` (vocab API cache and outbox), `settings.js`, `store.js`; `migrations/`; `test/` (unit tests + `run.mjs` integration runner + `fixture.mjs` local Worker with fakes) |
+| `server/` | Worker: `src/index.js` routes, `auth.js` (Firebase / device / API token), `fsrs.js` (replay of the review log), `queue.js` (what to study now), `known.js` (known/learning rule), `hints.js` (confusability + hint), `sentences.js` (serve-time check, rotation), `vocab.js` (vocab API cache and outbox), `settings.js`, `store.js`; `migrations/`; `test/` (unit tests + `run.mjs` integration runner + `fixture.mjs` local Worker with fakes) |
 | `tools/` | `generate.mjs`, `gemini.mjs`, `kiwi-check.mjs`, `tts.mjs`, `usage.mjs`, `import_anki.py`, `import.mjs`, `smoke-vocab-write.mjs`, `make_icons.py`, `pre-commit` (stamps `docs/version.js`), `test/` |
 | `docs/` | the website (no build step): `index.html app.js api.js auth.js offline.js typein.js sw.js style.css manifest.webmanifest icons/ version.js`, tests in `docs/test` (node) and `docs/tests/test_site.py` (Playwright) |
 | `android/` | Gradle project, package `io.github.alexknight0.koreansrs`, label Malmun; `run.sh` builds, installs and starts it |
@@ -77,8 +77,9 @@ https://korean-srs.alexknight0.workers.dev.
   At most one extra not-known word is allowed when the target is hard to use naturally without it (the 삽 / 파다
   case); the extra is not stored as a collocation, it is only a note to the LLM, and the sentence's lemma list
   records it. Many sentences per word, served without repeats until the pool is used up.
-* **Credit rule**: a Good listening review also credits every other known word in the sentence (one passive Good
-  per card per app day). Again only hits the target unless the setting **`lose_credit_for_all_words`** is on.
+* **No shared credit**: as in Anki, a review only changes the card it was made for. The other words in a listening
+  sentence get no credit and no penalty (passive credit and the `lose_credit_for_all_words` setting were removed;
+  generated sentences have one learning word, so little is lost).
 * **Known/learning with hysteresis**: a word becomes `known` in the vocab API when both cards have stability
   >= 21 days (`known_threshold`); it goes back to `learning` only when either card drops below 14 days
   (`revert_threshold`). Introducing a word writes `learning` only when the vocab API has no status for it.
@@ -86,7 +87,7 @@ https://korean-srs.alexknight0.workers.dev.
 * **Review log is the source of truth**: clients send events (review or undo, with a client UUID and device time);
   the server stores them in `reviews` and replays them in `(at, arrival, id)` order through FSRS to get each
   card's state. Resending is harmless (same id = duplicate). This makes offline use, several devices and **undo**
-  simple: undo is an event that cancels an earlier one (and its passive credit).
+  simple: undo is an event that cancels an earlier one.
 * **Sync protocol**: `GET /sync/batch` returns the cards to study now (learning within a 20 min learn-ahead,
   reviews due before the app day ends, then new cards up to the limit) with button previews; the client answers
   locally, queues events and posts them in order to `POST /sync/reviews`; a new batch replaces the local queue

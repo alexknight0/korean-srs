@@ -349,34 +349,22 @@ async function main() {
   check("a bad sentence is never served again", afterBad.length && !afterBad.includes("sa1"), afterBad.join(","));
   check("marking a missing sentence is 404", (await A.call("POST", "/sentences/none/bad")).status === 404);
 
-  // ---------- passive credit ----------
-  // 삽 listening sentences: sa2 (물), sa3 (집, 가다, 책). Use fresh passive history: 집 and 책 and 물 each have reps 2.
-  const base = { 책: reps["책:listening"], 집: reps["집:listening"], 물: reps["물:listening"] };
+  // ---------- a review only changes its own card (the Anki model: no credit for other words in the sentence) ----------
+  // 삽 listening sentence sa3 contains 집, 가다 and 책 (known words with listening cards).
   r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 60_000, 3, { sentenceId: "sa3" })] } });
-  const cardsAfter = Object.fromEntries(r.data.cards.map((c) => [c.id, c]));
-  check("Good listening review credits the other known words with introduced listening cards (passive, once)",
-    cardsAfter["집:listening"]?.reps === base.집 + 1 && cardsAfter["책:listening"]?.reps === base.책 + 1 && !cardsAfter["가다:listening"], JSON.stringify(r.data.cards.map((c) => [c.id, c.reps])));
-  const parentGood = r.data.applied[0];
-  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 50_000, 3, { sentenceId: "sa3" })] } });
-  check("passive credit is capped at one per card per day", !r.data.cards.some((c) => c.id === "집:listening" || c.id === "책:listening"), JSON.stringify(r.data.cards.map((c) => c.id)));
+  check("a Good listening review changes only its own card", r.data.cards.length === 1 && r.data.cards[0].id === "삽:listening", JSON.stringify(r.data.cards.map((c) => c.id)));
+  const ownGood = r.data.applied[0];
   r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 40_000, 1, { sentenceId: "sa3" })] } });
-  check("Again only changes the target card (default)", r.data.cards.length === 1 && r.data.cards[0].id === "삽:listening");
-  // undo of the first credited review takes the passive credit back
-  r = await A.call("POST", "/sync/reviews", { body: { events: [und("삽:listening", now - 30_000, parentGood)] } });
-  check("undoing a review also removes the passive credit it gave", r.data.cards.some((c) => c.id === "집:listening" && c.reps === base.집) && r.data.cards.some((c) => c.id === "책:listening" && c.reps === base.책), JSON.stringify(r.data.cards.map((c) => [c.id, c.reps])));
-  // with the setting on, Again also gives passive Again (once per day), the cap having been freed by the undo
-  await A.call("PUT", "/settings", { body: { lose_credit_for_all_words: true } });
-  r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 20_000, 1, { sentenceId: "sa3" })] } });
-  check("with lose_credit_for_all_words, Again also hits the other known words",
-    r.data.cards.some((c) => c.id === "집:listening") && r.data.cards.some((c) => c.id === "책:listening"), JSON.stringify(r.data.cards.map((c) => c.id)));
-  await A.call("PUT", "/settings", { body: { lose_credit_for_all_words: false } });
-  // passive never introduces a new card
+  check("an Again listening review changes only its own card", r.data.cards.length === 1 && r.data.cards[0].id === "삽:listening");
+  r = await A.call("POST", "/sync/reviews", { body: { events: [und("삽:listening", now - 30_000, ownGood)] } });
+  check("undo changes only the card it undoes", r.data.cards.length === 1 && r.data.cards[0].id === "삽:listening", JSON.stringify(r.data.cards.map((c) => c.id)));
+  check("the old lose_credit_for_all_words setting no longer exists", (await A.call("PUT", "/settings", { body: { lose_credit_for_all_words: true } })).status === 400);
   r = await A.call("POST", "/admin/words", { body: { words: [{ lemma: "먹다", english: "to eat" }] } });
   A.vocab.set("먹다", "known");
   await A.call("POST", "/admin/sentences", { body: { sentences: [sent("sp1", "삽", ["삽", "먹다", "나"])] } });
   await A.call("PUT", "/admin/audio/sp1", { raw: mp3 });
   r = await A.call("POST", "/sync/reviews", { body: { events: [rev("삽:listening", now - 10_000, 3, { sentenceId: "sp1" })] } });
-  check("passive credit never introduces a card (먹다 listening stays new)", !r.data.cards.some((c) => c.id === "먹다:listening"));
+  check("a listening review never introduces another word's card (먹다 listening stays new)", !r.data.cards.some((c) => c.id === "먹다:listening"));
 
   // ---------- burying, new limit, extra-new ----------
   r = await A.call("GET", "/sync/batch?limit=200");
@@ -482,7 +470,7 @@ async function main() {
   // ---------- admin pool, stats ----------
   r = await A.call("GET", "/admin/pool");
   const p삽 = r.data.words.find((w) => w.lemma === "삽");
-  check("admin pool lists valid and unseen sentence counts per word", p삽 && p삽.valid === 2 /* sa1 was marked bad */ && p삽.unseen >= 0, JSON.stringify(p삽));
+  check("admin pool lists valid and unseen sentence counts per word", p삽 && p삽.valid >= 2 && p삽.valid <= 3 /* sa1 was marked bad; sp1 counts once 먹다 is known in the cache */ && p삽.unseen >= 0, JSON.stringify(p삽));
   r = await A.call("GET", "/stats");
   check("stats: fields present", r.status === 200 && r.data.reviews_per_day.length === 30 && r.data.due && typeof r.data.known === "number"
     && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));

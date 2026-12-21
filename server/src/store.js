@@ -4,14 +4,13 @@ import { HttpError } from "./http.js";
 import { replay, preview } from "./fsrs.js";
 import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
-import { passiveCredits } from "./credit.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
 import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, refreshCache } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
-const ID_RE = /^[A-Za-z0-9._:-]{1,80}$/; // no '~': server-made passive/undo ids contain it
+const ID_RE = /^[A-Za-z0-9._:-]{1,80}$/; // no '~'
 
 export const cardId = (lemma, kind) => `${lemma}:${kind}`;
 const parseCardId = (id) => { const i = id.lastIndexOf(":"); return { lemma: id.slice(0, i), kind: id.slice(i + 1) }; };
@@ -111,34 +110,10 @@ export async function submitEvents(env, rawEvents, device, settings) {
     applied.push(e.id);
     affected.add(e.cardId);
 
-    if (e.kind === "undo") {
-      // Undoing a review also takes back the passive credit it handed out.
-      const target = await q(db, "SELECT kind FROM reviews WHERE id = ?1", e.undoes).first();
-      if (target?.kind === "review") {
-        const prefix = `${e.undoes}~p~`;
-        const passives = await rowsOf(q(db, `SELECT id, card_id FROM reviews WHERE kind = 'passive' AND substr(id, 1, length(?1)) = ?1
-          AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = reviews.id)`, prefix));
-        for (const p of passives) {
-          await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, received_at)
-            VALUES (?1, ?2, 'undo', NULL, ?3, ?4, ?5, ?6)`, `${e.id}~u~${p.id}`, p.card_id, e.at, p.id, device ?? null, now).run();
-          affected.add(p.card_id);
-        }
-      }
-      continue;
-    }
+    if (e.kind === "undo") continue;
 
     if (card.kind === "listening" && e.sentenceId) {
       await recordSeen(db, card.lemma, e.sentenceId, e.at);
-      // A review whose undo already arrived (offline, out of order) hands out no credit.
-      const undone = await q(db, "SELECT 1 AS x FROM reviews WHERE kind = 'undo' AND undoes = ?1", e.id).first();
-      if (!undone) {
-        for (const c of await creditEvents(db, e, card, statuses, settings)) {
-          const pid = `${e.id}~p~${c.lemma}`;
-          await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, device, sentence_id, received_at)
-            VALUES (?1, ?2, 'passive', ?3, ?4, ?5, ?6, ?7)`, pid, cardId(c.lemma, "listening"), c.rating, e.at, device ?? null, e.sentenceId, now).run();
-          affected.add(cardId(c.lemma, "listening"));
-        }
-      }
     }
   }
 
@@ -155,27 +130,6 @@ async function recordSeen(db, lemma, sentenceId, at) {
   const cur = (await q(db, "SELECT MAX(cycle) AS c FROM sentence_seen WHERE lemma = ?1", lemma).first())?.c ?? 1;
   const dup = await q(db, "SELECT 1 AS x FROM sentence_seen WHERE lemma = ?1 AND cycle = ?2 AND sentence_id = ?3", lemma, cur, sentenceId).first();
   await q(db, "INSERT INTO sentence_seen (lemma, sentence_id, cycle, at) VALUES (?1, ?2, ?3, ?4)", lemma, sentenceId, dup ? cur + 1 : cur, at).run();
-}
-
-async function creditEvents(db, e, card, statuses, settings) {
-  const s = await q(db, "SELECT lemmas FROM sentences WHERE id = ?1", e.sentenceId).first();
-  if (!s) return [];
-  const lemmas = JSON.parse(s.lemmas);
-  const others = new Map();
-  const day = dayKey(e.at, settings);
-  for (const lemma of new Set(lemmas)) {
-    if (lemma === card.lemma) continue;
-    const lc = await q(db, "SELECT state FROM cards WHERE id = ?1", cardId(lemma, "listening")).first();
-    if (!lc) continue;
-    const passives = await rowsOf(q(db, `SELECT at FROM reviews r WHERE card_id = ?1 AND kind = 'passive'
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, cardId(lemma, "listening")));
-    others.set(lemma, {
-      introduced: lc.state !== 0,
-      known: statuses.get(lemma) === "known",
-      passiveToday: passives.some((p) => dayKey(p.at, settings) === day),
-    });
-  }
-  return passiveCredits({ rating: e.rating, targetLemma: card.lemma, sentenceLemmas: lemmas, others, settings });
 }
 
 /** Marks words active, runs the known/learning decision for each, queues status writes. */

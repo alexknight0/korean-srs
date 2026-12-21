@@ -35,7 +35,6 @@ class ApiContractTest {
         assertNull(li.localDue, "localDue is local only")
         assertEquals(4, b.settings.dayStartHour) // fixture keeps the default 04:00
         assertEquals(listOf("1m", "10m"), b.settings.learningSteps)
-        assertFalse(b.settings.loseCreditForAllWords)
         assertEquals(0.7, b.settings.slowReplayRate)
     }
 
@@ -69,7 +68,7 @@ class ApiContractTest {
         val o = Json.parseToJsonElement(MalmunJson.encodeToString(Settings.serializer(), Settings())).jsonObject
         assertEquals(
             setOf("learning_steps", "new_per_day", "extra_new_step", "desired_retention", "known_threshold", "revert_threshold",
-                "day_start_hour", "timezone", "lose_credit_for_all_words", "slow_replay_rate"),
+                "day_start_hour", "timezone", "slow_replay_rate"),
             o.keys,
         )
     }

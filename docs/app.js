@@ -430,7 +430,6 @@ const FIELDS = [
   ["day_start_hour", "Day starts at (hour, 0-12)", "int", ""],
   ["timezone", "Time zone", "text", "e.g. Australia/Brisbane"],
   ["slow_replay_rate", "Slow replay speed", "float", "0.3-1"],
-  ["lose_credit_for_all_words", "An Again on a sentence also takes credit from its other known words", "bool", "Off by default: Good gives them credit, Again does not take it."],
 ];
 
 async function renderSettings() {

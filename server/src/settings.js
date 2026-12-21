@@ -9,7 +9,6 @@ export const DEFAULTS = {
   revert_threshold: 14,      // known drops back to learning when EITHER card falls below this
   day_start_hour: 4,
   timezone: "Australia/Brisbane",
-  lose_credit_for_all_words: false,
   slow_replay_rate: 0.7,
 };
 
@@ -22,7 +21,6 @@ const CHECKS = {
   revert_threshold: (v) => typeof v === "number" && v > 0 && v <= 3650,
   day_start_hour: (v) => Number.isInteger(v) && v >= 0 && v <= 12,
   timezone: (v) => { try { new Intl.DateTimeFormat("en", { timeZone: v }); return typeof v === "string"; } catch { return false; } },
-  lose_credit_for_all_words: (v) => typeof v === "boolean",
   slow_replay_rate: (v) => typeof v === "number" && v >= 0.3 && v <= 1,
 };
 
