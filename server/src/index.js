@@ -4,11 +4,11 @@
 import { AuthError, DEVICE_PREFIX, authenticate, sha256Hex } from "./auth.js";
 import { HttpError, corsHeaders, decodeLemma, json, readJson } from "./http.js";
 import { getSettings, putSettings } from "./settings.js";
-import { checkShape } from "./sentences.js";
+import { checkShape, checkWords } from "./sentences.js";
 import {
   addExtraNew, buildBatch, markBad, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
 } from "./store.js";
-import { flushOutbox, knownSetFrom, loadStatuses, refreshCache } from "./vocab.js";
+import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
 
 export default {
@@ -38,7 +38,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/],
 ];
 
 function requireToken(identity) {
@@ -88,6 +88,14 @@ async function route(request, env, url, cors, identity) {
     return json(m[2] === "unsuspend" ? await unsuspendWord(env, lemma) : await suspendWord(env, lemma, m[2] === "known" ? "known" : "ignored"), 200, cors);
   }
 
+  if ((m = pathname.match(/^\/words\/([^/]+)\/state$/)) && method === "POST") {
+    const lemma = decodeLemma(m[1]);
+    if (lemma.length > 60) throw new HttpError(400, "bad lemma");
+    const body = await readJson(request);
+    if (!WORD_STATUSES.includes(body.status)) throw new HttpError(400, `status must be one of ${WORD_STATUSES.join(", ")}`);
+    return json(await setWordState(env, lemma, body.status, HttpError), 200, cors);
+  }
+
   if ((m = pathname.match(/^\/audio\/([^/]+)$/)) && method === "GET") {
     return await serveAudio(request, env, decodeURIComponent(m[1]), cors);
   }
@@ -129,6 +137,15 @@ async function route(request, env, url, cors, identity) {
       const body = await readJson(request);
       return json(await upsertWords(db, body.words), 200, cors);
     }
+    if (pathname === "/admin/sentences" && method === "GET") {
+      if (url.searchParams.get("missing") !== "words") throw new HttpError(400, "missing must be words");
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), 500);
+      const { results } = await db.prepare("SELECT id, lemma, ko, lemmas, extras FROM sentences WHERE words IS NULL AND status = 'active' ORDER BY id LIMIT ?1").bind(limit).all();
+      return json({ sentences: results.map((r) => ({ ...r, lemmas: JSON.parse(r.lemmas), extras: JSON.parse(r.extras) })) }, 200, cors);
+    }
+    if (pathname === "/admin/sentence-words" && method === "POST") {
+      return json(await setSentenceWords(db, (await readJson(request, 2_000_000)).items), 200, cors);
+    }
     if (pathname === "/admin/sentences" && method === "POST") {
       const body = await readJson(request, 5_000_000);
       return json(await addSentences(db, body.sentences), 200, cors);
@@ -158,6 +175,22 @@ async function route(request, env, url, cors, identity) {
   throw new HttpError(404, "not found");
 }
 
+/** items: [{id, words}] - bulk set the word data of existing sentences. */
+async function setSentenceWords(db, items) {
+  if (!Array.isArray(items) || !items.length || items.length > 200) throw new HttpError(400, "items must be a list of 1-200");
+  const stmts = [];
+  for (const it of items) {
+    if (!it || typeof it.id !== "string") throw new HttpError(400, "each item needs an id");
+    const row = await db.prepare("SELECT ko FROM sentences WHERE id = ?1").bind(it.id).first();
+    if (!row) throw new HttpError(404, `no such sentence ${it.id}`);
+    const err = checkWords(it.words, row.ko);
+    if (err) throw new HttpError(400, `${it.id}: ${err}`);
+    stmts.push(db.prepare("UPDATE sentences SET words = ?2 WHERE id = ?1").bind(it.id, JSON.stringify(it.words)));
+  }
+  await db.batch(stmts);
+  return { updated: stmts.length };
+}
+
 async function addSentences(db, list) {
   if (!Array.isArray(list) || !list.length || list.length > 200) throw new HttpError(400, "sentences must be a list of 1-200");
   const now = Date.now();
@@ -168,9 +201,10 @@ async function addSentences(db, list) {
     if (err) throw new HttpError(400, err);
     const id = typeof s.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(s.id) ? s.id : `s${hashString(s.lemma + s.ko).toString(36)}${hashString(s.ko + s.lemma).toString(36)}`;
     ids.push(id);
-    stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-      ON CONFLICT (id) DO UPDATE SET ko = excluded.ko, en = excluded.en, lemmas = excluded.lemmas, extras = excluded.extras, voice = excluded.voice`)
-      .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now));
+    stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at, words) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+      ON CONFLICT (id) DO UPDATE SET ko = excluded.ko, en = excluded.en, lemmas = excluded.lemmas, extras = excluded.extras, voice = excluded.voice,
+        words = excluded.words`)
+      .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now, s.words ? JSON.stringify(s.words) : null));
   }
   await db.batch(stmts);
   return { stored: ids.length, ids };

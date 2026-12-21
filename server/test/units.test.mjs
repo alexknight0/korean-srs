@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { replay, preview, sortEvents } from "../src/fsrs.js";
 import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
-import { validateForServe, pick, checkShape } from "../src/sentences.js";
+import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
+import { stateOf } from "../src/vocab.js";
+import { wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
 
@@ -185,4 +187,39 @@ test("queue: a kind filter keeps only that kind and does not bury siblings", () 
   assert.deepEqual(l.review.map((c) => c.id).sort(), ["a:listening", "b:listening"]);
   const s = buildQueue({ ...base, kind: "spelling" });
   assert.deepEqual(s.review.map((c) => c.id).sort(), ["a:spelling", "b:spelling"]);
+});
+
+test("stateOf: ignored, known, probable (known via reviews), learning, unknown", () => {
+  assert.equal(stateOf(undefined), "unknown");
+  assert.equal(stateOf({ status: "ignored", via: "explicit" }), "ignored");
+  assert.equal(stateOf({ status: "known", via: "explicit" }), "known");
+  assert.equal(stateOf({ status: "known", via: "family" }), "known");
+  assert.equal(stateOf({ status: "known", via: "reviews" }), "probable");
+  assert.equal(stateOf({ status: "learning", via: "explicit" }), "learning");
+});
+
+test("checkWords: offsets must lie inside ko; shape and size are checked", () => {
+  const ok = { segs: [[0, 2, "책"]], glosses: { 책: { en: "book" } } };
+  assert.equal(checkWords(ok, "책을 보다"), null);
+  assert.match(checkWords({ ...ok, segs: [[0, 9, "책"]] }, "책을"), /inside ko/);
+  assert.match(checkWords({ ...ok, segs: [[2, 2, "책"]] }, "책을 보다"), /inside ko/);
+  assert.match(checkWords({ ...ok, segs: [[0, 2]] }, "책을 보다"), /entries/);
+  assert.match(checkWords({ segs: [], glosses: { x: { en: "y".repeat(5000) } } }, "책"), /bytes/);
+  assert.match(checkWords({ segs: [] }, "책"), /glosses/);
+  assert.equal(checkShape({ lemma: "책", ko: "책을 보다", en: "x", lemmas: ["책"], words: ok }), null);
+  assert.match(checkShape({ lemma: "책", ko: "책", en: "x", lemmas: ["책"], words: { segs: [[0, 5, "책"]], glosses: {} } }), /inside ko/);
+});
+
+test("wordsPrompt adds segs and per-word state, and nothing for sentences without words", () => {
+  const raw = JSON.stringify({ segs: [[0, 2, "책"], [3, 5, "보다"]], glosses: { 책: { en: "book", hanja: [{ sp: "冊", ch: [] }] } } });
+  const vocab = new Map([["책", { status: "known", via: "reviews" }], ["보다", { status: "learning", via: "explicit" }]]);
+  const p = wordsPrompt(raw, vocab);
+  assert.deepEqual(p.segs, [[0, 2, "책"], [3, 5, "보다"]]);
+  assert.equal(p.words["책"].state, "probable");
+  assert.equal(p.words["책"].hanja[0].sp, "冊");
+  assert.equal(p.words["보다"].state, "learning");
+  assert.equal(p.words["보다"].en, "");
+  assert.deepEqual(wordsPrompt(null, vocab), {});
+  assert.deepEqual(wordsPrompt("not json", vocab), {});
+  assert.equal(wordsPrompt(raw, new Map()).words["책"].state, "unknown");
 });

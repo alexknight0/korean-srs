@@ -2,7 +2,7 @@
 // 6 words, their sentences and tiny silent mp3s, then prints one line `READY {json}` and keeps running.
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
-// POST /vocab-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
+// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), GET /vocab-delays. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as netServer } from "node:net";
@@ -34,7 +34,12 @@ const jwks = createServer((req, res) => { res.setHeader("Content-Type", "applica
 
 // Fake vocab API: status per lemma, records every call.
 const vocab = { rows: new Map(), ver: 1, calls: [] };
-const setVocab = (lemma, status) => { vocab.ver++; vocab.rows.set(lemma, { status, ver: vocab.ver }); };
+vocab.set = (lemma, status, via = "explicit", probable = false) => { vocab.ver++; vocab.rows.set(lemma, { status, via, probable: !!probable, ver: vocab.ver }); };
+  // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
+vocab.setProbable = (lemma) => { vocab.ver++; vocab.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: vocab.ver }); };
+vocab.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
+vocab.delays = [];
+vocab.failPut = false;
 const vocabPort = await freePort();
 createServer((req, res) => {
   const url = new URL(req.url, "http://x");
@@ -45,11 +50,31 @@ createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.method === "GET" && url.pathname === "/effective") {
       const since = url.searchParams.get("since");
-      const rows = [...vocab.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since))).map(([lemma, r]) => ({ lemma, status: r.status, via: "explicit" }));
+      const rows = [...vocab.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
+        .map(([lemma, r]) => ({ lemma, ...vocab.view(r) }));
       return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: vocab.ver, rules: 1 }));
     }
+    const delay = url.pathname.match(/^\/words\/(.+)\/delay$/);
+    if (req.method === "POST" && delay) {
+      const lemma = decodeURIComponent(delay[1]);
+      const r = vocab.rows.get(lemma);
+      vocab.delays.push(lemma);
+      if (r?.probable) { r.probable = false; r.ver = ++vocab.ver; return res.end(JSON.stringify({ lemma, group: lemma, required_days: 120, previous: 60, delayed: true, qualifies: false })); }
+      return res.end(JSON.stringify({ lemma, group: lemma, required_days: 60, previous: 60, delayed: false, qualifies: false }));
+    }
+    const one = url.pathname.match(/^\/words\/([^/]+)$/);
+    if (req.method === "GET" && one) {
+      const lemma = decodeURIComponent(one[1]);
+      const r = vocab.rows.get(lemma);
+      return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? vocab.view(r) : { status: "unknown", via: "none" }) }));
+    }
     const m = url.pathname.match(/^\/words\/(.+)$/);
-    if (req.method === "PUT" && m) { setVocab(decodeURIComponent(m[1]), JSON.parse(body).status); return res.end(JSON.stringify({ applied: true })); }
+    if (req.method === "PUT" && m) {
+      if (vocab.failPut) { res.statusCode = 500; return res.end("{}"); }
+      const b = JSON.parse(body);
+      vocab.set(decodeURIComponent(m[1]), b.status, "explicit", b.status === "learning" && vocab.rows.get(decodeURIComponent(m[1]))?.probable);
+      return res.end(JSON.stringify({ applied: true }));
+    }
     res.statusCode = 404; res.end("{}");
   });
 }).listen(vocabPort, "127.0.0.1");
@@ -89,15 +114,18 @@ const call = async (method, path, body, raw) => {
 const known = ["나", "있다", "좋다", "책", "집", "물", "가다", "먹다"];
 const words = [["삽", "shovel"], ["파다", "to dig"], ["고르다", "to choose, pick"], ["선택하다", "to choose (formal)"], ["사과", "apple"], ["배", "pear"],
   ["달", "moon"], ["별", "star"], ["책상", "desk"], ["의자", "chair"]]; // the last four only have new spelling cards
-for (const w of known) setVocab(w, "known");
-for (const [w] of words.slice(0, 6)) setVocab(w, "learning");
+for (const w of known) vocab.set(w, "known");
+for (const [w] of words.slice(0, 6)) vocab.set(w, "learning");
 await call("POST", "/admin/words", { words: words.map(([lemma, english]) => ({ lemma, english, origin: `${lemma} 어원`, deck: "fixture" })) });
-const sent = (id, lemma, others) => ({ id, lemma, ko: `${lemma} 문장 ${id}`, en: `sentence ${id}`, lemmas: [lemma, ...others], voice: "Leda" });
+const sent = (id, lemma, others, extra = {}) => ({ id, lemma, ko: `${lemma} 문장 ${id}`, en: `sentence ${id}`, lemmas: [lemma, ...others], voice: "Leda", ...extra });
+// Word data for two sentences only (the rest have none, like old rows): 책을 = lemma 책 with its particle; 선택하다 has hanja.
+const WORDS_SG2 = { segs: [[0, 2, "책"], [3, 6, "고르다"]], glosses: { 책: { en: "book", hanja: [{ sp: "冊", ch: [["冊", "책", "book"]] }] }, 고르다: { en: "to choose; to pick" } } };
+const WORDS_SS1 = { segs: [[0, 4, "선택하다"]], glosses: { 선택하다: { en: "to choose", hanja: [{ sp: "選擇", ch: [["選", "선", "choose"], ["擇", "택", "pick"]] }] } } };
 const sentences = [
   sent("sa1", "삽", ["나", "책"]), sent("sa2", "삽", ["나", "물"]), sent("sa3", "삽", ["집", "가다"]),
   sent("sp1", "파다", ["나", "물"]), sent("sp2", "파다", ["집", "책"]), sent("sp3", "파다", ["먹다"]),
-  sent("sg1", "고르다", ["나", "있다"]), sent("sg2", "고르다", ["책", "좋다"]), sent("sg3", "고르다", ["물"]),
-  sent("ss1", "선택하다", ["나"]), sent("sn1", "사과", ["먹다"]), sent("sb1", "배", ["먹다"]),
+  sent("sg1", "고르다", ["나", "있다"]), sent("sg2", "고르다", ["책", "좋다"], { ko: "책을 고르다 문장 sg2", words: WORDS_SG2 }), sent("sg3", "고르다", ["물"]),
+  sent("ss1", "선택하다", ["나"], { words: WORDS_SS1 }), sent("sn1", "사과", ["먹다"]), sent("sb1", "배", ["먹다"]),
 ];
 await call("POST", "/admin/sentences", { sentences });
 for (const s of sentences) await call("PUT", `/admin/audio/${s.id}`, null, mp3);
@@ -115,7 +143,9 @@ vocab.calls.length = 0;
 const ctl = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/vocab-calls") return res.end(JSON.stringify(vocab.calls));
-  if (req.url === "/vocab-reset") { vocab.calls.length = 0; return res.end("{}"); }
+  if (req.url.startsWith("/vocab-probable/")) { vocab.setProbable(decodeURIComponent(req.url.slice(16))); return res.end("{}"); } // known by reviews
+  if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
+  if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }
   if (req.url === "/token") return res.end(JSON.stringify({ token: firebaseToken() }));
   res.statusCode = 404; res.end("{}");
 });

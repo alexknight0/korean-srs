@@ -6,7 +6,7 @@ import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
-import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, refreshCache } from "./vocab.js";
+import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
@@ -185,12 +185,28 @@ async function todayState(db, settings, now) {
   return { reviewedToday, extra, day, start };
 }
 
+/** segs + per-word gloss/hanja/state for a listening prompt; nothing for sentences without `words`. State
+ *  comes from the vocab cache at serve time, it is never stored with the sentence. */
+export function wordsPrompt(raw, vocab) {
+  if (!raw) return {};
+  let w;
+  try { w = JSON.parse(raw); } catch { return {}; }
+  if (!w || !Array.isArray(w.segs)) return {};
+  const words = {};
+  for (const lemma of new Set(w.segs.map((g) => g[2]))) {
+    const g = w.glosses?.[lemma] ?? {};
+    words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], state: stateOf(vocab.get(lemma)) };
+  }
+  return { segs: w.segs, words };
+}
+
 export async function buildBatch(env, settings, limit = 30, kind = null) {
   const db = env.DB;
   const now = Date.now();
   await refreshCache(env);
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
-  const statuses = await loadStatuses(db);
+  const vocab = await loadVocab(db);
+  const statuses = statusesOf(vocab);
   const known = knownSetFrom(statuses);
   const rows = await rowsOf(db.prepare(`SELECT c.*, w.state AS word_state, w.english, w.origin, w.created_at AS word_created
     FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.created_at, w.lemma`));
@@ -216,8 +232,10 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
       const { seen, lastId } = await seenFor(db, c.lemma);
       const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`)));
       if (!picked) continue;
-      const full = await q(db, "SELECT id, ko, en FROM sentences WHERE id = ?1", picked.sentence.id).first();
-      out.push({ ...base, prompt: { sentenceId: full.id, audioUrl: `/audio/${encodeURIComponent(full.id)}`, ko: full.ko, en: full.en, lemma: c.lemma, word: c.english, origin: c.origin } });
+      const full = await q(db, "SELECT id, ko, en, words FROM sentences WHERE id = ?1", picked.sentence.id).first();
+      const prompt = { sentenceId: full.id, audioUrl: `/audio/${encodeURIComponent(full.id)}`, ko: full.ko, en: full.en, lemma: c.lemma, word: c.english, origin: c.origin };
+      Object.assign(prompt, wordsPrompt(full.words, vocab));
+      out.push({ ...base, prompt });
     }
   }
   return {

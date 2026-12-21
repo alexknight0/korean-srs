@@ -51,7 +51,12 @@ const jwks = createServer((req, res) => { res.setHeader("Content-Type", "applica
 // ---------- fake vocab API ----------
 function makeVocab() {
   const v = { rows: new Map(), ver: 1, calls: [], port: 0 };
-  v.set = (lemma, status) => { v.ver++; v.rows.set(lemma, { status, ver: v.ver }); };
+  v.set = (lemma, status, via = "explicit", probable = false) => { v.ver++; v.rows.set(lemma, { status, via, probable: !!probable, ver: v.ver }); };
+  // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
+  v.setProbable = (lemma) => { v.ver++; v.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: v.ver }); };
+  v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
+  v.delays = [];
+  v.failPut = false;
   v.puts = () => v.calls.filter((c) => c.method === "PUT");
   v.server = createServer((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -63,13 +68,28 @@ function makeVocab() {
       if (req.method === "GET" && url.pathname === "/effective") {
         const since = url.searchParams.get("since");
         const rows = [...v.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
-          .map(([lemma, r]) => ({ lemma, status: r.status, via: "explicit" }));
+          .map(([lemma, r]) => ({ lemma, ...v.view(r) }));
         return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: v.ver, rules: 1 }));
+      }
+      const delay = url.pathname.match(/^\/words\/(.+)\/delay$/);
+      if (req.method === "POST" && delay) {
+        const lemma = decodeURIComponent(delay[1]);
+        const r = v.rows.get(lemma);
+        v.delays.push(lemma);
+        if (r?.probable) { r.probable = false; r.ver = ++v.ver; return res.end(JSON.stringify({ lemma, group: lemma, required_days: 120, previous: 60, delayed: true, qualifies: false })); }
+        return res.end(JSON.stringify({ lemma, group: lemma, required_days: 60, previous: 60, delayed: false, qualifies: false }));
+      }
+      const one = url.pathname.match(/^\/words\/([^/]+)$/);
+      if (req.method === "GET" && one) {
+        const lemma = decodeURIComponent(one[1]);
+        const r = v.rows.get(lemma);
+        return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? v.view(r) : { status: "unknown", via: "none" }) }));
       }
       const m = url.pathname.match(/^\/words\/(.+)$/);
       if (req.method === "PUT" && m) {
+        if (v.failPut) { res.statusCode = 500; return res.end("{}"); }
         const b = JSON.parse(body);
-        v.set(decodeURIComponent(m[1]), b.status);
+        v.set(decodeURIComponent(m[1]), b.status, "explicit", b.status === "learning" && v.rows.get(decodeURIComponent(m[1]))?.probable);
         return res.end(JSON.stringify({ applied: true }));
       }
       res.statusCode = 404; res.end("{}");
@@ -478,8 +498,76 @@ async function main() {
     && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));
   check("stats: today's reviews are counted", r.data.reviews_per_day.at(-1).reviews > 5);
 
+  // ---------- word popup: segs/words in the prompt, POST /words/:lemma/state ----------
+  const sn1Words = { segs: [[0, 3, "사과"], [4, 6, "먹다"]], glosses: { 사과: { en: "apple", hanja: [{ sp: "沙果", ch: [["沙", "사", "sand"], ["果", "과", "fruit"]] }] }, 먹다: { en: "to eat" } } };
+  check("admin sentence-words rejects offsets outside ko", (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 99, "사과"]], glosses: {} } }] } })).status === 400);
+  check("admin sentence-words rejects a bad shape and an unknown id",
+    (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 3]], glosses: {} } }] } })).status === 400
+    && (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "nope", words: sn1Words }] } })).status === 404);
+  check("admin sentence-words needs the API token", (await A.call("POST", "/admin/sentence-words", { token: dev1.token, body: { items: [{ id: "sn1", words: sn1Words }] } })).status === 403);
+  r = await A.call("GET", "/admin/sentences?missing=words&limit=50");
+  check("admin lists sentences missing words", r.status === 200 && r.data.sentences.some((x) => x.id === "sn1" && x.lemmas.includes("사과") && Array.isArray(x.extras)), JSON.stringify(r.data).slice(0, 200));
+  r = await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: sn1Words }] } });
+  check("admin sentence-words stores words", r.status === 200 && r.data.updated === 1, JSON.stringify(r.data));
+  check("a sentence with words is no longer listed as missing", !(await A.call("GET", "/admin/sentences?missing=words")).data.sentences.some((x) => x.id === "sn1"));
+  check("sentences are rejected when words is over 4 KB", (await A.call("POST", "/admin/sentences", { body: { sentences: [{ ...sent("big", "삽", ["삽"]), words: { segs: [], glosses: { x: { en: "y".repeat(5000) } } } }] } })).status === 400);
+
+  A.vocab.set("사과", "learning");
+  A.vocab.set("먹다", "known");
+  A.vocab.setProbable("파다"); // known by reviews only
+  await A.call("POST", "/admin/vocab-refresh");
+  r = await A.call("GET", "/sync/batch?limit=200&kind=listening", { token: dev1.token });
+  const wc = r.data.cards.find((c) => c.id === "사과:listening");
+  check("the listening prompt carries segs and per-word gloss, hanja and state",
+    wc && JSON.stringify(wc.prompt.segs) === JSON.stringify(sn1Words.segs) && wc.prompt.words["사과"].en === "apple" && wc.prompt.words["사과"].hanja[0].sp === "沙果"
+    && wc.prompt.words["사과"].state === "learning" && wc.prompt.words["먹다"].state === "known", JSON.stringify(wc?.prompt));
+  const sa = r.data.cards.find((c) => c.kind === "listening" && c.prompt.sentenceId !== "sn1");
+  check("a listening prompt without words has no segs or words", sa && !("segs" in sa.prompt) && !("words" in sa.prompt), JSON.stringify(sa?.prompt));
+
+  const state = (lemma, status, opts = {}) => A.call("POST", `/words/${encodeURIComponent(lemma)}/state`, { body: { status }, ...opts });
+  A.vocab.calls.length = 0; A.vocab.delays.length = 0;
+  r = await state("사과", "known");
+  check("state known: PUTs the fake API and updates the cache", r.status === 200 && r.data.state === "known" && A.vocab.puts().length === 1
+    && A.vocab.puts()[0].path === `/words/${encodeURIComponent("사과")}` && A.vocab.puts()[0].body.status === "known" && A.vocab.puts()[0].body.source === "korean-srs", JSON.stringify([r.data, A.vocab.calls]));
+  check("state known on a learning word does not call delay", A.vocab.delays.length === 0 && r.data.delay === null);
+  r = await A.call("GET", "/sync/batch?limit=200&kind=listening");
+  check("the next batch shows the new state", r.data.cards.find((c) => c.id === "사과:listening")?.prompt.words["사과"].state === "known");
+  r = await state("사과", "unknown");
+  check("state unknown is a PUT of status unknown and removes the cache row", r.status === 200 && r.data.state === "unknown" && A.vocab.puts().at(-1).body.status === "unknown", JSON.stringify(r.data));
+  check("explicit known -> learning does not call delay", (await state("사과", "known")).status === 200 && (await state("사과", "learning")).data.state === "learning" && A.vocab.delays.length === 0);
+  check("unknown -> learning does not call delay", (await state("사과", "unknown")).status === 200 && (await state("사과", "learning")).data.delay === null && A.vocab.delays.length === 0);
+  r = await A.call("GET", "/sync/batch?limit=200&kind=listening");
+  A.vocab.set("먹다", "known");
+  A.vocab.setProbable("먹다");
+  await A.call("POST", "/admin/vocab-refresh");
+  r = await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: sn1Words }] } });
+  r = await A.call("GET", "/sync/batch?limit=200&kind=listening");
+  check("a probably-known word has state probable", r.data.cards.find((c) => c.id === "사과:listening")?.prompt.words["먹다"].state === "probable", JSON.stringify(r.data.cards.find((c) => c.id === "사과:listening")?.prompt.words));
+  A.vocab.delays.length = 0;
+  r = await state("먹다", "learning", { token: dev1.token });
+  check("probable -> learning calls delay once (device token) and returns the days",
+    r.status === 200 && A.vocab.delays.length === 1 && r.data.delay.required_days === 120 && r.data.delay.previous === 60 && r.data.delay.delayed === true && r.data.state === "learning", JSON.stringify([r.data, A.vocab.delays]));
+  r = await A.call("GET", "/admin/vocab-snapshot");
+  check("after the delay the Worker cache holds the word as learning (not known)", r.data.learning.includes("먹다") && !r.data.known.includes("먹다"), JSON.stringify(r.data.learning));
+
+  A.vocab.calls.length = 0;
+  check("state: bad status is 400", (await state("사과", "ignored")).status === 400 && (await A.call("POST", "/words/x/state", { body: {} })).status === 400);
+  const bl1 = await state("a".repeat(61), "known"), bl2 = await A.call("POST", "/words/%00/state", { body: { status: "known" } });
+  check("state: bad lemma is 400", bl1.status === 400 && bl2.status === 400, `${bl1.status} ${bl2.status} ${JSON.stringify(A.vocab.calls)}`);
+  check("state: no token is 401", (await state("사과", "known", { token: null })).status === 401);
+  check("state: a made-up device token is 401", (await state("사과", "known", { token: "mlm_" + "x".repeat(43) })).status === 401);
+  check("state: bad input never reaches the fake vocab API", A.vocab.puts().length === 0);
+  r = await A.call("GET", "/admin/vocab-snapshot");
+  const learnBefore = JSON.stringify(r.data.learning);
+  A.vocab.failPut = true;
+  r = await state("사과", "known");
+  A.vocab.failPut = false;
+  check("state: vocab API failure is 502 and the cache does not change", r.status === 502 && JSON.stringify((await A.call("GET", "/admin/vocab-snapshot")).data.learning) === learnBefore, JSON.stringify(r.data));
+  r = await B.call("POST", `/words/${encodeURIComponent("사과")}/state`, { body: { status: "known" } });
+  check("state with VOCAB_WRITE off is a dry answer: no PUT, no cache change", r.status === 200 && r.data.dry === true && r.data.applied === false && B.vocab.puts().length === 0, JSON.stringify(r.data));
+
   // ---------- real vocab API is never contacted ----------
-  check("every vocab call in the test went to the fake", A.vocab.calls.length > 5 && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }
 
 try {

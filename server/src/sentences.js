@@ -24,6 +24,30 @@ export function checkShape(s) {
     if (s.extras.length > MAX_EXTRAS) return `extras may hold at most ${MAX_EXTRAS} word`;
     if (!s.extras.every((x) => s.lemmas.includes(x))) return "extras must also appear in lemmas";
   }
+  if (s.words !== undefined && s.words !== null) {
+    const err = checkWords(s.words, s.ko);
+    if (err) return err;
+  }
+  return null;
+}
+
+export const MAX_WORDS_BYTES = 4096;
+
+/** Checks the optional `words` of a sentence: {segs: [[a, b, lemma], ...], glosses: {lemma: {en, hanja?}}}.
+ *  a and b are UTF-16 offsets into `ko` (b exclusive). Returns an error string or null. */
+export function checkWords(w, ko) {
+  if (!w || typeof w !== "object" || Array.isArray(w)) return "words must be an object";
+  if (!Array.isArray(w.segs)) return "words.segs must be an array";
+  for (const g of w.segs) {
+    if (!Array.isArray(g) || g.length !== 3 || !Number.isInteger(g[0]) || !Number.isInteger(g[1]) || typeof g[2] !== "string" || !g[2]) return "words.segs entries must be [start, end, lemma]";
+    if (g[0] < 0 || g[1] <= g[0] || g[1] > ko.length) return "words.segs offsets must lie inside ko";
+  }
+  if (!w.glosses || typeof w.glosses !== "object" || Array.isArray(w.glosses)) return "words.glosses must be an object";
+  for (const [lemma, g] of Object.entries(w.glosses)) {
+    if (!g || typeof g !== "object" || typeof g.en !== "string") return `words.glosses.${lemma}.en must be a string`;
+    if (g.hanja !== undefined && !Array.isArray(g.hanja)) return `words.glosses.${lemma}.hanja must be an array`;
+  }
+  if (JSON.stringify(w).length > MAX_WORDS_BYTES) return `words is over ${MAX_WORDS_BYTES} bytes`;
   return null;
 }
 

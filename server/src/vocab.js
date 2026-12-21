@@ -88,9 +88,28 @@ export async function refreshCache(env, { force = false } = {}) {
   }
 }
 
+/** lemma -> {status, via} for every cached word (one D1 read). */
+export async function loadVocab(db) {
+  const { results } = await db.prepare("SELECT lemma, status, via FROM vocab_cache").all();
+  return new Map(results.map((r) => [r.lemma, { status: r.status, via: r.via }]));
+}
+
+export function statusesOf(vocab) {
+  return new Map([...vocab].map(([lemma, r]) => [lemma, r.status]));
+}
+
 export async function loadStatuses(db) {
-  const { results } = await db.prepare("SELECT lemma, status FROM vocab_cache").all();
-  return new Map(results.map((r) => [r.lemma, r.status]));
+  return statusesOf(await loadVocab(db));
+}
+
+/** What the reader sees for a word: ignored | known | probable (known only because reviews say so) |
+ *  learning | unknown (no cache row). `row` is a vocab_cache row {status, via} or undefined. */
+export function stateOf(row) {
+  if (!row) return "unknown";
+  if (row.status === "ignored") return "ignored";
+  if (row.status === "known") return row.via === "reviews" ? "probable" : "known";
+  if (row.status === "learning") return "learning";
+  return "unknown";
 }
 
 /** known + ignored lemmas: what a served sentence may be made of. */
@@ -154,4 +173,51 @@ export async function flushOutbox(env) {
     }
   }
   return sent;
+}
+
+export const WORD_STATUSES = ["known", "learning", "unknown"];
+
+/** The user changes a word from the popup. The vocab API is written synchronously (unknown is a PUT status
+ *  there, not a delete). A probably-known word set to learning is then pushed back with a delay so it stops
+ *  counting as known; the cache is re-read for that word so the Worker agrees with the API. Throws HttpError
+ *  502 (nothing changed here) when the vocab API fails. With VOCAB_WRITE off nothing is sent or changed. */
+export async function setWordState(env, lemma, status, HttpError) {
+  const db = env.DB;
+  const cached = await db.prepare("SELECT status, via FROM vocab_cache WHERE lemma = ?1").bind(lemma).first() ?? undefined;
+  if (env.VOCAB_WRITE !== "on") return { lemma, status, applied: false, dry: true, state: stateOf(cached), delay: null };
+  const path = encodeURIComponent(lemma);
+  const fail = (what, err) => { console.error(`${what} failed for ${lemma}`, err); return new HttpError(502, `vocab API: ${what} failed`); };
+  let res;
+  try {
+    res = await vocabFetch(env, `${env.VOCAB_API}/words/${path}?lang=ko`, {
+      method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE }),
+    });
+  } catch (err) { throw fail("write", err); }
+  if (!res.ok) throw fail(`write (${res.status})`, null);
+
+  let delay = null;
+  let row = status === "unknown" ? undefined : { status, via: "explicit" };
+  if (status === "learning" && cached?.status === "known" && cached.via === "reviews") {
+    try {
+      const d = await vocabFetch(env, `${env.VOCAB_API}/words/${path}/delay?lang=ko`, { method: "POST", headers: authHeaders(env) });
+      if (!d.ok) throw new Error(`answered ${d.status}`);
+      const body = await d.json();
+      delay = { required_days: body.required_days, previous: body.previous, delayed: !!body.delayed };
+      // The word may still look probably-known to the API: ask what it is now.
+      const e = await vocabFetch(env, `${env.VOCAB_API}/words/${path}?lang=ko&effective=1&probably_known=1`, { headers: authHeaders(env) });
+      if (e.ok) {
+        const eb = await e.json();
+        row = eb.status === "unknown" || eb.via === "none" ? undefined : { status: eb.status, via: eb.via };
+      }
+    } catch (err) { console.error(`delay for ${lemma} failed`, err); }
+  }
+  const now = Date.now();
+  await db.batch([
+    db.prepare("DELETE FROM status_outbox WHERE lemma = ?1 AND sent_at IS NULL").bind(lemma),
+    row
+      ? db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
+        .bind(lemma, row.status, row.via, now)
+      : db.prepare("DELETE FROM vocab_cache WHERE lemma = ?1").bind(lemma),
+  ]);
+  return { lemma, status, applied: true, state: stateOf(row), delay };
 }
