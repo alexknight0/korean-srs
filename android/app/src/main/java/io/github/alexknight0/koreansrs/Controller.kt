@@ -90,7 +90,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var holding = false
     /** How long, on this output (e.g. AirPods, ~0.4 s), the sound takes to start after play; learnt from the player's
      *  settled timestamps and used for the start of the next play, when its timestamps are not settled yet. */
-    private var learnedLagMs = -1f
+    private val prefs = app.getSharedPreferences("malmun-audio", Context.MODE_PRIVATE)
+    private var learnedLagMs = prefs.getFloat("lag", -1f) // kept between app starts
     // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
     // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
     // The bar runs on a steady clock from when the sound starts; any correction from the player's own (uneven) position
@@ -505,6 +506,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             // Without any measured timestamp after 400 ms, a plain clock (time x speed) is the target.
             val asked = android.os.SystemClock.uptimeMillis()
             speedChanged = false
+            var lagSaved = false
             var shown = 0f // ms of audio the bar shows
             var last = asked
             var lastLog = 0L
@@ -524,7 +526,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 }
                 val dt = (now - last).toFloat(); last = now
                 // Learn the lag once the timestamps have settled, from plays at one steady speed.
-                if (measured && sinceStart > 1200f && !speedChanged) learnedLagMs = (sinceStart - target!! / ts!!.mediaClockRate.coerceAtLeast(0.1f)).coerceIn(0f, 1500f)
+                if (measured && sinceStart > 1200f && !speedChanged) {
+                    learnedLagMs = (sinceStart - target!! / ts!!.mediaClockRate.coerceAtLeast(0.1f)).coerceIn(0f, 1500f)
+                    if (!lagSaved) { lagSaved = true; prefs.edit().putFloat("lag", learnedLagMs).apply() }
+                }
                 if (target != null && (target > 0f || shown > 0f)) {
                     val rate = if (measured && !early) ts!!.mediaClockRate.coerceAtLeast(0f) else anchorSpeed
                     val lean = ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)
