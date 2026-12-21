@@ -48,6 +48,8 @@ data class ReviewState(
     val correct: Boolean = false,
     val audioErr: String = "",
     val played: Boolean = false,
+    /** The card's audio is being fetched / prepared: Play shows a spinner and ignores taps until it starts. */
+    val audioLoading: Boolean = false,
     val loading: Boolean = false,
     val offlineEmpty: Boolean = false,
 )
@@ -374,6 +376,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Autoplays once when a listening card opens. */
     private fun startListening(card: Card, forToken: Int) {
+        rev = rev.copy(audioLoading = true)
         scope.launch {
             val mp = try {
                 val f = audioFile(card)
@@ -387,29 +390,31 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             } catch (e: Exception) {
                 if (forToken == token) {
                     val offline = e is ApiError && e.kind == ErrorKind.NETWORK
-                    rev = rev.copy(audioErr = if (offline) "Audio isn't saved on this device and you're offline." else "Couldn't load the audio.")
+                    rev = rev.copy(audioLoading = false, audioErr = if (offline) "Audio isn't saved on this device and you're offline." else "Couldn't load the audio.")
                 }
                 return@launch
             }
             if (forToken != token) { mp.release(); return@launch } // moved on to another card
             stopAudio()
             player = mp
-            if (startPlayer(mp)) rev = rev.copy(played = true, audioErr = "")
+            rev = if (startPlayer(mp)) rev.copy(played = true, audioErr = "", audioLoading = false) else rev.copy(audioLoading = false)
         }
     }
 
-    private fun startPlayer(mp: MediaPlayer): Boolean = try {
-        if (slowOn) mp.playbackParams = PlaybackParams().setSpeed(slowRate.toFloat().coerceIn(0.3f, 1f))
-        else mp.playbackParams = PlaybackParams().setSpeed(1f)
+    /** Plays from the start; [slow] at the slow-replay rate (holding the Play button). */
+    private fun startPlayer(mp: MediaPlayer, slow: Boolean = false): Boolean = try {
+        mp.playbackParams = PlaybackParams().setSpeed(if (slow) slowRate.toFloat().coerceIn(0.3f, 1f) else 1f)
         mp.seekTo(0)
         mp.start()
         true
     } catch (e: Exception) { false }
 
-    fun replay() {
+    /** Tap = play again; hold = play slowly. */
+    fun replay(slow: Boolean = false) {
+        if (rev.audioLoading) return // the autoplay is about to start: a tap now would only restart it
         val mp = player
         if (mp == null) { say(rev.audioErr.ifEmpty { "Audio isn't ready yet." }); return }
-        if (startPlayer(mp)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
+        if (startPlayer(mp, slow)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
     }
 
     /** Choose what to study: all, spelling only or listening only. Refetches the queue for that kind (offline: filters what is saved). */

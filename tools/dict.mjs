@@ -11,7 +11,7 @@ import { getLib } from './kiwi-check.mjs';
 export const DICT_DATA = process.env.DICT_DATA || path.join(os.homedir(), 'projects/korean-dict/data');
 export const DICT_URL = 'https://alexknight0.github.io/korean-dict/data/';
 const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
-const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 90, MAX_MEANING_SPELLINGS = 4;
+const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 400, MAX_MEANING_SPELLINGS = 4;
 export { MAX_MEANING_SPELLINGS };
 const HAN = /\p{Script=Han}/u;
 const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;

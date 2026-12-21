@@ -52,6 +52,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.Surface
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,7 +120,6 @@ fun ReviewScreen(c: Controller) {
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     Column(Modifier.fillMaxSize()) {
-        BackRow(c, when (c.mode) { "spelling" -> "Spelling"; "listening" -> "Listening"; else -> "Mixed" })
         TopRow(c, card, onConfirm = { confirm = it })
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -133,20 +145,37 @@ fun ReviewScreen(c: Controller) {
 }
 
 /** All / Spelling / Listening: which kind of card to study right now. */
+/** Everything above the card in one line: back, the counts in Anki's colours (the kind of the card on screen underlined
+ *  and named, as in the extension's review panel), then a quiet sync symbol, undo and the menu. */
 @Composable
 private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
     val counts = remember(c.ss, c.mode) { io.github.alexknight0.koreansrs.session.Session(c.ss).also { it.mode = c.mode }.counts() }
     val pending = c.ss.events.size + c.ss.ops.size
+    val dark = isSystemInDarkTheme()
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("${counts.new} new · ${counts.learning} learning · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
-        val label = when {
-            c.online == false && pending > 0 -> "Offline, $pending queued"
-            c.online == false -> "Offline"
-            pending > 0 -> "$pending queued"
-            else -> "Synced"
+    val now = when { card == null -> null; card.isNew -> 0; card.state == 2 -> 2; else -> 1 }
+    val kinds = listOf(Triple(counts.new, CountColors.new(dark), "New"), Triple(counts.learning, CountColors.learning(dark), "Learning"), Triple(counts.review, CountColors.review(dark), "Review"))
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ c.open(io.github.alexknight0.koreansrs.Screen.HOME) }, Modifier.testTag("back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Home") }
+        Row(Modifier.weight(1f).testTag("counts"), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            kinds.forEachIndexed { i, (n, col, _) ->
+                Text(n.toString(), color = col, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                    textDecoration = if (i == now) TextDecoration.Underline else null)
+            }
+            now?.let { Text(kinds[it].third, color = kinds[it].second, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("count-word")) }
         }
-        AssistChip(onClick = { c.sync() }, label = { Text(label, Modifier.testTag("sync-chip")) })
+        // Sync happens by itself; the symbol only says where things stand (a tap still sends now).
+        val (icon, desc) = when {
+            c.online == false -> Icons.Filled.CloudOff to "Offline${if (pending > 0) ", $pending queued" else ""}"
+            pending > 0 -> Icons.Filled.CloudUpload to "$pending to sync"
+            else -> Icons.Filled.CloudDone to "Synced"
+        }
+        IconButton({ c.sync() }, Modifier.testTag("sync")) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                Icon(icon, desc, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
+                if (pending > 0) Text(pending.toString(), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.offset(x = 6.dp, y = (-6).dp))
+            }
+        }
         IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
         Box {
             IconButton({ menu = true }, Modifier.testTag("menu")) { Icon(Icons.Filled.MoreVert, "More") }
@@ -193,7 +222,6 @@ private fun SpellingView(c: Controller, card: Card) {
     LaunchedEffect(card.id, card.reps, r.phase) { if (r.phase == Phase.ASK) runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Spelling", style = MaterialTheme.typography.labelMedium)
             Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("prompt-en"))
             p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
                 Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
@@ -251,7 +279,7 @@ private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
 
 /** A word's origin note (e.g. "금 (金): Gold"), every hanja character a link to its page in Alex's dictionary, as on his Anki cards. */
 @Composable
-private fun OriginText(text: String) {
+private fun OriginText(text: String, center: Boolean = false) {
     val linkColor = MaterialTheme.colorScheme.primary
     val styled = remember(text, linkColor) {
         buildAnnotatedString {
@@ -263,7 +291,7 @@ private fun OriginText(text: String) {
             }
         }
     }
-    Text(styled, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("origin"))
+    Text(styled, style = MaterialTheme.typography.bodyLarge, textAlign = if (center) TextAlign.Center else TextAlign.Start, modifier = Modifier.testTag("origin"))
 }
 
 /** The typed answer (wrong/extra coloured) or the correct answer (missing coloured), one coloured span per syllable. */
@@ -281,48 +309,100 @@ private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedStri
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ListeningView(c: Controller, card: Card) {
     val r = c.rev
     val p = card.prompt
     var sel by remember(card.id) { mutableStateOf<String?>(null) }
-    sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, lemma, it, onClose = { sel = null }) } }
+    sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, p, lemma, it, onPick = { l -> sel = l }, onClose = { sel = null }) } }
     val replay = { c.replay() }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Listening", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            FilterChip(c.slowOn, { c.toggleSlow() }, { Text("Slow") }, Modifier.testTag("slow"))
-        }
+    val slowReplay = { c.replay(slow = true) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
         if (r.phase == Phase.ASK) {
             // As on the Anki audio cards: nearly the whole screen is the Play button, to hit with a thumb without looking.
-            val colors = if (r.played) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
-            Button(replay, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp).testTag("play"), shape = RoundedCornerShape(28.dp), colors = colors) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(120.dp))
-                    Text(if (r.played) "Tap to play again" else "Tap to play", style = MaterialTheme.typography.titleMedium)
-                }
-            }
+            // Holding it plays slowly (no separate Slow button).
+            BigPlay(r.played, r.audioLoading, onTap = replay, onHold = slowReplay, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
             Button({ c.showAnswer() }, Modifier.fillMaxWidth().height(64.dp).padding(bottom = 8.dp).testTag("show")) { Text("Show answer", fontSize = 18.sp) }
         } else {
-            // The answer scrolls; a tap on any empty part of it plays the sentence again (words open their card, links open).
+            // The answer scrolls, centred, in labelled parts; a tap on any empty part plays the sentence again
+            // (hold: slowly). Words open their popup, links open.
             Column(
-                Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = replay)
-                    .verticalScroll(rememberScrollState()).testTag("answer-area"),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.weight(1f).fillMaxWidth()
+                    .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = replay, onLongClick = slowReplay)
+                    .verticalScroll(rememberScrollState()).padding(top = 8.dp).testTag("answer-area"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, onMiss = replay)
-                else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
-                Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
-                Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
-                p.origin?.let { OriginText(it) }
-                Spacer(Modifier.fillMaxWidth().heightIn(min = 160.dp)) // room to tap below the text
+                Section("Korean")
+                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, onMiss = replay, selected = sel, center = true)
+                else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-ko"))
+                Section("English")
+                Text(p.en ?: "", fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-en"))
+                Section("Word")
+                Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-word"))
+                p.origin?.let { Section("Origin"); OriginText(it, center = true) }
+                Spacer(Modifier.fillMaxWidth().heightIn(min = 120.dp)) // room to tap below the text
             }
-            FilledTonalButton(replay, Modifier.fillMaxWidth().height(72.dp).testTag("play"), shape = RoundedCornerShape(20.dp)) {
-                Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(40.dp)); Text("Play", fontSize = 18.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton({ c.hideAnswer() }, Modifier.height(64.dp).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
+                    Icon(Icons.Filled.VisibilityOff, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
+                }
+                PlayStrip("Replay", onTap = replay, onHold = slowReplay, Modifier.weight(1f).height(64.dp))
             }
-            TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
             RatingRow(c, card, suggested = null)
+        }
+    }
+}
+
+/** A small centred heading over one part of the answer. */
+@Composable
+private fun Section(title: String) {
+    Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp).testTag("section-${title.lowercase()}"))
+}
+
+/** The screen-filling Play button: tap plays, hold plays slowly. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BigPlay(played: Boolean, loading: Boolean, onTap: () -> Unit, onHold: () -> Unit, modifier: Modifier) {
+    val bg = if (played) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary
+    val fg = if (played) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
+    Box(
+        modifier.clip(RoundedCornerShape(28.dp)).background(bg).combinedClickable(enabled = !loading, onClick = onTap, onLongClick = onHold).testTag("play"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) { // the first play is on its way: a spinner, and taps do nothing until it starts
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CircularProgressIndicator(Modifier.size(96.dp).testTag("play-loading"), color = fg, strokeWidth = 6.dp)
+                Text("Loading audio…", style = MaterialTheme.typography.titleMedium, color = fg)
+            }
+            return@Box
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(120.dp), tint = fg)
+            Text(if (played) "Tap to replay" else "Tap to play", style = MaterialTheme.typography.titleMedium, color = fg)
+            Text("Hold to play slowly", style = MaterialTheme.typography.bodySmall, color = fg.copy(alpha = 0.75f))
+        }
+    }
+}
+
+/** A wide Play/Replay button: tap plays, hold plays slowly. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlayStrip(label: String, onTap: () -> Unit, onHold: () -> Unit, modifier: Modifier) {
+    Box(
+        modifier.clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.secondaryContainer).combinedClickable(onClick = onTap, onLongClick = onHold).testTag("play"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Replay, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Spacer(Modifier.size(8.dp))
+            Column {
+                Text(label, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text("hold: slow", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f))
+            }
         }
     }
 }
@@ -338,12 +418,13 @@ fun delayText(d: WordDelay) = "Pushed back: needs ${d.requiredDays} days (was ${
 
 /** The answer sentence with each word coloured by its state; tapping a word (or its particle) reports the lemma. */
 @Composable
-private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit = {}) {
+private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit = {}, selected: String? = null, center: Boolean = false, size: Int = 30) {
     val dark = isSystemInDarkTheme()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val mark = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     val joined = remember(p.ko) { WordJoined(p.ko) }
     val segs = remember(p) { validSegs(p.segs, p.ko.length) }
-    val text = remember(p, dark) {
+    val text = remember(p, dark, selected) {
         buildAnnotatedString {
             var at = 0
             // Drawn with word joiners (no line break inside a word, only at spaces); spans use the mapped offsets.
@@ -355,7 +436,7 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
                     "probable" -> SpanStyle(textDecoration = TextDecoration.Underline)
                     "ignored" -> SpanStyle(color = muted)
                     else -> SpanStyle()
-                }
+                }.let { if (s.lemma == selected) it.merge(SpanStyle(background = mark)) else it } // the word whose popup is open
                 withStyle(style) { append(joined.text.substring(joined.toMapped(s.a), joined.toMapped(s.b))) }
                 at = s.b
             }
@@ -365,7 +446,8 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val slop = with(LocalDensity.current) { 24.dp.toPx() }
     Text(
-        text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold,
+        text, fontSize = size.sp, lineHeight = (size * 1.6f).sp, fontWeight = FontWeight.SemiBold,
+        textAlign = if (center) TextAlign.Center else TextAlign.Start,
         onTextLayout = { layout = it },
         modifier = Modifier.testTag("ans-ko").pointerInput(p) {
             detectTapGestures { pos ->
@@ -386,7 +468,7 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
 /** Popup for one word (centred, the rest dimmed; a tap outside or Back closes it): meaning, hanja, state and
  *  Known / Learning / Unknown. Online only for changes. */
 @Composable
-private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () -> Unit) {
+private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, onPick: (String) -> Unit, onClose: () -> Unit) {
     var note by remember(lemma) { mutableStateOf<String?>(null) }
     var busy by remember(lemma) { mutableStateOf(false) }
     val offline = c.online == false
@@ -396,6 +478,9 @@ private fun WordSheet(c: Controller, lemma: String, info: WordInfo, onClose: () 
             shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp,
         ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The sentence, with this word marked: tap another word to switch to it in one tap.
+            TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
             val uri = LocalUriHandler.current
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                 Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
@@ -448,20 +533,17 @@ private fun HanjaBlock(h: HanjaSpelling) {
 /** The meanings as one numbered list. Tapping a meaning with definitions and/or hanja opens them (one at a time). */
 @Composable
 private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
-    var open by remember(meanings) { mutableStateOf<Int?>(null) }
-    Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Every meaning shows its definitions and hanja; nothing to open or close.
+    Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         meanings.forEachIndexed { i, m ->
-            val expandable = m.d.isNotEmpty() || m.h.isNotEmpty()
-            val isOpen = expandable && open == i
-            Column(Modifier.fillMaxWidth().testTag("ws-meaning")) {
-                Row(Modifier.fillMaxWidth().then(if (expandable) Modifier.clickable { open = if (isOpen) null else i } else Modifier),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.fillMaxWidth().testTag("ws-meaning"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                     Text("${i + 1}.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(m.g + if (expandable) (if (isOpen) " ▾" else " ▸") else "", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                    Text(m.g, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
                     if (m.p.isNotEmpty()) Text(m.p, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
-                if (isOpen) Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (d in m.d) Text("• $d", Modifier.testTag("ws-def"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (d in m.d) Text("• $d", Modifier.testTag("ws-def"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // The hanja of this meaning; a spelling with no character details (a loanword's origin) is plain text.
                     if (m.h.isNotEmpty()) hanja.firstOrNull { it.sp == m.h }?.let { HanjaBlock(it) }
                         ?: Text(m.h, fontFamily = FontFamily.Serif, modifier = Modifier.testTag("ws-hanja"))
