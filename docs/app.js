@@ -310,6 +310,7 @@ function koBig(p) {
 
 function closePopup() {
   clearTimeout(popupCloseTimer);
+  if (popup) delete popup.anchor.dataset.open;
   popup?.node.remove();
   popup = null;
 }
@@ -338,6 +339,9 @@ const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: 
 
 /** The dictionary's meanings as one numbered list (like the Smarter Subtitles popup): the gloss, its part of speech and
  *  the homonym's hanja; a click opens a meaning's English definitions. Without a list, the short gloss. */
+const POS_NAMES = { "n.": "noun", "pron.": "pronoun", "v.": "verb", "adj.": "adjective", "adv.": "adverb", "aux. v.": "auxiliary verb", "aux. adj.": "auxiliary adjective",
+  "det.": "determiner", "num.": "numeral", "interj.": "interjection", "conj.": "conjunction", "part.": "particle", "suf.": "suffix", "pref.": "prefix" };
+
 function meaningsView(info) {
   const ms = info.meanings ?? [];
   if (!ms.length) return el("div", { class: "wc-en", text: info.en || "No meaning found" });
@@ -349,7 +353,7 @@ function meaningsView(info) {
       onclick: hasDefs ? () => { popup.open.has(i) ? popup.open.delete(i) : popup.open.add(i); renderPopup(); } : null },
       el("div", { class: "wc-mtop" },
         el("span", { class: "wc-mg", text: m.g }),
-        m.p ? el("span", { class: "wc-mp", text: m.p }) : null,
+        m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null,
         m.h ? el("span", { class: "wc-mh", text: m.h }) : null),
       open ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null);
   }));
@@ -402,6 +406,7 @@ function openPopup(anchor) {
   node.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") scheduleClose(); });
   document.body.append(node);
   popup = { lemma, node, anchor, delay };
+  anchor.dataset.open = "";
   renderPopup();
 }
 

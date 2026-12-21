@@ -74,6 +74,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .hint { font-size: 1.5rem; letter-spacing: 0.15em; white-space: pre; color: var(--warn); }
 .ko-big { font-size: 2rem; font-weight: 600; overflow-wrap: anywhere; }
 .w { border-radius: 0.2rem; cursor: pointer; }
+.w:hover { background: #ffffff2e; } /* as in the extension: a word lights up under the mouse */
+.w[data-open] { outline: 1px solid #ffffff73; outline-offset: 2px; } /* the word whose card is open */
 .w-unknown { color: #ffd65c; }
 .w-learning { color: #7ee2b8; text-decoration: underline dotted; text-underline-offset: 0.2em; }
 .w-probable { text-decoration: underline dashed #9aa; text-underline-offset: 0.2em; }
@@ -86,11 +88,15 @@ button:disabled { opacity: 0.45; cursor: default; }
 .wc-en { overflow-wrap: anywhere; }
 .wc-meanings { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 0.2rem; }
 .wc-meaning { overflow-wrap: anywhere; }
+.wc-meaning { margin: 0 -0.4rem; padding: 0.2rem 0.4rem; border-radius: 0.45rem; box-shadow: inset 3px 0 0 transparent; }
 .wc-meaning.has-defs { cursor: pointer; }
+.wc-meaning.has-defs:hover { background: #ffffff14; }
+.wc-meaning.open { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
 .wc-meaning.has-defs .wc-mg::after { content: " ▸"; color: var(--muted); font-size: 0.7rem; }
 .wc-meaning.open .wc-mg::after { content: " ▾"; }
 .wc-mg { font-weight: 600; }
-.wc-mp { margin-left: 0.4rem; color: #c3bbff; font-size: 0.8rem; }
+.wc-mp { margin-left: 0.4rem; color: #c3bbff; font-size: 0.8rem; cursor: help; } /* hover only (its full name shows); clicking does nothing */
+.wc-meaning:not(.has-defs) { cursor: default; }
 .wc-mh { margin-left: 0.4rem; color: var(--muted); font-family: 'Noto Serif CJK KR', 'Noto Serif KR', 'Songti SC', serif; font-size: 0.85rem; }
 .wc-mdefs { margin: 0.15rem 0 0.2rem; padding-left: 1rem; color: var(--muted); font-size: 0.85rem; }
 .wc-hanja { display: flex; flex-direction: column; gap: 0.15rem; padding-top: 0.2rem; border-top: 1px solid var(--line); }

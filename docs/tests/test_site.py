@@ -550,6 +550,12 @@ def test_word_popup(browser, base, info, admin, errors):
     check(colours[3] == "rgb(255, 214, 92)" and colours[1] == "rgb(126, 226, 184)" and colours[0] != colours[3] and colours[0] == colours[2], f"popup: unknown yellow, learning green, known/probable plain {colours}")
     check(page.eval_on_selector('#ans-ko .w[data-lemma="고르다"]', "e => getComputedStyle(e).textDecorationLine + getComputedStyle(e).textDecorationStyle") == "underlinedotted", "popup: learning words have a dotted underline")
 
+    b0 = word_box(page, "의자")
+    page.mouse.move((b0["l"] + b0["r"]) / 2, (b0["t"] + b0["b"]) / 2)
+    page.wait_for_selector("#word-card")
+    check(page.eval_on_selector('#ans-ko .w[data-lemma="의자"]', "e => getComputedStyle(e).backgroundColor") != "rgba(0, 0, 0, 0)", "popup: a word lights up under the mouse")
+    page.mouse.move(5, 700)
+    page.wait_for_selector("#word-card", state="detached")
     # hover over the particle part of 책을 (the right edge of the span) opens the card
     b = word_box(page, "책")
     page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
@@ -557,6 +563,13 @@ def test_word_popup(browser, base, info, admin, errors):
     card = page.inner_text("#word-card")
     hj = page.eval_on_selector_all("#word-card .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
     check("책" in card and "book" in card and hj == ["冊", "책", "book"] and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r} {hj}")
+    check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).outlineStyle") == "solid", "popup: the word whose card is open is outlined")
+    check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).cursor") == "pointer", "popup: words have a pointer cursor")
+    page.hover("#word-card .wc-meaning >> nth=0")
+    check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).backgroundColor") != "rgba(0, 0, 0, 0)", "popup: a clickable meaning lights up under the mouse")
+    check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).cursor") == "pointer", "popup: a clickable meaning has a pointer cursor")
+    check(page.eval_on_selector("#word-card .wc-mp >> nth=0", "e => getComputedStyle(e).cursor + ':' + e.title") == "help:noun", "popup: the part of speech is hover-only: help cursor and its full name")
+    check(page.eval_on_selector("#word-card .wc-meaning >> nth=1", "e => getComputedStyle(e).cursor") == "default", "popup: a meaning with nothing to open has the plain cursor")
     check(page.locator("#word-card .wc-meaning").count() == 2 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book") and page.locator("#word-card .wc-mdefs").count() == 0,
           "popup: the meanings are listed one per row, definitions closed")
     page.click("#word-card .wc-meaning >> nth=0")
