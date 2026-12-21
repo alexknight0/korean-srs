@@ -239,5 +239,24 @@ data class Stats(
     val totals: Totals = Totals(),
 )
 
+/** New / learning / review cards one way of studying has now (GET /overview). */
+@Serializable
+data class ModeCounts(val new: Int = 0, val learning: Int = 0, val review: Int = 0)
+
+@Serializable
+data class OverviewModes(val all: ModeCounts = ModeCounts(), val spelling: ModeCounts = ModeCounts(), val listening: ModeCounts = ModeCounts())
+
+/** The home screen's numbers (GET /overview). */
+@Serializable
+data class Overview(
+    val now: Long = 0,
+    val day: String = "",
+    val modes: OverviewModes = OverviewModes(),
+    @SerialName("new_limit") val newLimit: Int = 0,
+    @SerialName("introduced_today") val introducedToday: Int = 0,
+    @SerialName("words_reviewed_today") val wordsReviewedToday: Int = 0,
+    val known: Int = 0,
+)
+
 @Serializable
 data class ErrorBody(val error: String = "")

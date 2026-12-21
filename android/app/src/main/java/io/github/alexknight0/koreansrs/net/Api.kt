@@ -5,6 +5,7 @@ import io.github.alexknight0.koreansrs.model.ErrorBody
 import io.github.alexknight0.koreansrs.model.Event
 import io.github.alexknight0.koreansrs.model.ExtraNewResponse
 import io.github.alexknight0.koreansrs.model.MalmunJson
+import io.github.alexknight0.koreansrs.model.Overview
 import io.github.alexknight0.koreansrs.model.ReviewsRequest
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
 import io.github.alexknight0.koreansrs.model.Settings
@@ -42,6 +43,7 @@ interface MalmunApi {
     suspend fun getSettings(): Settings
     suspend fun putSettings(s: Settings): Settings
     suspend fun getStats(): Stats
+    suspend fun getOverview(): Overview
     suspend fun audio(path: String): ByteArray
 }
 
@@ -93,6 +95,7 @@ class HttpMalmunApi(
     override suspend fun putSettings(s: Settings): Settings =
         MalmunJson.decodeFromString<SettingsResponse>(String(call("/settings", "PUT", MalmunJson.encodeToString(s)))).settings
     override suspend fun getStats(): Stats = get("/stats")
+    override suspend fun getOverview(): Overview = get("/overview")
     override suspend fun audio(path: String): ByteArray = call(path)
 
     companion object {

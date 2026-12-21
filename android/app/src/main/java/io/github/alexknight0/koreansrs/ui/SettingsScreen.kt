@@ -38,8 +38,8 @@ import io.github.alexknight0.koreansrs.model.Settings
 fun SettingsScreen(c: Controller) {
     LaunchedEffect(Unit) { if (c.screen == Screen.SETTINGS && c.settings is Loaded.Loading) c.loadSettings() }
     var unpair by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
+    Column(Modifier.fillMaxSize()) { BackRow(c, "Options")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val s = c.settings) {
             Loaded.Loading -> Text("Loading…")
             is Loaded.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
@@ -56,6 +56,7 @@ fun SettingsScreen(c: Controller) {
         confirmButton = { TextButton({ unpair = false; c.unpair() }) { Text("Unpair") } },
         dismissButton = { TextButton({ unpair = false }) { Text("Cancel") } },
     )
+    }
 }
 
 @Composable

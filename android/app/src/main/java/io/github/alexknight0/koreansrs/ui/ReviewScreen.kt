@@ -35,6 +35,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,7 +97,7 @@ fun ReviewScreen(c: Controller) {
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     Column(Modifier.fillMaxSize()) {
-        ModeRow(c)
+        BackRow(c, when (c.mode) { "spelling" -> "Spelling"; "listening" -> "Listening"; else -> "Mixed" })
         TopRow(c, card, onConfirm = { confirm = it })
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -117,21 +124,12 @@ fun ReviewScreen(c: Controller) {
 
 /** All / Spelling / Listening: which kind of card to study right now. */
 @Composable
-private fun ModeRow(c: Controller) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((m, label) in listOf("all" to "All", "spelling" to "Spelling", "listening" to "Listening")) {
-            FilterChip(c.mode == m, { c.setMode(m) }, { Text(label) }, Modifier.weight(1f).testTag("mode-$m"))
-        }
-    }
-}
-
-@Composable
 private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
     val counts = remember(c.ss, c.mode) { io.github.alexknight0.koreansrs.session.Session(c.ss).also { it.mode = c.mode }.counts() }
     val pending = c.ss.events.size + c.ss.ops.size
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("${counts.new} new · ${counts.learning} learn · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
+        Text("${counts.new} new · ${counts.learning} learning · ${counts.review} review", Modifier.weight(1f).testTag("counts"), style = MaterialTheme.typography.labelLarge)
         val label = when {
             c.online == false && pending > 0 -> "Offline, $pending queued"
             c.online == false -> "Offline"
@@ -191,11 +189,8 @@ private fun SpellingView(c: Controller, card: Card) {
                 Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
             }
             if (r.phase == Phase.ANSWERED) {
-                Text(if (r.correct) "Correct" else if (r.typed.isNotEmpty()) "Not quite" else "Answer", modifier = Modifier.testTag("verdict"), style = MaterialTheme.typography.labelLarge)
-                val ops = TypeIn.diff(r.typed, p.ko)
-                if (r.typed.isNotEmpty()) Text(diffText(ops, typedSide = true), fontSize = 26.sp, modifier = Modifier.testTag("diff-typed"))
-                Text(diffText(ops, typedSide = false), fontSize = 26.sp, modifier = Modifier.testTag("diff-answer"))
-                p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
+                AnswerPanel(r.typed, p.ko, r.correct)
+                p.origin?.let { OriginText(it) }
             }
         }
         if (r.phase == Phase.ASK) {
@@ -212,6 +207,55 @@ private fun SpellingView(c: Controller, card: Card) {
     }
 }
 
+/** The checked answer, as in Anki's type-in cards but tidier: right = the word in green with a tick; wrong = what you
+ *  typed (wrong letters struck through) above the answer (missing letters marked); nothing typed = just the answer. */
+@Composable
+private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
+    val ops = TypeIn.diff(typed, answer)
+    val dark = isSystemInDarkTheme()
+    val good = CountColors.review(dark)
+    val bad = CountColors.learning(dark)
+    val border = when { correct -> good.copy(alpha = 0.5f); typed.isNotEmpty() -> bad.copy(alpha = 0.45f); else -> MaterialTheme.colorScheme.outlineVariant }
+    val bg = if (correct) good.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh
+    Column(
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(16.dp)).border(1.dp, border, RoundedCornerShape(16.dp)).padding(16.dp).testTag("answer-panel"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (correct) {
+            Text("✓ Correct", color = good, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("verdict"))
+            Text(answer, color = good, fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("diff-answer"))
+            return@Column
+        }
+        Text(if (typed.isNotEmpty()) "✗ Not quite" else "Answer", color = if (typed.isNotEmpty()) bad else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("verdict"))
+        @Composable
+        fun Line(label: String, text: androidx.compose.ui.text.AnnotatedString, size: Int, tag: String) =
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(label, Modifier.widthIn(min = 76.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text, fontSize = size.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag(tag))
+            }
+        if (typed.isNotEmpty()) Line("You typed", diffText(ops, typedSide = true), 24, "diff-typed")
+        Line("Answer", diffText(ops, typedSide = false), 32, "diff-answer")
+    }
+}
+
+/** A word's origin note (e.g. "금 (金): Gold"), every hanja character a link to its page in Alex's dictionary, as on his Anki cards. */
+@Composable
+private fun OriginText(text: String) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    val styled = remember(text, linkColor) {
+        buildAnnotatedString {
+            for (ch in text.codePoints().toArray()) {
+                val s = String(Character.toChars(ch))
+                if (Character.UnicodeScript.of(ch) == Character.UnicodeScript.HAN) {
+                    withLink(LinkAnnotation.Url(hanjaLink(s), TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) { append(s) }
+                } else append(s)
+            }
+        }
+    }
+    Text(styled, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("origin"))
+}
+
 /** The typed answer (wrong/extra coloured) or the correct answer (missing coloured), one coloured span per syllable. */
 private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedString {
     for (o in ops) {
@@ -219,8 +263,9 @@ private fun diffText(ops: List<DiffOp>, typedSide: Boolean) = buildAnnotatedStri
         if (t.isEmpty()) continue
         val style = when (o.op) {
             Op.OK -> SpanStyle()
-            Op.WRONG, Op.EXTRA -> if (typedSide) SpanStyle(color = DiffColors.wrong, textDecoration = TextDecoration.LineThrough) else SpanStyle(color = DiffColors.missing)
-            Op.MISSING -> SpanStyle(color = DiffColors.missing, textDecoration = TextDecoration.Underline)
+            // (The answer's letters you missed are amber, as on the website: green would read as "correct".)
+            Op.WRONG, Op.EXTRA -> if (typedSide) SpanStyle(color = DiffColors.wrong, textDecoration = TextDecoration.LineThrough) else SpanStyle(color = DiffColors.answerMissed)
+            Op.MISSING -> SpanStyle(color = DiffColors.answerMissed, textDecoration = TextDecoration.Underline)
         }
         withStyle(style) { append(t) }
     }
@@ -249,7 +294,7 @@ private fun ListeningView(c: Controller, card: Card) {
                 else Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
-                p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
+                p.origin?.let { OriginText(it) }
             }
         }
         if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }

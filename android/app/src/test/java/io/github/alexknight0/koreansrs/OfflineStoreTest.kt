@@ -46,6 +46,7 @@ class FakeApi : MalmunApi {
         return ReviewsResponse(applied = ap, duplicate = dup)
     }
     override suspend fun getBatch(limit: Int, kind: String?) = batch
+    override suspend fun getOverview() = io.github.alexknight0.koreansrs.model.Overview()
     override suspend fun extraNew(n: Int?) = ExtraNewResponse()
     override suspend fun wordAction(lemma: String, action: String) {
         if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown")

@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.Overview
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
@@ -36,7 +37,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Screen { PAIR, REVIEW, STATS, SETTINGS }
+enum class Screen { PAIR, HOME, REVIEW, STATS, SETTINGS }
 enum class Phase { ASK, ANSWERED }
 
 /** What the review screen shows for the current card. */
@@ -77,7 +78,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     var device by mutableStateOf<Device?>(store.loadDevice())
         private set
-    var screen by mutableStateOf(Screen.REVIEW)
+    var screen by mutableStateOf(Screen.HOME)
+        private set
     var ss by mutableStateOf(session.state) // mirrors the session for Compose
         private set
     var rev by mutableStateOf(ReviewState())
@@ -94,6 +96,11 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     var settings by mutableStateOf<Loaded<Settings>>(Loaded.Loading)
         private set
     var settingsMsg by mutableStateOf("")
+    /** The home screen's counts; the last good answer stays while offline. */
+    var overview by mutableStateOf<Overview?>(null)
+        private set
+    var overviewNote by mutableStateOf<String?>(null)
+        private set
 
     val slowOn get() = device?.slow == true
     val mode get() = device?.mode ?: "all"
@@ -135,7 +142,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 store.saveDevice(d)
                 device = d
                 connect(d)
-                screen = Screen.REVIEW
+                screen = Screen.HOME
                 onOpen()
             } catch (e: ApiError) {
                 pairError = when (e.kind) {
@@ -175,7 +182,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         interacted = false
         emptyChecked = false
         showCurrent()
-        scope.launch { refill(initial = true) }
+        scope.launch {
+            refill(initial = true)
+            if (screen == Screen.HOME) loadOverview()
+        }
     }
 
     /** Sends everything pending. Never throws. */
@@ -195,7 +205,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
         online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
         if (r.ok) {
-            if (!initial || !interacted) showCurrent() else rev = rev.copy(loading = false)
+            if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
             prefetch()
         } else {
             rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
@@ -225,9 +235,13 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     // ---------------------------------------------------------------- review
-    fun showCurrent() {
+    fun showCurrent(keepIfSame: Boolean = false) {
+        val next = session.nextCard(System.currentTimeMillis())
+        // A refill or a reconnect that brings back the card already on screen leaves it (and its audio) alone.
+        val cur = rev.card
+        if (keepIfSame && screen == Screen.REVIEW && cur != null && next != null && sameCard(cur, next) && !rev.loading) return
         stopAudio()
-        val card = session.nextCard(System.currentTimeMillis())
+        val card = next
         if (card != null) emptyChecked = false
         token++
         rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
@@ -235,7 +249,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             manualRefresh() // queue ran dry: ask the server once for what is due now
             return
         }
-        if (card?.isListening == true) startListening(card, token)
+        if (card?.isListening == true && screen == Screen.REVIEW) startListening(card, token) // no sound behind the home screen
     }
 
     /** Spelling: grade the typed text and show the diff; Good/Again are chosen afterwards. */
@@ -399,15 +413,20 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     /** Choose what to study: all, spelling only or listening only. Refetches the queue for that kind (offline: filters what is saved). */
-    fun setMode(m: String) {
+    /** A row on the home screen: study all, spelling only or listening only. A new kind refetches the queue for it
+     *  (offline the saved cards are filtered); the same kind just opens the card on screen. */
+    fun startMode(m: String) {
         val d = device ?: return
-        if (m == d.mode || m !in listOf("all", "spelling", "listening")) return
+        if (m !in listOf("all", "spelling", "listening")) return
+        screen = Screen.REVIEW
+        if (m == d.mode) { showCurrent(); return }
         val n = d.copy(mode = m)
         store.saveDevice(n)
         device = n
         session.mode = m
         emptyChecked = false
-        showCurrent()
+        rev = ReviewState(loading = true)
+        stopAudio()
         scope.launch { refill() }
     }
 
@@ -474,7 +493,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun failText(e: ApiError, offline: String) = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. $offline" else e.message ?: "Failed."
 
     fun open(s: Screen) {
+        if (s != Screen.REVIEW) stopAudio()
         screen = s
-        when (s) { Screen.STATS -> loadStats(); Screen.SETTINGS -> loadSettings(); else -> {} }
+        when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.SETTINGS -> loadSettings(); else -> {} }
+    }
+
+    /** Sends what is pending, then fetches the home screen's counts. */
+    fun loadOverview() {
+        val a = api ?: return
+        if (overview == null) overviewNote = "Loading…"
+        scope.launch {
+            try {
+                engine?.let { e -> mutex.withLock { e.flush() } }
+                overview = a.getOverview()
+                overviewNote = null
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e) else overviewNote = if (overview == null) "Can't reach the server." else "Can't reach the server. These counts may be old."
+            }
+        }
     }
 }
+
+/** The same card with the same sentence: re-showing it would only restart its audio. */
+fun sameCard(a: Card, b: Card) = a.id == b.id && a.reps == b.reps && a.prompt.sentenceId == b.prompt.sentenceId

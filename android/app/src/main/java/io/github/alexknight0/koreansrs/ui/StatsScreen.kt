@@ -29,13 +29,14 @@ import io.github.alexknight0.koreansrs.model.Stats
 @Composable
 fun StatsScreen(c: Controller) {
     LaunchedEffect(Unit) { if (c.screen == Screen.STATS && c.stats is Loaded.Loading) c.loadStats() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Stats", style = MaterialTheme.typography.headlineSmall)
+    Column(Modifier.fillMaxSize()) { BackRow(c, "Stats")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (val s = c.stats) {
             Loaded.Loading -> Text("Loading…")
             is Loaded.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
             is Loaded.Ok -> StatsBody(s.value)
         }
+    }
     }
 }
 
