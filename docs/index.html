@@ -17,12 +17,7 @@
     ></a>
     <h1>Malmun <span class="ko">말문</span></h1>
     <button id="version" type="button" class="version" data-state="checking" aria-label="Checking for updates…" title="Checking for updates…"><i></i><span></span></button>
-    <nav id="tabs" class="tabs" hidden>
-      <a href="#review" data-tab="review">Review</a>
-      <a href="#stats" data-tab="stats">Stats</a>
-      <a href="#settings" data-tab="settings">Settings</a>
-      <a href="#devices" data-tab="devices">Phone</a>
-    </nav>
+    <a id="back" class="back" href="#home" hidden>‹ Study</a>
   </header>
 
   <!-- Loading screen: visible until the first sign-in check finishes. The "taking a while" line
@@ -45,12 +40,10 @@
   <main id="app" hidden>
     <div id="banner" class="banner" role="alert" hidden></div>
 
-    <section id="screen-review" class="screen">
-      <div id="mode" class="mode" role="group" aria-label="Which cards to study">
-        <button type="button" data-mode="all">All</button>
-        <button type="button" data-mode="spelling">Spelling</button>
-        <button type="button" data-mode="listening">Listening</button>
-      </div>
+    <!-- Home (like Anki's deck list): choose what to study; stats and options from here. -->
+    <section id="screen-home" class="screen scroll" hidden></section>
+
+    <section id="screen-review" class="screen" hidden>
       <div id="counts" class="counts" aria-label="Cards left">
         <span class="c-new">New <b id="c-new">0</b></span>
         <span class="c-learn">Learning <b id="c-learn">0</b></span>

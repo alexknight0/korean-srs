@@ -9,6 +9,7 @@ Run:  ~/projects/ai-tool-venv/bin/python docs/tests/test_site.py
   real, locally signed Firebase-format token that the local Worker accepts.
 """
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -152,7 +153,7 @@ def open_app(ctx, base, errors):
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: m.type == "error" and errors.append("console: " + m.text))
-    page.goto(base)
+    page.goto(base + "#review")  # (most tests study straight away; the home screen has its own test)
     return page
 
 
@@ -202,7 +203,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(dims["sw"] <= dims["iw"] and dims["bsw"] <= dims["iw"] and dims["sh"] <= dims["ih"], f"phone layout: no overflow or page scroll {dims}")
     box = page.eval_on_selector("#typed", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, r.left, r.right]; }")
     check(0 <= box[0] and box[1] <= 844 and 0 <= box[2] and box[3] <= 390, "phone layout: the type-in box is fully on screen")
-    for tab in ("stats", "settings", "devices"):
+    for tab in ("home", "stats", "settings", "devices"):
         page.goto(base + "#" + tab)
         page.wait_for_timeout(600)
         d = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, c: document.getElementById('screen-" + tab + "').scrollWidth, cw: document.getElementById('screen-" + tab + "').clientWidth})")
@@ -223,7 +224,9 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(page.get_attribute("#boot", "hidden") is not None, "loading screen is hidden once signed in")
     type_and_check(page, "고루다")
     check(page.locator("#diff-typed .d-wrong").count() >= 1 and page.inner_text("#diff-answer").strip() == "고르다", "wrong answer shows the diff and the right word")
-    check(page.locator("#card.correct").count() == 0 and page.inner_text("#verdict") == "Not quite", "wrong answer is not green")
+    if os.environ.get("SHOTS"): page.screenshot(path=os.environ["SHOTS"] + "/wrong.png")
+    check(page.locator("#answer-panel.ok").count() == 0 and page.inner_text("#verdict") == "✗ Not quite" and page.locator("#answer-panel .ap-label").all_inner_texts() == ["You typed", "Answer"],
+          "wrong answer: 'Not quite' with what you typed above the answer, not green")
     check("suggested" in page.get_attribute("#again", "class") and "suggested" not in page.get_attribute("#good", "class"), "wrong answer suggests Again")
     check("고르다 어원" in page.inner_text("#origin"), "origin is shown with the answer")
     page.keyboard.press("1")  # hotkey 1 = Again
@@ -233,7 +236,9 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     type_and_check(page, KO[second])
     check("suggested" in page.get_attribute("#good", "class") and page.inner_text("#verdict") == "✓ Correct", "correct answer shows Good")
     check(page.evaluate("getComputedStyle(document.querySelector('#verdict')).color") == page.evaluate("getComputedStyle(document.querySelector('#diff-answer')).color"), "correct verdict and answer share the green")
-    check(page.evaluate("getComputedStyle(document.querySelector('#card')).backgroundColor") != "rgba(0, 0, 0, 0)" and page.locator("#card.correct").count() == 1, "correct answer tints the answer area")
+    if os.environ.get("SHOTS"): page.screenshot(path=os.environ["SHOTS"] + "/right.png")
+    check(page.eval_on_selector("#diff-answer .d-ok", "e => getComputedStyle(e).color") == page.evaluate("getComputedStyle(document.querySelector('#verdict')).color"), "correct: the word itself is green")
+    check(page.locator("#answer-panel.ok").count() == 1 and page.locator("#diff-typed").count() == 0, "correct answer: one green panel with the word (the typed copy is not repeated)")
     check(page.evaluate("getComputedStyle(document.querySelector('#diff-answer')).wordBreak") == "keep-all", "answer text keeps words together")
     page.keyboard.press("2")  # hotkey 2 = Good
     page.wait_for_selector("#typed")
@@ -431,25 +436,38 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
         revoked = True
     check(revoked, "a revoked device token is refused by the server")
 
-    # ---------------------------------------------------------------- choose what to study: all / spelling / listening
-    page.goto(base + "#review")
-    page.wait_for_selector("#mode")
+    # ---------------------------------------------------------------- home: choose what to study (Mixed / Spelling / Listening)
+    page.goto(base)
+    page.wait_for_selector("#home-modes .mode-row")
+    page.wait_for_function("!document.getElementById('screen-home').textContent.includes('Loading')", timeout=15000)
+    check(page.is_hidden("#screen-review") and page.is_hidden("#back") and page.locator("#home-modes .mode-row").count() == 3, "home is the start page: three ways to study, no back link")
+    check(page.locator('#screen-home a[href="#stats"]').count() == 1 and page.locator('#screen-home a[href="#settings"]').count() == 1, "home links to Stats and Options")
+    ov = admin("/overview")
+    shown = page.eval_on_selector_all("#home-modes .mode-row", "es => es.map(e => [e.dataset.mode, ...[...e.querySelectorAll('.mr-counts b')].map(b => +b.textContent)])")
+    want = [[k, ov["modes"][k]["new"], ov["modes"][k]["learning"], ov["modes"][k]["review"]] for k in ("all", "spelling", "listening")]
+    check(shown == want, f"home counts are the server's overview {shown} vs {want}")
+    if os.environ.get("SHOTS"): page.screenshot(path=os.environ["SHOTS"] + "/home.png")
+    plays_before = page.evaluate("window.__plays ? window.__plays.length : 0")
+    page.wait_for_timeout(300)
+    check(page.evaluate("window.__plays ? window.__plays.length : 0") == plays_before, "nothing plays behind the home screen")
     batches = []
     page.on("request", lambda r: batches.append(r.url) if "/sync/batch" in r.url else None)
-    page.click("#mode [data-mode=listening]")
-    page.wait_for_function("document.querySelector('#mode [data-mode=listening]').getAttribute('aria-pressed') === 'true'")
+    page.click('#home-modes [data-mode="listening"]')
+    page.wait_for_function("location.hash === '#review'")
     page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
     check(any("kind=listening" in u for u in batches), f"choosing Listening asks the server for listening cards only {batches}")
-    check(page.locator("#typed").count() == 0, "Listening mode never shows a spelling card")
-    page.click("#mode [data-mode=spelling]")
+    check(page.locator("#typed").count() == 0 and page.is_visible("#back"), "Listening shows no spelling card, and a back link")
+    page.click("#back")
+    page.wait_for_selector("#home-modes .mode-row")
+    check(page.is_hidden("#screen-review"), "the back link returns home")
+    page.click('#home-modes [data-mode="spelling"]')
     page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
     check(any("kind=spelling" in u for u in batches), "choosing Spelling asks the server for spelling cards only")
-    check(page.locator("#play").count() == 0, "Spelling mode never shows a listening card")
-    page.reload()
-    page.wait_for_selector("#mode")
-    check(page.get_attribute("#mode [data-mode=spelling]", "aria-pressed") == "true", "the chosen mode is remembered after a reload")
-    page.click("#mode [data-mode=all]")
-    page.wait_for_function("document.querySelector('#mode [data-mode=all]').getAttribute('aria-pressed') === 'true'")
+    check(page.locator("#play").count() == 0, "Spelling never shows a listening card")
+    page.goto(base)
+    page.wait_for_selector("#home-modes .mode-row.last")
+    check(page.get_attribute("#home-modes .mode-row.last", "data-mode") == "spelling", "the last way of studying is marked on home after a reload")
+    page.click('#home-modes [data-mode="all"]')
     page.wait_for_function("!document.querySelector('#card').textContent.includes('Loading')", timeout=15000)
 
     # ---------------------------------------------------------------- unreachable server with saved cards
@@ -511,7 +529,7 @@ def popup_card():
     step = lambda n: {"state": 2, "due": 0, "in": n, "stability": 1}
     return {"id": "고르다:listening", "kind": "listening", "lemma": "고르다", "state": 2, "due": 0, "stability": 5, "reps": 3, "lapses": 0, "isNew": False,
             "preview": {"again": step(60000), "good": step(86400000)},
-            "prompt": {"sentenceId": "sa1", "audioUrl": "/audio/sa1", "ko": POPUP_KO, "en": "popup sentence", "lemma": "고르다", "word": "to choose", "origin": "고르다 어원",
+            "prompt": {"sentenceId": "sa1", "audioUrl": "/audio/sa1", "ko": POPUP_KO, "en": "popup sentence", "lemma": "고르다", "word": "to choose", "origin": "고 (高): High\n르다 어원",
                        "segs": segs, "words": json.loads(json.dumps(POPUP_WORDS))}}
 
 
@@ -549,6 +567,8 @@ def test_word_popup(browser, base, info, admin, errors):
     check(page.locator(".w").count() == 0 and page.locator("#word-card").count() == 0, "popup: no word spans and no popup before Show answer")
     page.click("#show")
     page.wait_for_selector("#ans-ko .w")
+    check(page.get_attribute("#origin a.hanja-link", "href") == "https://alexknight0.github.io/korean-dict/#h=%E9%AB%98" and page.inner_text("#origin") == "고 (高): High\n르다 어원",
+          "origin: each hanja links to its dictionary page and the text is unchanged")
     check(page.inner_text("#ans-ko") == POPUP_KO and page.locator("#ans-ko .w").count() == 5, "popup: sentence text is unchanged and has 5 word spans")
     classes = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.dataset.lemma + ':' + e.className)")
     check(classes == ["책:w w-known", "고르다:w w-learning", "달:w w-probable", "별:w w-unknown", "의자:w w-ignored"], f"popup: spans carry their state class {classes}")

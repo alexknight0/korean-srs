@@ -129,6 +129,17 @@ Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 40
 Keys: `learning_steps` (list like `"1m"`, `"10m"`, `"1h"`, `"1d"`), `new_per_day` 0-500, `extra_new_step` 1-200, `desired_retention` 0.7-0.99, `known_threshold` days,
 `revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `slow_replay_rate` 0.3-1.
 
+### `GET /overview` (device)
+The home screen (like Anki's deck list): what each way of studying has now, with the same rules as `/sync/batch`
+(`all` buries siblings, a single kind does not, so the numbers do not add up).
+```json
+{ "now": 1797872968140, "day": "2026-12-21",
+  "modes": { "all": { "new": 4, "learning": 0, "review": 0 }, "spelling": { ... }, "listening": { ... } },
+  "new_limit": 8, "new_left": 5, "new_available": 4, "extra_new_today": 3, "introduced_today": 3,
+  "words_reviewed_today": 6, "known": 0, "needs_sentences": 0 }
+```
+`known` counts Malmun's own words that the vocab API has as known; `words_reviewed_today` counts word+kind pairs answered today.
+
 ### `GET /stats` (device)
 ```json
 { "now": 1797675815921,

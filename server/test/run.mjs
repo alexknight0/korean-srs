@@ -400,6 +400,14 @@ async function main() {
   check("kind=spelling serves only spelling cards", onlyS.status === 200 && onlyS.data.cards.length > 0 && onlyS.data.cards.every((c) => c.kind === "spelling"));
   check("a kind filter does not bury the listening card of a word reviewed today", onlyL.data.cards.some((c) => c.id === "배:listening" || c.id === "별:listening"));
   check("an unknown kind is rejected", (await A.call("GET", "/sync/batch?kind=audio")).status === 400);
+  const ov = await A.call("GET", "/overview");
+  const cnt = (cards, isNew, st) => cards.filter((c) => (isNew ? c.isNew : !c.isNew && (st === 2 ? c.state === 2 : c.state !== 2))).length;
+  const sameAs = (m, b) => m.new === cnt(b, true) && m.review === cnt(b, false, 2) && m.learning === cnt(b, false, 1);
+  check("overview: counts per mode match what the batch for that mode serves",
+    ov.status === 200 && sameAs(ov.data.modes.listening, onlyL.data.cards) && sameAs(ov.data.modes.spelling, onlyS.data.cards)
+    && sameAs(ov.data.modes.all, (await A.call("GET", "/sync/batch?limit=200")).data.cards), JSON.stringify(ov.data));
+  check("overview: limits and today's numbers are present", Number.isInteger(ov.data.new_limit) && Number.isInteger(ov.data.known) && typeof ov.data.day === "string");
+  check("overview: a device token may read it", (await A.call("GET", "/overview", { token: dev1.token })).status === 200);
 
   r = await A.call("GET", "/sync/batch?limit=200");
   const newLimit0 = r.data.counts;

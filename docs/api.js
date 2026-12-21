@@ -61,6 +61,7 @@ export const markBad = (id) => request(`/sentences/${q(id)}/bad`, { method: "POS
 export const getSettings = () => request("/settings");
 export const putSettings = (settings) => request("/settings", { method: "PUT", body: settings });
 export const getStats = () => request("/stats");
+export const getOverview = () => request("/overview");
 export const createDevice = (label) => request("/devices", { method: "POST", body: { label } });
 export const listDevices = () => request("/devices");
 export const revokeDevice = (id) => request(`/devices/${q(id)}`, { method: "DELETE" });

@@ -200,9 +200,9 @@ export function wordsPrompt(raw, vocab) {
   return { segs: w.segs, words };
 }
 
-export async function buildBatch(env, settings, limit = 30, kind = null) {
+/** Everything the study queue is built from (one read of the cards, sentences and today's reviews). */
+async function queueContext(env, settings, now) {
   const db = env.DB;
-  const now = Date.now();
   await refreshCache(env);
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
   const vocab = await loadVocab(db);
@@ -212,11 +212,34 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.created_at, w.lemma`));
   const today = await todayState(db, settings, now);
   const introducedToday = rows.filter((r) => r.first_review_at !== null && dayKey(r.first_review_at, settings) === today.day).length;
-
   const sentencesBy = await loadSentences(db, [...new Set(rows.filter((r) => r.kind === "listening").map((r) => r.lemma))]);
   const hasSentence = (lemma) => (sentencesBy.get(lemma) ?? []).some((s) => validateForServe(s, known));
   const cards = rows.map((r, i) => ({ ...r, order: i }));
-  const qd = buildQueue({ cards, now, settings, extraNew: today.extra, reviewedToday: today.reviewedToday, introducedToday, hasSentence, kind });
+  const queue = (kind) => buildQueue({ cards, now, settings, extraNew: today.extra, reviewedToday: today.reviewedToday, introducedToday, hasSentence, kind });
+  return { vocab, statuses, known, rows, today, introducedToday, sentencesBy, queue };
+}
+
+/** The home screen: what each way of studying (all / spelling / listening) has for now, like Anki's deck list. */
+export async function overview(env, settings) {
+  const now = Date.now();
+  const ctx = await queueContext(env, settings, now);
+  const count = (kind) => { const qd = ctx.queue(kind); return { new: qd.fresh.length, learning: qd.learning.length, review: qd.review.length }; };
+  const all = ctx.queue(null);
+  const reviewsToday = [...ctx.today.reviewedToday.values()].reduce((n, kinds) => n + kinds.size, 0);
+  return {
+    now, day: ctx.today.day,
+    modes: { all: count(null), spelling: count("spelling"), listening: count("listening") },
+    new_limit: all.newLimit, new_left: all.newLeft, new_available: all.freshAvailable, extra_new_today: ctx.today.extra,
+    introduced_today: ctx.introducedToday, words_reviewed_today: reviewsToday,
+    known: [...new Set(ctx.rows.map((r) => r.lemma))].filter((l) => ctx.statuses.get(l) === "known").length, needs_sentences: all.needsSentences.length,
+  };
+}
+
+export async function buildBatch(env, settings, limit = 30, kind = null) {
+  const db = env.DB;
+  const now = Date.now();
+  const { vocab, statuses, known, rows, today, introducedToday, sentencesBy, queue } = await queueContext(env, settings, now);
+  const qd = queue(kind);
 
   const wanted = [...qd.learning, ...qd.review, ...qd.fresh].slice(0, limit);
   // Pool the hints are compared within: other words that are learning/known or already introduced.

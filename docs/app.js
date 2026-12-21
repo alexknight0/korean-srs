@@ -66,7 +66,7 @@ const slowOn = () => api.getPref("slow", "0") === "1";
 function showGate(title, msg, { signin = false, retry = false, signout = false } = {}) {
   $("boot").hidden = true;
   $("app").hidden = true;
-  $("tabs").hidden = true;
+  $("back").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
   $("gate-msg").textContent = msg;
@@ -79,7 +79,6 @@ function showApp() {
   $("boot").hidden = true;
   $("gate").hidden = true;
   $("app").hidden = false;
-  $("tabs").hidden = false;
 }
 
 /** 401 (after the retry) and 403 end up here from anywhere. */
@@ -147,7 +146,7 @@ function showCurrent() {
   R.audioErr = "";
   R.token++;
   renderReview();
-  if (R.card?.kind === "listening") startListening(R.card, R.token);
+  if (R.card?.kind === "listening" && route() === "review") startListening(R.card, R.token); // no sound behind the home screen
 }
 
 function renderReview() {
@@ -186,17 +185,11 @@ function renderDone(area, dock) {
   );
 }
 
-/** Highlights the chosen card kind. */
-function updateMode() {
-  for (const b of document.querySelectorAll("#mode button")) b.setAttribute("aria-pressed", String(b.dataset.mode === off.mode()));
-}
-
-/** Switch between all / spelling only / listening only. The queue is refetched for that kind when online;
- *  offline the saved cards are just filtered. */
+/** Study all / spelling only / listening only (chosen on the home screen). The queue is refetched for that kind
+ *  when online; offline the saved cards are just filtered. */
 async function onMode(m) {
-  if (m === off.mode()) return;
+  if (m === off.mode()) return showCurrent();
   off.setMode(m);
-  updateMode();
   R.emptyChecked = false;
   R.loading = true; renderReview();
   await refill();
@@ -247,13 +240,41 @@ function renderSpelling(card, area, dock) {
     dock.append(input, el("button", { id: "check", type: "button", class: "primary", onclick: checkSpelling, onpointerdown: (e) => e.preventDefault(), text: "Check" }));
     requestAnimationFrame(() => input.focus({ preventScroll: true }));
   } else {
-    const d = renderDiff(diff(R.typed, p.ko));
-    d.typed.id = "diff-typed"; d.answer.id = "diff-answer";
-    area.classList.toggle("correct", !!R.correct);
-    area.append(el("div", { class: R.correct ? "verdict-ok" : R.typed ? "verdict-bad" : "muted", id: "verdict", text: R.correct ? "✓ Correct" : R.typed ? "Not quite" : "Answer" }), R.typed ? d.typed : null, d.answer);
-    if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
+    area.append(answerPanel(R.typed, p.ko, R.correct));
+    if (p.origin) area.append(originView(p.origin));
     dock.append(ratingRow(card, R.correct ? 3 : 1));
   }
+}
+
+/** The checked answer, as in Anki's type-in cards but tidier: right = the word in green with a tick; wrong = what you
+ *  typed (wrong letters struck through) above the answer (missing letters marked); nothing typed = just the answer. */
+function answerPanel(typed, answer, correct) {
+  const d = renderDiff(diff(typed, answer));
+  d.typed.id = "diff-typed"; d.answer.id = "diff-answer";
+  if (correct) {
+    return el("div", { class: "answer-panel ok", id: "answer-panel" },
+      el("div", { class: "ap-verdict", id: "verdict", text: "✓ Correct" }), d.answer);
+  }
+  const row = (label, node) => el("div", { class: "ap-row" }, el("span", { class: "ap-label", text: label }), node);
+  return el("div", { class: "answer-panel" + (typed ? " bad" : ""), id: "answer-panel" },
+    el("div", { class: "ap-verdict", id: "verdict", text: typed ? "✗ Not quite" : "Answer" }),
+    typed ? row("You typed", d.typed) : null,
+    row(typed ? "Answer" : "", d.answer));
+}
+
+/** A word's origin note (e.g. "금 (金): Gold"), every hanja character a link to its page in Alex's dictionary,
+ *  as on his Anki cards. */
+function originView(text) {
+  const box = el("div", { class: "origin", id: "origin" });
+  let plain = "";
+  for (const ch of text) {
+    if (/\p{Script=Han}/u.test(ch)) {
+      if (plain) { box.append(plain); plain = ""; }
+      box.append(extLink("hanja-link", hanjaLink(ch), ch, `Words written with ${ch}`));
+    } else plain += ch;
+  }
+  if (plain) box.append(plain);
+  return box;
 }
 
 function checkSpelling() {
@@ -281,7 +302,7 @@ function renderListening(card, area, dock) {
   } else {
     area.append(koBig(p), el("div", { class: "en-line", id: "ans-en", text: p.en }),
       el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
-    if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
+    if (p.origin) area.append(originView(p.origin));
     dock.append(el("button", { id: "hide", type: "button", class: "hide-btn", title: "Hide the sentence again (key h)", onclick: hideAnswer, text: "Hide sentence" }), ratingRow(card, null));
   }
 }
@@ -570,8 +591,6 @@ function onBad() {
 }
 
 $("undo").addEventListener("click", onUndo);
-for (const b of document.querySelectorAll("#mode button")) b.addEventListener("click", () => onMode(b.dataset.mode));
-updateMode();
 $("bad").addEventListener("click", onBad);
 $("suspend").addEventListener("click", () => onWordAction("suspend"));
 $("know").addEventListener("click", () => onWordAction("known"));
@@ -591,6 +610,66 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "1" && canRateNow()) rate(1);
   else if (e.key === "2" && canRateNow()) rate(3);
 });
+
+// ------------------------------------------------------------------ home
+const MODE_INFO = [
+  ["all", "Mixed", "Spelling and listening cards together"],
+  ["spelling", "Spelling", "See the English, type the Korean"],
+  ["listening", "Listening", "Hear sentences, check you understood"],
+];
+
+/** The home screen, like Anki's deck list: one row per way of studying with its new / learning / review counts,
+ *  then today's numbers and the way to stats and options. Counts come from GET /overview (the last answer is kept
+ *  for offline use). */
+async function renderHome() {
+  const box = $("screen-home");
+  const draw = (ov, note) => {
+    const m = ov?.modes;
+    const n = (x) => (m ? String(x) : "–");
+    box.replaceChildren(
+      el("div", { class: "home" },
+        el("div", { class: "home-modes", id: "home-modes" }, MODE_INFO.map(([key, title, sub]) => {
+          const c = m?.[key] ?? {};
+          return el("button", { type: "button", class: "mode-row" + (off.mode() === key ? " last" : ""), "data-mode": key, onclick: () => startMode(key) },
+            el("span", { class: "mr-text" }, el("span", { class: "mr-title", text: title }), el("span", { class: "mr-sub", text: sub })),
+            el("span", { class: "mr-counts" },
+              el("b", { class: "c-new", title: "New", text: n(c.new ?? 0) }),
+              el("b", { class: "c-learn", title: "Learning", text: n(c.learning ?? 0) }),
+              el("b", { class: "c-review", title: "Review", text: n(c.review ?? 0) })));
+        })),
+        el("div", { class: "home-legend muted" }, el("span", { class: "c-new", text: "New" }), " · ", el("span", { class: "c-learn", text: "Learning" }), " · ", el("span", { class: "c-review", text: "Review" })),
+        note ? el("p", { class: "muted", text: note }) : null,
+        ov ? el("div", { class: "home-today" },
+          el("div", {}, el("b", { text: String(ov.words_reviewed_today ?? 0) }), el("span", { text: "reviewed today" })),
+          el("div", {}, el("b", { text: String(ov.known ?? 0) }), el("span", { text: "known words" })),
+          el("div", {}, el("b", { text: `${ov.introduced_today ?? 0}/${ov.new_limit ?? 0}` }), el("span", { text: "new today" }))) : null,
+        el("div", { class: "home-links" },
+          el("a", { href: "#stats", class: "btn", text: "Stats" }),
+          el("a", { href: "#settings", class: "btn", text: "Options" }),
+          el("a", { href: "#devices", class: "btn", text: "Phone" }))));
+  };
+  let cached = null;
+  try { cached = JSON.parse(api.getPref("overview", "null")); } catch {}
+  draw(cached, cached ? null : "Loading…");
+  let ov;
+  try {
+    await syncNow();
+    ov = await api.getOverview();
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    if (route() === "home") draw(cached, "Can't reach the server. These counts may be old.");
+    return;
+  }
+  api.setPref("overview", JSON.stringify(ov));
+  if (route() === "home") draw(ov, null);
+}
+
+/** A row on the home screen: study that way. */
+function startMode(m) {
+  const switching = m !== off.mode();
+  location.hash = "#review"; // showRoute shows the card on screen…
+  if (switching) onMode(m); // …and a new kind refetches the queue
+}
 
 // ------------------------------------------------------------------ stats
 async function renderStats() {
@@ -726,19 +805,20 @@ async function renderDevicesListOnly() {
 }
 
 // ------------------------------------------------------------------ routing
-const TABS = ["review", "stats", "settings", "devices"];
+const TABS = ["home", "review", "stats", "settings", "devices"];
 function route() {
   const h = location.hash.slice(1);
-  return TABS.includes(h) ? h : "review";
+  return TABS.includes(h) ? h : "home";
 }
 
 function showRoute() {
   const r = route();
   for (const t of TABS) $(`screen-${t}`).hidden = t !== r;
-  for (const a of $("tabs").querySelectorAll("a")) {
-    if (a.dataset.tab === r) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-  }
-  if (r === "stats") renderStats();
+  $("back").hidden = r === "home";
+  if (r !== "review") { stopAudio(); closePopup(); }
+  if (r === "home") renderHome();
+  else if (r === "review") { if (!R.loading) showCurrent(); } // (re)open the card on screen; a listening card plays once
+  else if (r === "stats") renderStats();
   else if (r === "settings") renderSettings();
   else if (r === "devices") renderDevices();
 }

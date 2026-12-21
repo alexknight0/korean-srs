@@ -7,6 +7,7 @@ import { getSettings, putSettings } from "./settings.js";
 import { checkShape, checkWords } from "./sentences.js";
 import {
   addExtraNew, buildBatch, markBad, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
+  overview,
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
@@ -36,7 +37,7 @@ export default {
 
 // A device token (the Android app) reaches only what studying needs.
 const DEVICE_ROUTES = [
-  ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/],
+  ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
   ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/],
 ];
@@ -105,6 +106,7 @@ async function route(request, env, url, cors, identity) {
   }
 
   if (pathname === "/stats" && method === "GET") return json(await stats(env, await getSettings(db)), 200, cors);
+  if (pathname === "/overview" && method === "GET") return json(await overview(env, await getSettings(db)), 200, cors);
 
   // ----- devices (sign-in or API token only) -----
   if (pathname === "/devices" && method === "POST") {
