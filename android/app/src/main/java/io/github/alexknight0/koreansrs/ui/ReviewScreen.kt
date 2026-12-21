@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -246,7 +247,7 @@ private fun ListeningView(c: Controller, card: Card) {
             if (r.phase == Phase.ASK) Text("Listen, then show the answer.")
             else {
                 if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it })
-                else Text(p.ko, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
+                else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 45.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ans-ko"))
                 Text(p.en ?: "", fontSize = 20.sp, modifier = Modifier.testTag("ans-en"))
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("origin")) }
@@ -274,12 +275,14 @@ fun delayText(d: WordDelay) = "Pushed back: needs ${d.requiredDays} days (was ${
 private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
     val dark = isSystemInDarkTheme()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val joined = remember(p.ko) { WordJoined(p.ko) }
+    val segs = remember(p) { validSegs(p.segs, p.ko.length) }
     val text = remember(p, dark) {
         buildAnnotatedString {
             var at = 0
-            for (s in p.segs.sortedBy { it.a }) {
-                if (s.a < at || s.b > p.ko.length || s.a >= s.b) continue
-                append(p.ko.substring(at, s.a))
+            // Text is drawn with word joiners (no line break inside a chunk); spans use the mapped offsets.
+            for (s in segs) {
+                append(joined.text.substring(joined.toMapped(at), joined.toMapped(s.a)))
                 val style = when (p.words[s.lemma]?.state) {
                     "unknown" -> SpanStyle(color = WordColors.unknown(dark))
                     "learning" -> SpanStyle(color = WordColors.learning(dark), textDecoration = TextDecoration.Underline)
@@ -287,20 +290,27 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit) {
                     "ignored" -> SpanStyle(color = muted)
                     else -> SpanStyle()
                 }
-                withStyle(style) { append(p.ko.substring(s.a, s.b)) }
+                withStyle(style) { append(joined.text.substring(joined.toMapped(s.a), joined.toMapped(s.b))) }
                 at = s.b
             }
-            append(p.ko.substring(at))
+            append(joined.text.substring(joined.toMapped(at)))
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val slop = with(LocalDensity.current) { 24.dp.toPx() }
     Text(
-        text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold,
+        text, fontSize = 30.sp, lineHeight = 45.sp, fontWeight = FontWeight.SemiBold,
         onTextLayout = { layout = it },
         modifier = Modifier.testTag("ans-ko").pointerInput(p) {
             detectTapGestures { pos ->
                 val l = layout ?: return@detectTapGestures
-                segAt(p.segs, l.getOffsetForPosition(pos))?.let { onWord(it.lemma) }
+                // Each word's character boxes (per line); the tap goes to the nearest word within the slop.
+                val boxes = segs.map { s ->
+                    (joined.toMapped(s.a) until joined.toMapped(s.b)).filter { text.text[it] != WORD_JOINER }.map {
+                        l.getBoundingBox(it).let { r -> HitBox(r.left, r.top, r.right, r.bottom) }
+                    }
+                }
+                nearestWord(boxes, pos.x, pos.y, slop)?.let { onWord(segs[it].lemma) }
             }
         },
     )
