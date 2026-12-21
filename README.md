@@ -136,6 +136,14 @@ https://korean-srs.alexknight0.workers.dev.
   `--max-words N`, `--dry-run`). Idempotent: only words below the target get new sentences. A listening card is
   shown only when its word has a sentence with audio. To schedule it, a launchd agent running that command daily
   works (not set up).
+* **Word popup data** (`sentences.words`, migration 0002): `generate.mjs` stores each new sentence with word spans
+  (`segs`: UTF-16 offsets, a word with its particle is one span), an English gloss and hanja per lemma (from the
+  korean-dict data, `DICT_DATA`, default `~/projects/korean-dict/data`). `cd tools && node backfill-words.mjs`
+  (`--dry-run`, `--limit N`, `--all` to redo every sentence) fills older sentences; it only writes Malmun's D1.
+  Word state (known / probable / learning / unknown) is never stored: the Worker adds it when it serves a batch.
+  Known limit: a word's hanja come from the 기초사전 homonyms whose meaning is in the gloss, so a homonym can show a
+  hanja that fits another meaning (왜 shows 倭). Real example (production): `나무에 핀 꽃 가시를 조심하세요.` has
+  segs `[[0,3,"나무"],[4,5,"피다"],[6,7,"꽃"],[8,11,"가시"],[12,17,"조심하다"]]`, 가시 = "needle; visibility" `可視`.
 * **Import words**: `cd tools && python3 import_anki.py` (Anki closed or not, it copies the file) then
   `node import.mjs` (dry run) and `node import.mjs --apply`.
 * **Deploy the Worker**: `cd server && npx wrangler deploy`. Logs: `npx wrangler tail`. Migrations:
