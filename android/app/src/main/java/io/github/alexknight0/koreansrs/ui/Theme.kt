@@ -32,8 +32,6 @@ fun MalmunTheme(content: @Composable () -> Unit) {
 object DiffColors {
     val wrong = Color(0xFFD94B4B)
     val missing = Color(0xFF2E9E6B)
-    /** Whole answer right: text and tint. */
-    val correct = Color(0xFF2E9E6B)
 }
 
 /** Word state colours for the answer sentence (same hues as the website); [dark] picks the variant readable on the theme. */

@@ -1,4 +1,4 @@
 // Set automatically by the pre-commit hook (tools/pre-commit) on every commit.
 // update.js compares these with the live file on GitHub Pages to show whether an update is available.
-export const VERSION = "2026-12-21T16:09:50Z";
+export const VERSION = "2026-12-21T16:40:59Z";
 export const VERSION_FILES = {"api.js": "933fdbae7ed58569ab1ffa6d6b00483f9807668ad2e040e023052d9f9863a565", "app.js": "dba558952de3d5a905661303e2abd487b16c763f375af6b81ff9944b91d1fa89", "auth.js": "154147950a5fbbf02fb1666c57aefe00a400f3639dc7ef4e16dc1124994d6668", "icon.svg": "e29c578601ce7750b042f72468804a21d3c5f644cb159b2f123c247b4f17a4d0", "index.html": "d61fab9c8e8e26cbec0fd73ea4a82333b81715595d677a839f835908e2736153", "manifest.webmanifest": "07ffc17e9ca0e4d394d14da4f78aef2b352443c45d68acbbde82ba78d0973d4f", "offline.js": "b1590357ca438538c2cbc1af06a4c52aee41dc1f4540d037ed5e0111e284dea0", "style.css": "6a00f5fec57e7853441a948aeba64e44fb84dcc84572ad507c3bc681dd38b983", "sw.js": "6f4150ea2c8c03b86b961c2ae1ea8e4f56d858193e415f4336a3c8cbe5674a6e", "typein.js": "516eadc726cf25c8b6bf93d650f39f36136ceb79781bbe22ed9e67d783ee42b5"};

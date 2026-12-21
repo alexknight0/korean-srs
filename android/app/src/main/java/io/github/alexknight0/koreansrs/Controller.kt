@@ -3,7 +3,6 @@ package io.github.alexknight0.koreansrs
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.util.Log
 import android.media.PlaybackParams
 import android.net.ConnectivityManager
 import android.net.Network
@@ -132,7 +131,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             try {
                 HttpMalmunApi(info.api, info.token, "android").getSettings() // any device route proves the token works
                 if (device?.api != info.api) { session.state = SessionState(); changed() } // another server: the old queue is not ours
-                val d = Device(info.token, info.api, device?.slow ?: false, device?.mode ?: "all", device?.imeHeightPx ?: 0)
+                val d = Device(info.token, info.api, device?.slow ?: false, device?.mode ?: "all")
                 store.saveDevice(d)
                 device = d
                 connect(d)
@@ -175,7 +174,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (device == null) return
         interacted = false
         emptyChecked = false
-        showCurrent(keepIfSame = true)
+        showCurrent()
         scope.launch { refill(initial = true) }
     }
 
@@ -196,7 +195,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
         online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
         if (r.ok) {
-            if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
+            if (!initial || !interacted) showCurrent() else rev = rev.copy(loading = false)
             prefetch()
         } else {
             rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
@@ -226,17 +225,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     // ---------------------------------------------------------------- review
-    /** [keepIfSame]: refill, open and mode changes re-show the card already on screen without restarting it. rate/undo/hide never set it. */
-    fun showCurrent(keepIfSame: Boolean = false) {
-        val next = session.nextCard(System.currentTimeMillis())
-        val shown = rev.card
-        if (keepIfSame && session.isSameShown(shown, next)) {
-            session.pin(shown!!) // a refill may have brought another sentence for it: the one on screen stays
-            rev = rev.copy(loading = false, offlineEmpty = false)
-            return
-        }
+    fun showCurrent() {
         stopAudio()
-        val card = next
+        val card = session.nextCard(System.currentTimeMillis())
         if (card != null) emptyChecked = false
         token++
         rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
@@ -398,7 +389,6 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         else mp.playbackParams = PlaybackParams().setSpeed(1f)
         mp.seekTo(0)
         mp.start()
-        Log.i("MalmunAudio", "start ${rev.card?.id} ${rev.card?.prompt?.sentenceId}") // lets a test count how often a card's audio starts
         true
     } catch (e: Exception) { false }
 
@@ -417,17 +407,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         device = n
         session.mode = m
         emptyChecked = false
-        showCurrent(keepIfSame = true)
+        showCurrent()
         scope.launch { refill() }
-    }
-
-    /** Remembers the tallest keyboard seen (settled value, in px); saved so the first listening card after a restart can reserve it. */
-    fun noteIme(px: Int) {
-        val d = device ?: return
-        if (px <= d.imeHeightPx) return
-        val n = d.copy(imeHeightPx = px)
-        store.saveDevice(n)
-        device = n
     }
 
     fun toggleSlow() {
