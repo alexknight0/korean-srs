@@ -88,6 +88,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private var modesJob: Job? = null
     private var progressJob: Job? = null
     private var holding = false
+    /** How long, on this output (e.g. AirPods, ~0.4 s), the sound takes to start after play; learnt from the player's
+     *  settled timestamps and used for the start of the next play, when its timestamps are not settled yet. */
+    private var learnedLagMs = -1f
     // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
     // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
     // The bar runs on a steady clock from when the sound starts; any correction from the player's own (uneven) position
@@ -501,6 +504,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             // at the playback speed and leans up to 50% faster or slower to close the gap to that target.
             // Without any measured timestamp after 400 ms, a plain clock (time x speed) is the target.
             val asked = android.os.SystemClock.uptimeMillis()
+            speedChanged = false
             var shown = 0f // ms of audio the bar shows
             var last = asked
             var lastLog = 0L
@@ -508,19 +512,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 val now = android.os.SystemClock.uptimeMillis()
                 val ts = runCatching { mp.timestamp }.getOrNull()
                 val measured = ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0
+                val sinceStart = (now - asked).toFloat()
+                // On Bluetooth the first half second of timestamps leaves out the output latency (the target jumped back
+                // ~0.2 s at 0.5 s in, on AirPods). With a lag learnt from an earlier play, the start runs from that instead.
+                val early = sinceStart < 800f && learnedLagMs >= 0f
                 val target: Float? = when {
+                    early -> ((sinceStart - learnedLagMs) * anchorSpeed).coerceAtLeast(0f)
                     measured -> ts!!.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
                     now - asked > 400 -> { if (anchorAt < asked) reanchor(0f, anchorSpeed); estimatedPos(now) }
                     else -> null // not started yet as far as we know: the bar waits at 0
                 }
                 val dt = (now - last).toFloat(); last = now
-                if (target != null) {
-                    val rate = if (measured) ts!!.mediaClockRate.coerceAtLeast(0f) else anchorSpeed
+                // Learn the lag once the timestamps have settled, from plays at one steady speed.
+                if (measured && sinceStart > 1200f && !speedChanged) learnedLagMs = (sinceStart - target!! / ts!!.mediaClockRate.coerceAtLeast(0.1f)).coerceIn(0f, 1500f)
+                if (target != null && (target > 0f || shown > 0f)) {
+                    val rate = if (measured && !early) ts!!.mediaClockRate.coerceAtLeast(0f) else anchorSpeed
                     val lean = ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)
                     shown += dt * rate * (1f + lean) // never capped at the target: a lagging target only slows it down
                     if (target - shown > 600f) shown = target // far behind (e.g. a seek): catch up at once
                     progress = (shown / dur).coerceIn(0f, 1f)
-                    if (now - lastLog > 100) { lastLog = now; android.util.Log.d("MalmunBar", "t=${now - asked} target=${target.toInt()} shown=${shown.toInt()} measured=$measured rate=$rate dur=${dur.toInt()}") }
+                    if (now - lastLog > 100) { lastLog = now; android.util.Log.d("MalmunBar", "t=${now - asked} target=${target.toInt()} shown=${shown.toInt()} measured=$measured early=$early lag=${learnedLagMs.toInt()} rate=$rate dur=${dur.toInt()}") }
                     // The sound is over: show Replay now (the player's own "completed" comes late).
                     if (shown >= dur) { playing = false; progress = 1f; break }
                 }
@@ -530,9 +541,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         true
     } catch (e: Exception) { false }
 
+    private var speedChanged = false
+
     /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
     private fun setSpeed(mp: MediaPlayer, speed: Float) {
         if (playing) runCatching {
+            speedChanged = true
             reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed) // (before start: just the new speed)
             mp.playbackParams = mp.playbackParams.setSpeed(speed)
         }
