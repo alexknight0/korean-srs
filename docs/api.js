@@ -55,6 +55,8 @@ export const getBatch = (limit = 30, kind = null) => request(`/sync/batch?limit=
 export const postReviews = (events) => request("/sync/reviews", { method: "POST", body: { device: "web", events } });
 export const extraNew = (n) => request("/cards/extra-new", { method: "POST", body: n ? { n } : {} });
 export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });
+/** Sets a word to known | learning | unknown in the vocab API (through the Worker). Resolves {lemma, status, applied, state, delay}. */
+export const setWordState = (lemma, status) => request(`/words/${q(lemma)}/state`, { method: "POST", body: { status } });
 export const markBad = (id) => request(`/sentences/${q(id)}/bad`, { method: "POST" });
 export const getSettings = () => request("/settings");
 export const putSettings = (settings) => request("/settings", { method: "PUT", body: settings });

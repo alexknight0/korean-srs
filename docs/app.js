@@ -154,6 +154,7 @@ function renderReview() {
   const card = R.card;
   const area = $("card");
   const dock = $("dock");
+  closePopup();
   area.replaceChildren();
   dock.replaceChildren();
   updateCounts();
@@ -277,12 +278,138 @@ function renderListening(card, area, dock) {
     area.append(el("div", { class: "muted", text: "Listen, then show the answer." }));
     dock.append(el("button", { id: "show", type: "button", class: "primary", onclick: showAnswer, text: "Show answer" }));
   } else {
-    area.append(el("div", { class: "ko-big", id: "ans-ko", text: p.ko }), el("div", { class: "en-line", id: "ans-en", text: p.en }),
+    area.append(koBig(p), el("div", { class: "en-line", id: "ans-en", text: p.en }),
       el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
     if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
     dock.append(ratingRow(card, null));
   }
 }
+
+// ------------------------------------------------------------------ word popup (listening card, answer showing)
+const STATE_LABEL = { known: "Known", probable: "Probably known (reviews)", learning: "Learning", unknown: "Unknown", ignored: "Ignored" };
+let popup = null; // {lemma, node, anchor, delay}
+let popupCloseTimer = 0;
+let lastPointer = "mouse";
+
+/** The sentence. With p.segs (and p.words) each word, with its particle or ending, is a coloured .w span; the text stays exactly p.ko. */
+function koBig(p) {
+  const box = el("div", { class: "ko-big", id: "ans-ko" });
+  const segs = (p.segs ?? []).filter((s) => Array.isArray(s) && s[0] >= 0 && s[1] > s[0] && s[1] <= p.ko.length).sort((a, b) => a[0] - b[0]);
+  if (!segs.length || !p.words) { box.textContent = p.ko; return box; }
+  let at = 0;
+  for (const [a, b, lemma] of segs) {
+    if (a < at) continue; // overlapping span: ignore
+    if (a > at) box.append(p.ko.slice(at, a));
+    const w = p.words[lemma];
+    box.append(el("span", { class: w ? `w w-${w.state}` : "", "data-lemma": w ? lemma : null, text: p.ko.slice(a, b) }));
+    at = b;
+  }
+  if (at < p.ko.length) box.append(p.ko.slice(at));
+  return box;
+}
+
+function closePopup() {
+  clearTimeout(popupCloseTimer);
+  popup?.node.remove();
+  popup = null;
+}
+
+function wordSpans(lemma) {
+  return [...document.querySelectorAll("#ans-ko .w")].filter((n) => n.dataset.lemma === lemma);
+}
+
+function positionPopup() {
+  if (!popup) return;
+  const r = popup.anchor.getBoundingClientRect();
+  const n = popup.node;
+  const w = n.offsetWidth, h = n.offsetHeight;
+  const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8));
+  let top = r.bottom + 6;
+  if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  n.style.left = `${left}px`;
+  n.style.top = `${top}px`;
+}
+
+function renderPopup() {
+  if (!popup || !R.card) return;
+  const info = R.card.prompt.words?.[popup.lemma];
+  if (!info) return closePopup();
+  const online = navigator.onLine !== false;
+  const btn = (status, label) => el("button", {
+    type: "button", "data-status": status, "aria-pressed": String(info.state === status), disabled: online ? null : true,
+    onclick: () => changeWord(popup.lemma, status),
+  }, label);
+  popup.node.replaceChildren(
+    el("div", { class: "wc-lemma", text: popup.lemma }),
+    el("div", { class: "wc-en", text: info.en || "No meaning found" }),
+    ...(info.hanja ?? []).map((h) => el("div", { class: "wc-hanja" }, el("b", { text: h.sp }), " ", (h.ch ?? []).map(([c, rd, mn]) => `${c} ${rd} ${mn}`).join(" · "))),
+    el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }),
+    el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
+    online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
+    popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
+  );
+  positionPopup();
+}
+
+function openPopup(anchor) {
+  const lemma = anchor.dataset.lemma;
+  if (popup?.lemma === lemma && popup.anchor === anchor) return;
+  const delay = popup?.lemma === lemma ? popup.delay : null;
+  closePopup();
+  const node = el("div", { id: "word-card", class: "word-card", role: "dialog", "aria-label": "Word" });
+  // Clicking inside never moves keyboard focus, so 1 / 2 / Space / r keep working.
+  node.addEventListener("pointerdown", (e) => e.preventDefault());
+  node.addEventListener("pointerenter", () => clearTimeout(popupCloseTimer));
+  node.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") scheduleClose(); });
+  document.body.append(node);
+  popup = { lemma, node, anchor, delay };
+  renderPopup();
+}
+
+function scheduleClose() {
+  clearTimeout(popupCloseTimer);
+  popupCloseTimer = setTimeout(closePopup, 250);
+}
+
+async function changeWord(lemma, status) {
+  if (navigator.onLine === false) return;
+  let r;
+  try {
+    r = await api.setWordState(lemma, status);
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    return toast(e.kind === "network" ? "Can't reach the server. The word was not changed." : e.message);
+  }
+  if (r.applied === false) { toast("The server has word changes switched off."); return; }
+  off.setWordState(lemma, r.state);
+  for (const n of wordSpans(lemma)) n.className = `w w-${r.state}`;
+  if (popup?.lemma === lemma) {
+    popup.delay = r.delay ? `Pushed back: needs ${r.delay.required_days} days (was ${r.delay.previous})` : null;
+    renderPopup();
+  }
+}
+
+// Mouse: hover opens, leaving closes (unless the pointer moved onto the card). Touch: tap toggles, a tap elsewhere closes.
+const answerWord = (t) => (t instanceof Element ? t.closest("#ans-ko .w") : null);
+document.addEventListener("pointerover", (e) => {
+  const w = answerWord(e.target);
+  if (w && e.pointerType === "mouse") { clearTimeout(popupCloseTimer); openPopup(w); }
+});
+document.addEventListener("pointerout", (e) => {
+  if (answerWord(e.target) && e.pointerType === "mouse") scheduleClose();
+});
+document.addEventListener("pointerdown", (e) => {
+  lastPointer = e.pointerType;
+  if (popup && !answerWord(e.target) && !popup.node.contains(e.target)) closePopup();
+});
+document.addEventListener("click", (e) => {
+  const w = answerWord(e.target);
+  if (!w || lastPointer === "mouse") return;
+  if (popup?.anchor === w) closePopup(); else openPopup(w);
+});
+window.addEventListener("resize", positionPopup);
+window.addEventListener("online", renderPopup);
+window.addEventListener("offline", renderPopup);
 
 function showAnswer() {
   if (R.phase !== "ask") return;

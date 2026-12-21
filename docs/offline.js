@@ -120,6 +120,15 @@ export function wordAction(lemma, type) {
   save();
 }
 
+/** After a word's state changed: every saved card (queue and undo history) whose sentence has that lemma shows the new state. */
+export function setWordState(lemma, state) {
+  for (const c of [...S.queue, ...S.history.map((h) => h.card)]) {
+    const w = c.prompt?.words?.[lemma];
+    if (w) w.state = state;
+  }
+  save();
+}
+
 /** Cards the server reports as changed: refresh the not-yet-answered copies (state, due and the button previews). */
 function applyServerCards(cards) {
   for (const sc of cards ?? []) {

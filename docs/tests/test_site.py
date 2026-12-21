@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -134,8 +135,8 @@ def run():
         srv.shutdown()
 
 
-def new_context(browser, base, info, user=ALEX, viewport=None, sw="block"):
-    ctx = browser.new_context(viewport=viewport or {"width": 420, "height": 800}, service_workers=sw)
+def new_context(browser, base, info, user=ALEX, viewport=None, sw="block", touch=False):
+    ctx = browser.new_context(viewport=viewport or {"width": 420, "height": 800}, service_workers=sw, has_touch=touch, is_mobile=touch)
     ctx.route("https://www.gstatic.com/firebasejs/13.0.0/firebase-app.js", fulfiller(FAKE_APP))
     ctx.route("https://www.gstatic.com/firebasejs/13.0.0/firebase-auth.js", fulfiller(FAKE_AUTH))
     ctx.route("https://cdn.jsdelivr.net/**", fulfiller(UPDATE_JS))
@@ -457,6 +458,8 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(True, "unreachable server shows the banner")
     ctx.close()
 
+    test_word_popup(browser, base, info, admin, errors)
+
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
     page = open_app(ctx, base, errors)
@@ -481,6 +484,182 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
     bad = [e for e in errors if "Failed to load resource" not in e and "net::ERR" not in e]
     check(not bad, f"no page errors {bad[:3]}")
+
+
+POPUP_KO = "책을 고르다 달이 별 의자요"
+POPUP_WORDS = {
+    "책": {"en": "book", "hanja": [{"sp": "冊", "ch": [["冊", "책", "book"]]}], "state": "known"},
+    "고르다": {"en": "to choose; to pick", "hanja": [], "state": "learning"},
+    "달": {"en": "moon", "hanja": [], "state": "probable"},
+    "별": {"en": "star", "hanja": [], "state": "unknown"},
+    "의자": {"en": "chair", "hanja": [{"sp": "椅子", "ch": [["椅", "의", "chair"], ["子", "자", "child; small thing"]]}], "state": "ignored"},
+}
+
+
+def popup_card():
+    segs = []
+    for lemma, surface in (("책", "책을"), ("고르다", "고르다"), ("달", "달이"), ("별", "별"), ("의자", "의자")):
+        a = POPUP_KO.index(surface)
+        segs.append([a, a + len(surface), lemma])
+    step = lambda n: {"state": 2, "due": 0, "in": n, "stability": 1}
+    return {"id": "고르다:listening", "kind": "listening", "lemma": "고르다", "state": 2, "due": 0, "stability": 5, "reps": 3, "lapses": 0, "isNew": False,
+            "preview": {"again": step(60000), "good": step(86400000)},
+            "prompt": {"sentenceId": "sa1", "audioUrl": "/audio/sa1", "ko": POPUP_KO, "en": "popup sentence", "lemma": "고르다", "word": "to choose", "origin": "고르다 어원",
+                       "segs": segs, "words": json.loads(json.dumps(POPUP_WORDS))}}
+
+
+def popup_context(browser, base, info, viewport=None, touch=False):
+    """A signed-in context whose /sync/batch holds one crafted listening card (fixed sentence, fixed word states)."""
+    ctx = new_context(browser, base, info, viewport=viewport, touch=touch)
+
+    def serve(route):
+        res = route.fetch()
+        data = res.json()
+        data["cards"] = [popup_card()]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+    ctx.route("**/sync/batch**", serve)
+    return ctx
+
+
+def word_box(page, lemma):
+    return page.eval_on_selector(f'#ans-ko .w[data-lemma="{lemma}"]', "e => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom}; }")
+
+
+def test_word_popup(browser, base, info, admin, errors):
+    """The word popup on the listening card. Only the FAKE vocab API is involved (the Worker is the local fixture)."""
+    ctl = info["ctl"]
+    get_json(ctl + "/vocab-reset", method="POST", body={})
+    get_json(ctl + "/vocab-probable/" + urllib.parse.quote("달"))  # known by reviews in the fake vocab API ...
+    admin("/admin/vocab-refresh", "POST", {})  # ... and in the Worker's cache
+    ctx = popup_context(browser, base, info)
+    hosts = []
+    ctx.on("request", lambda r: hosts.append(r.url))
+    page = open_app(ctx, base, errors)
+    reviews = []
+    page.on("request", lambda r: r.url.endswith("/sync/reviews") and reviews.append(json.loads(r.post_data)))
+    page.wait_for_selector("#show", timeout=20000)
+    check(page.locator(".w").count() == 0 and page.locator("#word-card").count() == 0, "popup: no word spans and no popup before Show answer")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.inner_text("#ans-ko") == POPUP_KO and page.locator("#ans-ko .w").count() == 5, "popup: sentence text is unchanged and has 5 word spans")
+    classes = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.dataset.lemma + ':' + e.className)")
+    check(classes == ["책:w w-known", "고르다:w w-learning", "달:w w-probable", "별:w w-unknown", "의자:w w-ignored"], f"popup: spans carry their state class {classes}")
+    colours = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => getComputedStyle(e).color)")
+    check(colours[3] == "rgb(255, 214, 92)" and colours[1] == "rgb(126, 226, 184)" and colours[0] != colours[3] and colours[0] == colours[2], f"popup: unknown yellow, learning green, known/probable plain {colours}")
+    check(page.eval_on_selector('#ans-ko .w[data-lemma="고르다"]', "e => getComputedStyle(e).textDecorationLine + getComputedStyle(e).textDecorationStyle") == "underlinedotted", "popup: learning words have a dotted underline")
+
+    # hover over the particle part of 책을 (the right edge of the span) opens the card
+    b = word_box(page, "책")
+    page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card")
+    card = page.inner_text("#word-card")
+    check("책" in card and "book" in card and "冊 책 book" in card and "Known" in card, f"popup: hovering the particle opens the card with meaning and hanja {card!r}")
+    check(page.get_attribute('#word-card [data-status="known"]', "aria-pressed") == "true" and page.get_attribute('#word-card [data-status="learning"]', "aria-pressed") == "false", "popup: the current state button is marked")
+    page.evaluate("window.__plays.length = 0")
+    page.keyboard.press("r")
+    check(page.evaluate("window.__plays.length") == 1 and page.locator("#word-card").count() == 1, "popup: replay hotkey works while the popup is open and keeps it open")
+    check(page.evaluate("document.activeElement === document.body || !document.getElementById('word-card').contains(document.activeElement)"), "popup: the card does not take focus")
+    page.mouse.move(5, 400)
+    page.wait_for_selector("#word-card", state="detached")
+    check(True, "popup: leaving the word closes the card")
+    # moving from the word onto the card keeps it open
+    page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card")
+    cb = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(); return {l: r.left, t: r.top, w: r.width, h: r.height}; }")
+    page.mouse.move(cb["l"] + cb["w"] / 2, cb["t"] + 8, steps=5)
+    page.wait_for_timeout(500)
+    check(page.locator("#word-card").count() == 1, "popup: moving onto the card keeps it open")
+
+    # probable -> learning: one delay call, days shown, spans recoloured
+    b = word_box(page, "달")
+    page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '달'")
+    check("Probably known (reviews)" in page.inner_text("#word-card"), "popup: a probable word shows 'Probably known (reviews)'")
+    page.click('#word-card [data-status="learning"]')
+    page.wait_for_function("document.querySelector('#word-card .wc-delay')")
+    check(page.inner_text("#word-card .wc-delay") == "Pushed back: needs 120 days (was 60)", "popup: delay result is shown: " + page.inner_text("#word-card .wc-delay"))
+    check(page.get_attribute('#ans-ko .w[data-lemma="달"]', "class") == "w w-learning", "popup: the span turned learning")
+    check(get_json(ctl + "/vocab-delays") == ["달"], "popup: delay was called exactly once, for 달")
+    puts = [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT"]
+    check(any(c["path"] == "/words/달" and c["body"]["status"] == "learning" for c in puts), "popup: the fake vocab API got PUT 달 learning")
+
+    # known -> learning: no delay; saved card updated
+    b = word_box(page, "책")
+    page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '책'")
+    page.click('#word-card [data-status="learning"]')
+    page.wait_for_function("document.querySelector('#ans-ko .w[data-lemma=\"책\"]').classList.contains('w-learning')")
+    check(get_json(ctl + "/vocab-delays") == ["달"], "popup: known -> learning does not call delay")
+    check("Pushed back" not in page.inner_text("#word-card"), "popup: no delay message for a known word")
+    saved = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.words")
+    check(saved["책"]["state"] == "learning" and saved["달"]["state"] == "learning", f"popup: the saved card holds the new states {saved['책']['state']}, {saved['달']['state']}")
+    page.click('#word-card [data-status="unknown"]')
+    page.wait_for_function("document.querySelector('#ans-ko .w[data-lemma=\"책\"]').classList.contains('w-unknown')")
+    check(page.get_attribute('#word-card [data-status="unknown"]', "aria-pressed") == "true", "popup: Unknown is marked after changing to it")
+    puts = [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT" and c["path"] == "/words/책"]
+    check([c["body"]["status"] for c in puts] == ["learning", "unknown"], f"popup: fake vocab API history for 책 {[c['body'] for c in puts]}")
+
+    # a failed request leaves the state alone and shows a toast
+    ctx.route("**/words/*/state", lambda r: r.abort())
+    page.click('#word-card [data-status="known"]')
+    page.wait_for_function("document.getElementById('toast').textContent.includes(\"Can't reach\")")
+    check(page.get_attribute('#ans-ko .w[data-lemma="책"]', "class") == "w w-unknown", "popup: a network error leaves the word unchanged")
+    ctx.unroute("**/words/*/state")
+
+    # offline: the buttons are disabled and say why
+    ctx.set_offline(True)
+    page.wait_for_function("document.querySelector('#word-card .wc-note')?.textContent.includes('Connect to change')")
+    check(page.is_disabled('#word-card [data-status="known"]'), "popup: offline the state buttons are disabled with 'Connect to change'")
+    ctx.set_offline(False)
+    page.wait_for_function("!document.querySelector('#word-card [data-status=known]').disabled")
+
+    # 1 / 2 work while the popup is open
+    page.keyboard.press("2")
+    page.wait_for_function("!document.getElementById('word-card')")
+    page.wait_for_function("document.getElementById('show') !== null")
+    check(any(e.get("rating") == 3 for p in reviews for e in p["events"]), "popup: hotkey 2 rated the card while the popup was open")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.locator("#word-card").count() == 0, "popup: a new card starts without a popup")
+
+    # 390px: the card stays inside the screen, whichever word is hovered, and nothing scrolls sideways
+    page.set_viewport_size({"width": 390, "height": 844})
+    for lemma in ("책", "의자"):
+        b = word_box(page, lemma)
+        page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
+        page.wait_for_function(f"document.querySelector('#word-card .wc-lemma')?.textContent === '{lemma}'")
+        r = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; }")
+        dims = page.evaluate("[document.documentElement.scrollWidth, innerWidth]")
+        check(r[0] >= 0 and r[1] <= 390 and r[2] >= 0 and r[3] <= 844 and dims[0] <= dims[1], f"popup: 390px, card inside the screen for {lemma} {r} {dims}")
+        page.mouse.move(5, 700)
+        page.wait_for_selector("#word-card", state="detached")
+    check(not any("vocab-api.alexknight0" in u for u in hosts), "popup: no request went to the real vocab API")
+    ctx.close()
+
+    # touch: tap opens, second tap closes, tap elsewhere closes
+    ctx = popup_context(browser, base, info, viewport={"width": 390, "height": 844}, touch=True)
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    page.tap("#show")
+    page.wait_for_selector("#ans-ko .w")
+    page.tap('#ans-ko .w[data-lemma="별"]')
+    page.wait_for_selector("#word-card")
+    check("star" in page.inner_text("#word-card"), "popup: a tap opens the card on touch")
+    page.tap('#ans-ko .w[data-lemma="별"]')
+    page.wait_for_selector("#word-card", state="detached")
+    check(True, "popup: a second tap on the word closes the card")
+    page.tap('#ans-ko .w[data-lemma="별"]')
+    page.wait_for_selector("#word-card")
+    page.tap("#card .kind")
+    page.wait_for_selector("#word-card", state="detached")
+    check(True, "popup: a tap elsewhere closes the card")
+    page.tap('#ans-ko .w[data-lemma="의자"]')
+    page.wait_for_selector("#word-card")
+    page.tap('#ans-ko .w[data-lemma="별"]')
+    page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
+    check(page.locator("#word-card").count() == 1, "popup: tapping another word switches the card")
+    ctx.close()
 
 
 def second_card_differs(page, first):
