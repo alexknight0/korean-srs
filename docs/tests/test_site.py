@@ -224,12 +224,13 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     check(page.locator("#diff-typed .d-wrong").count() >= 1 and page.inner_text("#diff-answer").strip() == "고르다", "wrong answer shows the diff and the right word")
     check("suggested" in page.get_attribute("#again", "class") and "suggested" not in page.get_attribute("#good", "class"), "wrong answer suggests Again")
     check("고르다 어원" in page.inner_text("#origin"), "origin is shown with the answer")
-    page.click("#again")
+    page.keyboard.press("1")  # hotkey 1 = Again
     page.wait_for_selector("#typed")
+    check(second_card_differs(page, first), "hotkey 1 (Again) rated the card and moved on")
     second = page.inner_text("#prompt-en").strip()
     type_and_check(page, KO[second])
     check("suggested" in page.get_attribute("#good", "class") and page.inner_text("#verdict") == "Correct", "correct answer shows Good")
-    page.click("#good")
+    page.keyboard.press("2")  # hotkey 2 = Good
     page.wait_for_selector("#typed")
     third = page.inner_text("#prompt-en").strip()
     type_and_check(page, KO[third])
@@ -319,7 +320,9 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
         page.wait_for_timeout(400)
         check(page.evaluate("window.__plays.length") == n_plays + 1, "next listening card autoplays once")
         page.click("#show")
-        page.click("#good")
+        page.keyboard.press("2")
+        page.wait_for_function("!document.getElementById('ans-ko')", timeout=15000)
+        check(True, "hotkey 2 (Good) rated the listening card")
     settle(page)
 
     # ---------------------------------------------------------------- suspend and I know this word
@@ -479,6 +482,11 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
     bad = [e for e in errors if "Failed to load resource" not in e and "net::ERR" not in e]
     check(not bad, f"no page errors {bad[:3]}")
+
+
+def second_card_differs(page, first):
+    # The Again card comes back after its 1 minute step, so the next card is a different one.
+    return page.inner_text("#prompt-en").strip() != first
 
 
 def KO_ID(ko):

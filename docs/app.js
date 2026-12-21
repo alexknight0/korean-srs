@@ -227,7 +227,8 @@ function ratingRow(card, suggested) {
   const btn = (id, label, rating, key) => {
     const p = card.preview?.[key];
     const when = p ? span(Math.max(0, p.due - now)) : null;
-    return el("button", { id, type: "button", class: "rate" + (suggested === rating ? " suggested" : ""), onclick: () => rate(rating) },
+    const hotkey = rating === 1 ? "1" : "2"; // keyboard: 1 = Again, 2 = Good
+    return el("button", { id, type: "button", title: `${label} (key ${hotkey})`, class: "rate" + (suggested === rating ? " suggested" : ""), onclick: () => rate(rating) },
       label, when && el("small", { text: when }));
   };
   return el("div", { class: "row" }, btn("again", "Again", 1, "again"), btn("good", "Good", 3, "good"));
@@ -389,7 +390,7 @@ document.addEventListener("keydown", (e) => {
     if (R.phase === "ask") { if (R.card.kind === "listening") showAnswer(); }
     else rate(R.card.kind === "spelling" && !R.correct ? 1 : 3);
   } else if (R.phase === "answered" && e.key === "1") rate(1);
-  else if (R.phase === "answered" && e.key === "3") rate(3);
+  else if (R.phase === "answered" && e.key === "2") rate(3);
 });
 
 // ------------------------------------------------------------------ stats
