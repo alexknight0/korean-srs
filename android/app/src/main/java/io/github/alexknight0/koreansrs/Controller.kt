@@ -252,6 +252,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         rev = rev.copy(phase = Phase.ANSWERED) // audio keeps playing and Play still works
     }
 
+    /** Hide the sentence again after revealing it by accident (listening cards). */
+    fun hideAnswer() {
+        if (rev.phase != Phase.ANSWERED || rev.card?.isListening != true) return
+        rev = rev.copy(phase = Phase.ASK)
+    }
+
     fun rate(rating: Int) {
         val c = rev.card ?: return
         if (rev.phase != Phase.ANSWERED) return

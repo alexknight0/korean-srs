@@ -281,7 +281,7 @@ function renderListening(card, area, dock) {
     area.append(koBig(p), el("div", { class: "en-line", id: "ans-en", text: p.en }),
       el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
     if (p.origin) area.append(el("div", { class: "origin", id: "origin", text: p.origin }));
-    dock.append(ratingRow(card, null));
+    dock.append(el("button", { id: "hide", type: "button", class: "hide-btn", title: "Hide the sentence again (key h)", onclick: hideAnswer, text: "Hide sentence" }), ratingRow(card, null));
   }
 }
 
@@ -323,10 +323,13 @@ function positionPopup() {
   if (!popup) return;
   const r = popup.anchor.getBoundingClientRect();
   const n = popup.node;
-  const w = n.offsetWidth, h = n.offsetHeight;
+  const w = n.offsetWidth;
   const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8));
-  let top = r.bottom + 6;
-  if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  // Always below the word (above it would cover the sentence): when there is not enough room the card gets the
+  // space that is left and scrolls, as in the extension.
+  const MIN_H = 120;
+  const top = Math.min(r.bottom + 6, innerHeight - 8 - MIN_H);
+  n.style.maxHeight = `${Math.max(MIN_H, innerHeight - top - 8)}px`;
   n.style.left = `${left}px`;
   n.style.top = `${top}px`;
 }
@@ -390,8 +393,10 @@ function renderPopup() {
     online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
   ].filter(Boolean);
+  const scrolled = popup.node.scrollTop; // a re-render (opening a meaning, a state change) must not jump back to the top
   popup.node.replaceChildren(...kids);
   positionPopup();
+  popup.node.scrollTop = scrolled;
 }
 
 function openPopup(anchor) {
@@ -454,6 +459,14 @@ document.addEventListener("click", (e) => {
 window.addEventListener("resize", positionPopup);
 window.addEventListener("online", renderPopup);
 window.addEventListener("offline", renderPopup);
+
+/** Hide the sentence again after revealing it by accident (listening cards; the audio and the 1 / 2 keys still work). */
+function hideAnswer() {
+  if (R.phase !== "answered" || R.card?.kind !== "listening") return;
+  closePopup();
+  R.phase = "ask";
+  renderReview();
+}
 
 function showAnswer() {
   if (R.phase !== "ask") return;
@@ -560,6 +573,7 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey && e.key === "z") || (!inInput && e.key === "z")) { e.preventDefault(); onUndo(); return; }
   if (inInput || e.ctrlKey || !R.card) return;
   if (R.card.kind === "listening" && (e.key === "r" || e.key === "R")) { replay(); return; }
+  if (R.card.kind === "listening" && (e.key === "h" || e.key === "H")) { hideAnswer(); return; }
   if (e.key === "Enter" || e.key === " ") {
     if (e.target instanceof HTMLButtonElement) return; // let a focused button do its own thing
     e.preventDefault();

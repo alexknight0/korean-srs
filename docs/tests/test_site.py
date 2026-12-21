@@ -492,7 +492,8 @@ POPUP_WORDS = {
            "meanings": [{"g": "book", "p": "n.", "d": ["A set of printed pages bound together.", "A volume of a work."], "h": "冊"}, {"g": "counter for volumes", "p": "n."}]},
     "고르다": {"en": "to choose; to pick", "hanja": [], "state": "learning"},
     "달": {"en": "moon", "hanja": [], "state": "probable"},
-    "별": {"en": "star", "hanja": [], "state": "unknown"},
+    "별": {"en": "star", "hanja": [], "state": "unknown",
+           "meanings": [{"g": f"meaning {i}", "p": "n.", "d": [f"definition {i}"]} for i in range(1, 9)]},
     "의자": {"en": "chair", "hanja": [{"sp": "椅子", "ch": [["椅", "의", "chair"], ["子", "자", "child; small thing"]]}], "state": "ignored"},
 }
 
@@ -556,6 +557,15 @@ def test_word_popup(browser, base, info, admin, errors):
     check(page.eval_on_selector('#ans-ko .w[data-lemma="의자"]', "e => getComputedStyle(e).backgroundColor") != "rgba(0, 0, 0, 0)", "popup: a word lights up under the mouse")
     page.mouse.move(5, 700)
     page.wait_for_selector("#word-card", state="detached")
+    check(page.is_visible("#hide"), "hide: a Hide sentence button sits above Again and Good")
+    page.click("#hide")
+    check(page.query_selector("#ans-ko") is None and page.is_visible("#show") and page.locator("#word-card").count() == 0, "hide: the sentence is hidden again and Show answer is back")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    page.keyboard.press("h")
+    check(page.query_selector("#ans-ko") is None, "hide: the h key hides it too")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
     # hover over the particle part of 책을 (the right edge of the span) opens the card
     b = word_box(page, "책")
     page.mouse.move(b["r"] - 2, (b["t"] + b["b"]) / 2)
@@ -669,6 +679,20 @@ def test_word_popup(browser, base, info, admin, errors):
             check(len(tops) == 2 and tops[0] < tops[1], f"popup: the hanja characters are listed one below the other {tops}")
         page.mouse.move(5, 700)
         page.wait_for_selector("#word-card", state="detached")
+    # a short window: the card stays BELOW the word (never over the sentence) and scrolls
+    page.set_viewport_size({"width": 390, "height": 480})
+    b = word_box(page, "별")
+    page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
+    r = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, e.scrollHeight, e.clientHeight]; }")
+    b = word_box(page, "별")
+    check(r[0] >= b["b"] and r[1] <= 480 and r[2] > r[3], f"popup: in a short window the card is below the word, inside the screen and scrollable {r} word bottom {b['b']}")
+    page.eval_on_selector("#word-card", "e => { e.scrollTop = 60; }")
+    page.click("#word-card .wc-meaning >> nth=7")  # opening a meaning must not scroll the card back to the top
+    check(page.eval_on_selector("#word-card", "e => e.scrollTop") > 0, "popup: opening a meaning keeps the scroll position")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.mouse.move(5, 700)
+    page.wait_for_selector("#word-card", state="detached")
     check(not any("vocab-api.alexknight0" in u for u in hosts), "popup: no request went to the real vocab API")
     ctx.close()
 
@@ -680,7 +704,7 @@ def test_word_popup(browser, base, info, admin, errors):
     page.wait_for_selector("#ans-ko .w")
     page.tap('#ans-ko .w[data-lemma="별"]')
     page.wait_for_selector("#word-card")
-    check("star" in page.inner_text("#word-card"), "popup: a tap opens the card on touch")
+    check("meaning 1" in page.inner_text("#word-card"), "popup: a tap opens the card on touch")
     page.tap('#ans-ko .w[data-lemma="별"]')
     page.wait_for_selector("#word-card", state="detached")
     check(True, "popup: a second tap on the word closes the card")

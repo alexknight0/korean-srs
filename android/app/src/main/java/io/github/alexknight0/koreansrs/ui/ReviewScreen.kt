@@ -252,7 +252,10 @@ private fun ListeningView(c: Controller, card: Card) {
             }
         }
         if (r.phase == Phase.ASK) Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("show")) { Text("Show answer") }
-        else RatingRow(c, card, suggested = null)
+        else Column(Modifier.fillMaxWidth()) {
+            TextButton({ c.hideAnswer() }, Modifier.align(Alignment.CenterHorizontally).testTag("hide")) { Text("Hide sentence") }
+            RatingRow(c, card, suggested = null)
+        }
     }
 }
 

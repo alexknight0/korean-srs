@@ -142,6 +142,8 @@ Decisions:
   Android uses darker variants of amber and green on a light theme.
 * **Probable look**: dashed underline on the web, plain underline on Android (no dashed text decoration in Compose); label "Probably known (reviews)". No button is pressed for probable or ignored.
 * **Button wording**: Known, Learning, Unknown.
+* **Card placement**: the card is always below the word (above it covered the sentence); in a short window it takes the space that is left and scrolls (min 120 px; opening a meaning keeps the scroll position).
+* **Hide sentence**: a small button above Again and Good (website key `h`, Android button) hides a revealed listening sentence again; audio and the 1 / 2 keys still work.
 * **Meanings list** (like the Smarter Subtitles popup, `lib.meaningList`): each word carries up to 8 dictionary meanings `meanings: [{g gloss, p part of speech, d English definitions (max 2), h the homonym's hanja or a loanword's origin}]`, ordered with the parts of speech Kiwi read the word as first. The popup shows them as a numbered list; tapping a meaning with definitions opens them. `en` (short gloss) is the fallback for older sentences. Per-meaning hanja fixes homonym mix-ups (왜 "Japan" has 倭, "why" has none). Built by `tools/dict.mjs` `meanings()` at generation/backfill time (`node backfill-words.mjs --all` redoes every sentence).
 * **Payload size**: about 2 KB per listening card with meanings; stored in D1 (`sentences.words`, limit 20000 chars; `tools/segments.mjs` shortens the lists of the other words first when a sentence is too big).
 * **Spelling card excluded**: the answer is the word itself, so there is nothing to look up.
