@@ -492,22 +492,26 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         progressJob?.cancel()
         progressJob = scope.launch {
             val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
-            // A steady clock: position = time x speed (holding to slow changes the speed from that moment). The player is
-            // only asked once, to know when the sound has started (or after 300 ms at most); its position is never used
-            // again, because on phones it moves in uneven steps. The end of the sound sets the bar full.
+            // Where the listener actually is: MediaPlayer.getTimestamp() maps a media time to the moment it comes out of
+            // the speaker (output latency included) and gives the clock rate (the slow-down while held), so the position
+            // can be worked out every frame, smoothly and in step with the sound. currentPosition, which moves in uneven
+            // steps and runs ahead of the speaker, is not used. Without a timestamp yet, a plain clock (time x speed).
             val asked = android.os.SystemClock.uptimeMillis()
             var started = false
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (!started) {
-                    val real = runCatching { mp.currentPosition.toFloat() }.getOrNull() ?: 0f
-                    if (real > 0f || now - asked > 300) { started = true; reanchor(minOf(real, 150f), anchorSpeed) }
+                val ts = runCatching { mp.timestamp }.getOrNull()
+                val pos = if (ts != null && ts.anchorSystemNanoTime > 0) {
+                    started = true
+                    ts.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
+                } else {
+                    if (!started && now - asked > 300) { started = true; reanchor(0f, anchorSpeed) }
+                    if (started) estimatedPos(now) else 0f
                 }
                 if (started) {
-                    val pos = estimatedPos(now)
-                    progress = (pos / dur).coerceIn(0f, 1f)
-                    // The clock says the sound is over: show Replay now (the player's own "completed" comes late).
-                    if (pos >= dur) { playing = false; break }
+                    progress = maxOf(progress, (pos / dur).coerceIn(0f, 1f))
+                    // The sound is over: show Replay now (the player's own "completed" comes late).
+                    if (pos >= dur) { playing = false; progress = 1f; break }
                 }
                 delay(16)
             }
