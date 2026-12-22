@@ -64,12 +64,23 @@ export function buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedba
 export async function generate(target, gloss, knownSample, n = 10, avoid = [], allowExtra = null, feedback = []) {
   const known = knownSample.slice(0, 3000);
   const input = buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedback });
-  const res = await getClient().interactions.create({
+  // A dropped connection on a long run is retried a few times instead of ending it.
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await getClient().interactions.create({
     model: MODEL,
     input,
     store: false,
     response_format: { type: 'text', mime_type: 'application/json', schema: SCHEMA },
   });
+      break;
+    } catch (err) {
+      if (attempt >= 4 || err?.status) throw err; // (an HTTP error from Gemini is not a dropped connection)
+      console.error(`  Gemini ${err.cause?.code || err.message}, retrying`);
+      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+    }
+  }
   const u = res.usage || {};
   logUsage({
     kind: 'gemini', model: MODEL, target,

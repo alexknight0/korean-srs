@@ -34,11 +34,19 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
     audioConfig: { audioEncoding: 'MP3' },
   };
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(URL_, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken()}`, 'x-goog-user-project': PROJECT, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    let res;
+    try {
+      res = await fetch(URL_, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken()}`, 'x-goog-user-project': PROJECT, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (err) { // dropped connection (ECONNRESET): try again
+      if (attempt >= 9) throw err;
+      console.error(`  TTS ${err.cause?.code || err.message}, retrying in 5 s`);
+      await new Promise((r) => setTimeout(r, 5000));
+      continue;
+    }
     if (res.ok) {
       const audio = Buffer.from((await res.json()).audioContent, 'base64');
       fs.mkdirSync(CACHE_DIR, { recursive: true });

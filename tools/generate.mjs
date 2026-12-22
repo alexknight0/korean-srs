@@ -40,7 +40,12 @@ const voices = opt.voices.split(',').map((v) => v.trim()).filter(Boolean);
 
 const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
 async function api(method, route, body, headers = {}) {
-  const res = await fetch(BASE + route, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body });
+  // A dropped connection (ECONNRESET) on a long run is retried a few times instead of ending the run.
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try { res = await fetch(BASE + route, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body }); break; }
+    catch (err) { if (attempt >= 4) throw err; console.error(`  ${method} ${route}: ${err.cause?.code || err.message}, retrying`); await new Promise((r) => setTimeout(r, 3000 * (attempt + 1))); }
+  }
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${route} -> ${res.status} ${text.slice(0, 200)}`);
   return text ? JSON.parse(text) : null;
