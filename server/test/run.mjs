@@ -320,6 +320,13 @@ async function main() {
 
   // ---------- sentence serving ----------
   await introduce("삽");
+  {
+    const b = await A.call("GET", "/sync/batch?limit=200&kind=listening");
+    const lc = b.data.cards.find((c) => c.id === "삽:listening");
+    check("a listening card carries the word's other sentences (alts), each a full prompt, none the main one",
+      lc && lc.prompt.alts.every((a) => a.sentenceId && a.audioUrl && a.ko && a.sentenceId !== lc.prompt.sentenceId && !("alts" in a))
+      && new Set(lc.prompt.alts.map((a) => a.sentenceId)).size === lc.prompt.alts.length, JSON.stringify(b.data.cards.map((c) => [c.id, c.prompt.sentenceId, c.prompt.alts?.length])));
+  }
   await introduce("파다", { listening: true });
   for (const k of ["책", "집", "물"]) await introduceKnown(k);
   r = await A.call("GET", "/sync/batch?limit=200");

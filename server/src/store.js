@@ -252,6 +252,9 @@ export async function overview(env, settings) {
   };
 }
 
+/** How many other sentences a listening card carries (the generator keeps up to 20 per word). */
+const MAX_ALTS = 20;
+
 export async function buildBatch(env, settings, limit = 30, kind = null) {
   const db = env.DB;
   const now = Date.now();
@@ -265,15 +268,26 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
   // (was two queries per card: about a second for a full batch).
   const listening = wanted.filter((c) => c.kind === "listening");
   const seenBy = await seenForMany(db, [...new Set(listening.map((c) => c.lemma))]);
+  // Each listening card also carries the word's other valid sentences (`prompt.alts`, unseen ones first), so a card
+  // that comes back in the same session (Again, a learning step) plays a different sentence each time.
   const pickedFor = new Map();
+  const altsFor = new Map();
   for (const c of listening) {
     const { seen, lastId } = seenBy.get(c.lemma);
-    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`)));
-    if (picked) pickedFor.set(c.id, picked.sentence.id);
+    const rng = seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`));
+    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, rng);
+    if (!picked) continue;
+    pickedFor.set(c.id, picked.sentence.id);
+    const others = (sentencesBy.get(c.lemma) ?? []).filter((x) => x.id !== picked.sentence.id && validateForServe(x, known))
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    for (let i = others.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [others[i], others[j]] = [others[j], others[i]]; }
+    others.sort((a, b) => Number(seen.has(a.id)) - Number(seen.has(b.id))); // (stable: the shuffle stays within each group)
+    altsFor.set(c.id, others.slice(0, MAX_ALTS).map((x) => x.id));
   }
   const texts = new Map();
-  if (pickedFor.size) {
-    const rs = await rowsOf(q(db, "SELECT id, ko, en, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...new Set(pickedFor.values())])));
+  const needed = new Set([...pickedFor.values(), ...[...altsFor.values()].flat()]);
+  if (needed.size) {
+    const rs = await rowsOf(q(db, "SELECT id, ko, en, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...needed])));
     for (const r of rs) texts.set(r.id, r);
   }
   const out = [];
@@ -286,9 +300,9 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     } else {
       const full = texts.get(pickedFor.get(c.id));
       if (!full) continue;
-      const prompt = { sentenceId: full.id, audioUrl: `/audio/${encodeURIComponent(full.id)}`, ko: full.ko, en: full.en, lemma: c.lemma, word: c.english, origin: c.origin };
-      Object.assign(prompt, wordsPrompt(full.words, vocab));
-      out.push({ ...base, prompt });
+      const sentence = (t) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...wordsPrompt(t.words, vocab) });
+      const alts = (altsFor.get(c.id) ?? []).map((id) => texts.get(id)).filter(Boolean).map(sentence);
+      out.push({ ...base, prompt: { ...sentence(full), alts } });
     }
   }
   return {

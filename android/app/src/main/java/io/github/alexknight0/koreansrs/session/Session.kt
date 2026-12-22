@@ -3,6 +3,7 @@ package io.github.alexknight0.koreansrs.session
 import io.github.alexknight0.koreansrs.model.BatchMeta
 import io.github.alexknight0.koreansrs.model.Batch
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Event
 import io.github.alexknight0.koreansrs.model.Op
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
@@ -76,11 +77,11 @@ class Session(
         if (p != null) {
             if ((p.state == 1 || p.state == 3) && p.due - now <= LEARN_AHEAD) {
                 // The preview of the step after this one is unknown until the server answers, so it is cleared.
-                queue = queue + card.copy(state = p.state, due = p.due, stability = p.stability, isNew = false,
+                queue = queue + card.nextSentence().copy(state = p.state, due = p.due, stability = p.stability, isNew = false,
                     reps = card.reps + 1, preview = null, localDue = p.due)
             }
         } else if (rating == 1) {
-            queue = queue + card.copy(isNew = false, preview = null, localDue = now + 60_000)
+            queue = queue + card.nextSentence().copy(isNew = false, preview = null, localDue = now + 60_000)
         }
         val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId)).takeLast(MAX_HISTORY)
         state = state.copy(queue = queue, events = state.events + ev, history = history)

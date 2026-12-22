@@ -127,4 +127,22 @@ class SessionTest {
         s.mode = "all"
         assertEquals("나:listening", s.nextCard(now)!!.id)
     }
+
+    @Test
+    fun aListeningCardThatComesBackPlaysTheNextSentence() {
+        val base = listening("가", sid = "s1")
+        val alt = { id: String -> base.prompt.copy(sentenceId = id, audioUrl = "/audio/$id", ko = "문장 $id") }
+        val card = base.copy(prompt = base.prompt.copy(alts = listOf(alt("s2"), alt("s3"))))
+        val s = session(card)
+        val heard = mutableListOf<String?>()
+        var t = now
+        repeat(4) {
+            val c = s.nextCard(t + 120_000)!!
+            heard += c.prompt.sentenceId
+            s.answer(c, 1, t, sentenceId = c.prompt.sentenceId)
+            t += 120_000
+        }
+        assertEquals(listOf<String?>("s1", "s2", "s3", "s1"), heard.toList(), "every return plays another sentence; then they start over")
+        assertEquals(2, s.state.queue.single().prompt.alts.size)
+    }
 }

@@ -125,7 +125,17 @@ data class Prompt(
     /** Listening only, absent on old batches: tappable words of [ko] and their info by lemma. */
     val segs: List<Seg> = emptyList(),
     val words: Map<String, WordInfo> = emptyMap(),
+    /** Listening: the word's other sentences (unseen first). A card that comes back plays the next one (nextSentence). */
+    val alts: List<Prompt> = emptyList(),
 )
+
+/** The card with its next sentence: the first of [Prompt.alts] becomes the prompt and the one just played goes to the
+ *  end, so every return of the card in a session plays a different sentence until they have all been heard. */
+fun Card.nextSentence(): Card {
+    if (kind != "listening" || prompt.alts.isEmpty()) return this
+    val next = prompt.alts.first()
+    return copy(prompt = next.copy(alts = prompt.alts.drop(1) + prompt.copy(alts = emptyList())))
+}
 
 @Serializable
 data class Card(

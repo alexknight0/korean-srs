@@ -56,6 +56,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
 }
 ```
 * `state`: 0 new, 1 learning, 2 review, 3 relearning (ts-fsrs). `due` is null for a new card. `origin` is the word's origin/etymology text or null.
+* A listening `prompt` also has `alts`: the word's other servable sentences (up to 20, unseen first), each a full listening prompt without `alts`; a card that comes back in the same session (Again, a learning step) plays the next one, and its review event names that sentence.
 * `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
 * `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.

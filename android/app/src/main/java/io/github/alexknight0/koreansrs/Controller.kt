@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Overview
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.StateResult
@@ -456,7 +457,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     private fun wantedAudio(): Set<String> =
         (session.state.queue + session.state.history.map { it.card } + prefetched.values.flatMap { it.first.cards })
-            .mapNotNull { if (it.isListening) it.prompt.sentenceId else null }.toSet()
+            .filter { it.isListening }.flatMap { c -> listOfNotNull(c.prompt.sentenceId) + c.prompt.alts.mapNotNull { it.sentenceId } }.toSet()
 
     /** Autoplays once when a listening card opens. */
     private fun startListening(card: Card, forToken: Int) {
@@ -633,7 +634,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Downloads the sentence audio of [cards] that is not saved yet, 3 at a time. */
     private suspend fun downloadAudio(cards: List<Card>) {
         val a = api ?: return
-        val todo = ArrayDeque(cards.filter { it.isListening && it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null })
+        // Each card's sentence and the next two it would play if it comes back (Again / learning steps).
+        val todo = ArrayDeque(cards.filter { it.isListening }.flatMap { c -> listOf(c) + (1..2).runningFold(c) { x, _ -> x.nextSentence() }.drop(1) }
+            .filter { it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null }.distinctBy { it.prompt.sentenceId })
         val keep = wantedAudio()
         coroutineScope {
             (1..3).map {

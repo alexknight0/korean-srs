@@ -85,13 +85,22 @@ export function answer(card, rating, extra = {}, now = Date.now()) {
     if ((p.state === 1 || p.state === 3) && p.due - now <= LEARN_AHEAD) {
       // Learning step: back into the queue at its due time. The preview of the step after this one is not
       // known until the server answers (applyServerCards fills it in), so it is cleared.
-      S.queue.push({ ...card, state: p.state, due: p.due, stability: p.stability, isNew: false, reps: card.reps + 1, preview: null, localDue: p.due });
+      S.queue.push({ ...nextSentence(card), state: p.state, due: p.due, stability: p.stability, isNew: false, reps: card.reps + 1, preview: null, localDue: p.due });
     }
   } else if (rating === 1) {
-    S.queue.push({ ...card, isNew: false, preview: null, localDue: now + 60_000 }); // no preview offline: retry in a minute
+    S.queue.push({ ...nextSentence(card), isNew: false, preview: null, localDue: now + 60_000 }); // no preview offline: retry in a minute
   }
   save();
   return ev;
+}
+
+/** A listening card that comes back (Again, a learning step) plays the word's next sentence: the first of
+ *  prompt.alts becomes the prompt and the one just played goes to the end (same as the Android app). */
+export function nextSentence(card) {
+  const alts = card.prompt?.alts;
+  if (card.kind !== "listening" || !alts?.length) return card;
+  const { alts: _drop, ...played } = card.prompt;
+  return { ...card, prompt: { ...alts[0], alts: [...alts.slice(1), played] } };
 }
 
 /** Undoes the most recent answer: the card goes back to the front and an `undo` event is queued. Works offline, repeatedly. */
@@ -221,11 +230,14 @@ export async function audioUrl(card) {
 export async function prefetchAudio() {
   if (!hasCaches()) return;
   const cache = await caches.open(AUDIO_CACHE);
-  const cards = [...S.queue, ...S.history.map((h) => h.card)].filter((c) => c.kind === "listening" && c.prompt?.audioUrl);
-  const wanted = new Set(cards.map(audioKey));
+  const listening = [...S.queue, ...S.history.map((h) => h.card)].filter((c) => c.kind === "listening" && c.prompt?.audioUrl);
+  // Each card's sentence and the next two it would play if it comes back; the rest of its sentences are kept if saved.
+  const cards = listening.flatMap((c) => { const n1 = nextSentence(c), n2 = nextSentence(n1); return [c, n1, n2]; });
+  const wanted = new Set([...cards.map(audioKey), ...listening.flatMap((c) => (c.prompt.alts ?? []).map((a) => api.apiBase() + a.audioUrl))]);
   for (const req of await cache.keys()) if (!wanted.has(req.url)) await cache.delete(req);
   const todo = [];
-  for (const c of cards) if (!(await cache.match(audioKey(c)))) todo.push(c);
+  const keys = new Set();
+  for (const c of cards) if (!keys.has(audioKey(c)) && keys.add(audioKey(c)) && !(await cache.match(audioKey(c)))) todo.push(c);
   const worker = async () => {
     for (let c; (c = todo.shift());) {
       try {
