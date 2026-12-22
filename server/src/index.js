@@ -11,6 +11,7 @@ import {
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
+import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 
 export default {
   async fetch(request, env) {
@@ -39,7 +40,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["POST", /^\/chat$/],
 ];
 
 function requireToken(identity) {
@@ -95,6 +96,10 @@ async function route(request, env, url, cors, identity) {
     const body = await readJson(request);
     if (!WORD_STATUSES.includes(body.status)) throw new HttpError(400, `status must be one of ${WORD_STATUSES.join(", ")}`);
     return json(await setWordState(env, lemma, body.status, HttpError), 200, cors);
+  }
+
+  if (pathname === "/chat" && method === "POST") {
+    return chatResponse(env, await chatContents(env, checkChatBody(await readJson(request, 200_000))), cors);
   }
 
   if ((m = pathname.match(/^\/audio\/([^/]+)$/)) && method === "GET") {

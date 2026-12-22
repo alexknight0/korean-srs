@@ -17,6 +17,11 @@ import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.net.ApiError
 import io.github.alexknight0.koreansrs.net.AudioCache
+import io.github.alexknight0.koreansrs.net.ChatClient
+import io.github.alexknight0.koreansrs.net.ChatEvent
+import io.github.alexknight0.koreansrs.net.ChatRequest
+import io.github.alexknight0.koreansrs.net.ChatTurn
+import io.github.alexknight0.koreansrs.model.Prompt
 import io.github.alexknight0.koreansrs.net.ErrorKind
 import io.github.alexknight0.koreansrs.net.HttpMalmunApi
 import io.github.alexknight0.koreansrs.net.MalmunApi
@@ -57,6 +62,21 @@ data class ReviewState(
     val loading: Boolean = false,
     val offlineEmpty: Boolean = false,
 )
+
+/** One message of an Ask AI chat. The opening question is built by the Worker, so the list starts with its answer. */
+data class ChatMsg(val role: String, val text: String, val error: Boolean = false, val stopped: Boolean = false)
+
+/** Ask AI about one word of a listening sentence (Gemini through the Worker), kept for the app's lifetime. */
+data class ChatConv(
+    val key: String, val sentenceId: String, val start: Int, val end: Int, val lemma: String,
+    val ko: String, val en: String,
+    val messages: List<ChatMsg> = emptyList(),
+    /** An answer is on its way (the last message is the one being written, or none has arrived yet). */
+    val streaming: Boolean = false,
+)
+
+/** The turns sent to the Worker: answers and questions, without failed answers (and the question they failed on is resent). */
+fun chatTurns(messages: List<ChatMsg>): List<ChatTurn> = messages.filter { !it.error && it.text.isNotBlank() }.map { ChatTurn(it.role, it.text) }
 
 /** Result of loading a screen that needs the server (stats, settings). */
 sealed interface Loaded<out T> {
@@ -152,6 +172,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun connect(d: Device) {
         val a = HttpMalmunApi(d.api, d.token, "android")
         api = a
+        chatClient = ChatClient(d.api, d.token)
         engine = SyncEngine(session, a, onChange = ::changed, onWordState = ::onWordState)
     }
 
@@ -419,6 +440,80 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             rev.card?.let { rev = rev.copy(card = Session.withWordState(it, r.lemma, r.state)) }
         }
         r.delay?.takeIf { it.delayed }?.let { wordNotes = wordNotes + (r.lemma to "Pushed back: needs ${it.requiredDays} days (was ${it.previous})") }
+    }
+
+    // ----- Ask AI (a chat with Gemini about a word of a listening sentence) -----
+    private var chatClient: ChatClient? = null
+    private val convs = mutableMapOf<String, ChatConv>()
+    private val chatJobs = mutableMapOf<String, Job>()
+    /** The chat on screen, or null. */
+    var chat by mutableStateOf<ChatConv?>(null)
+        private set
+
+    private fun putConv(c: ChatConv) {
+        convs[c.key] = c
+        if (chat?.key == c.key) chat = c
+    }
+
+    /** Opens the chat about [lemma] in the prompt's sentence (its first place there); a chat already had is shown again. */
+    fun openChat(p: Prompt, lemma: String) {
+        val id = p.sentenceId ?: return
+        val seg = p.segs.firstOrNull { it.lemma == lemma } ?: return
+        val key = "$id:${seg.a}:$lemma"
+        val conv = convs[key] ?: ChatConv(key, id, seg.a, seg.b, lemma, p.ko, p.en ?: "").also { convs[key] = it }
+        chat = conv
+        if (conv.messages.isEmpty() && !conv.streaming) askChat(conv)
+    }
+
+    fun closeChat() { chat = null } // (an answer still coming in is kept for when the chat is opened again)
+
+    fun sendChat(text: String) {
+        val conv = chat ?: return
+        val t = text.trim()
+        if (t.isEmpty() || conv.streaming) return
+        askChat(conv.copy(messages = conv.messages.filter { !it.error } + ChatMsg("user", t)))
+    }
+
+    /** Asks the first question again from scratch (a new answer; follow-ups are dropped). */
+    fun askAgain() {
+        val conv = chat ?: return
+        chatJobs.remove(conv.key)?.cancel()
+        askChat(conv.copy(messages = emptyList(), streaming = false))
+    }
+
+    /** Retries after a failed answer. */
+    fun retryChat() {
+        val conv = chat ?: return
+        if (!conv.streaming) askChat(conv.copy(messages = conv.messages.filter { !it.error }.dropLastWhile { it.role == "model" }))
+    }
+
+    fun stopChat() {
+        val conv = chat ?: return
+        chatJobs.remove(conv.key)?.cancel()
+        val last = conv.messages.lastOrNull()
+        val msgs = if (last?.role == "model") conv.messages.dropLast(1) + last.copy(stopped = true) else conv.messages
+        putConv(conv.copy(messages = msgs.filter { it.role != "model" || it.text.isNotBlank() }, streaming = false))
+    }
+
+    private fun askChat(conv: ChatConv) {
+        val client = chatClient ?: return
+        putConv(conv.copy(streaming = true))
+        val req = ChatRequest(conv.sentenceId, conv.start, conv.end, conv.lemma, chatTurns(conv.messages))
+        chatJobs[conv.key]?.cancel()
+        chatJobs[conv.key] = scope.launch {
+            client.ask(req) { ev ->
+                withContext(Dispatchers.Main) {
+                    val c = convs[conv.key] ?: return@withContext
+                    val last = c.messages.lastOrNull()
+                    val writing = last?.role == "model" && c.streaming && !last.error
+                    when (ev) {
+                        is ChatEvent.Text -> putConv(c.copy(messages = if (writing) c.messages.dropLast(1) + last!!.copy(text = last.text + ev.text) else c.messages + ChatMsg("model", ev.text)))
+                        is ChatEvent.Done -> putConv(c.copy(streaming = false))
+                        is ChatEvent.Failed -> putConv(c.copy(streaming = false, messages = (if (writing) c.messages.dropLast(1) + last!!.copy(stopped = true) else c.messages) + ChatMsg("model", ev.message, error = true)))
+                    }
+                }
+            }
+        }
     }
 
     /** "Study N more new cards": raises today's limit on the server, then fetches a batch. Needs the network. */

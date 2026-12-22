@@ -123,6 +123,16 @@ Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 40
 ### `GET /audio/:sentenceId` (device)
 `audio/mpeg` from R2, `Cache-Control: private`, `Accept-Ranges: bytes`; supports `Range: bytes=a-b`, `bytes=a-`, `bytes=-n` (206 with `Content-Range`). 404 without audio.
 
+### `POST /chat` (device)
+Ask AI about a word of a listening sentence (Gemini, key in the Worker secret `GEMINI_API_KEY`; `GEMINI_URL` overrides
+the API base in tests). Body `{sentence, start, end, lemma, messages}`: `start`/`end` = the word's seg in `ko` (UTF-16),
+`messages` = the follow-ups so far `[{role: "model"|"user", text}]`, taking turns from the model's first answer and ending
+with a user question (empty = ask the opening question). The Worker builds the opening question from the sentence
+(word marked 【】, its dictionary meanings, the sentence's other known / learning words), so it is never sent.
+Answer `text/event-stream`: `data: {"d": "text"}` pieces, then `data: {"done": true, "model"}` or
+`data: {"error", "code": "THROTTLED"|"SLOW"|"FAILED"}`. Models: gemini-3.5-flash-lite, gemini-flash-lite-latest,
+gemini-3.1-flash-lite (a 429/503/404/timeout before any text tries the next). 400 for a bad body, 404 for no sentence.
+
 ## Settings and stats
 
 ### `GET /settings` (device), `PUT /settings`

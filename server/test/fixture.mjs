@@ -2,7 +2,8 @@
 // 6 words, their sentences and tiny silent mp3s, then prints one line `READY {json}` and keeps running.
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
-// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), GET /vocab-delays. Usage: node test/fixture.mjs <path-to-silent.mp3>
+// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), GET /vocab-delays, GET /gemini-calls,
+// POST /gemini-throttle, /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as netServer } from "node:net";
@@ -79,12 +80,38 @@ createServer((req, res) => {
   });
 }).listen(vocabPort, "127.0.0.1");
 
+// Fake Gemini for Ask AI (POST /chat): streams a short answer in pieces and records each request. The first model
+// answers 429 when gemini.throttleFirst is set (POST /gemini-throttle on the control server), to check the fallback.
+// With MALMUN_REAL_GEMINI=1 the Worker uses the real Gemini API with ~/Documents/gemini-api-key.txt instead.
+const gemini = { calls: [], throttleFirst: false };
+const geminiPort = await freePort();
+createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const model = (req.url.match(/models\/([^:]+):/) || [])[1];
+    gemini.calls.push({ model, key: req.headers["x-goog-api-key"], body: body ? JSON.parse(body) : null });
+    if (gemini.throttleFirst && model === "gemini-3.5-flash-lite") { res.statusCode = 429; return res.end("{}"); }
+    res.setHeader("Content-Type", "text/event-stream");
+    const piece = (t) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }], role: "model" } }] })}\r\n\r\n`;
+    const n = JSON.parse(body).contents.length;
+    const pieces = n === 1 ? ["1. **Meaning here**: the word ", "means *this* here.\n\n2. **Its job**:\n- object of the verb"] : ["A follow-up answer (", `${n} messages so far).`];
+    let i = 0;
+    const next = () => { if (i < pieces.length) { res.write(piece(pieces[i++])); setTimeout(next, 150); } else res.end(); };
+    next();
+  });
+}).listen(geminiPort, "127.0.0.1");
+const realGemini = process.env.MALMUN_REAL_GEMINI === "1";
+const geminiVars = realGemini
+  ? ["--var", `GEMINI_API_KEY:${readFileSync(join(process.env.HOME, "Documents/gemini-api-key.txt"), "utf8").trim()}`]
+  : ["--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${geminiPort}`];
+
 const state = mkdtempSync(join(tmpdir(), "korean-srs-fixture-"));
 execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "korean-srs", "--local", "--persist-to", state], { cwd: root, stdio: "pipe" });
 const port = await freePort();
 const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state,
   "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", "VOCAB_API_TOKEN:fake-vocab-token",
-  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch"],
+  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch", ...geminiVars],
 { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
@@ -146,6 +173,9 @@ const ctl = createServer((req, res) => {
   if (req.url.startsWith("/vocab-probable/")) { vocab.setProbable(decodeURIComponent(req.url.slice(16))); return res.end("{}"); } // known by reviews
   if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }
+  if (req.url === "/gemini-calls") return res.end(JSON.stringify(gemini.calls));
+  if (req.url === "/gemini-throttle") { gemini.throttleFirst = true; return res.end("{}"); }
+  if (req.url === "/gemini-reset") { gemini.calls.length = 0; gemini.throttleFirst = false; return res.end("{}"); }
   if (req.url === "/token") return res.end(JSON.stringify({ token: firebaseToken() }));
   res.statusCode = 404; res.end("{}");
 });

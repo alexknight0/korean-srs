@@ -1,5 +1,5 @@
 # Malmun (korean-srs) server. Deploy: npx wrangler deploy. Logs: npx wrangler tail.
-# Secrets (never in git): API_TOKEN (scripts), VOCAB_API_TOKEN (to read/write the vocab API).
+# Secrets (never in git): API_TOKEN (scripts), VOCAB_API_TOKEN (to read/write the vocab API), GEMINI_API_KEY (Ask AI, POST /chat).
 name = "korean-srs"
 main = "src/index.js"
 compatibility_date = "2026-11-01"

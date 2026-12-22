@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -365,7 +366,10 @@ private fun ListeningView(c: Controller, card: Card) {
     val r = c.rev
     val p = card.prompt
     var sel by remember(card.id) { mutableStateOf<String?>(null) }
-    sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, p, lemma, it, onPick = { l -> sel = l }, onClose = { sel = null }) } }
+    sel?.let { lemma -> p.words[lemma]?.let { WordSheet(c, p, lemma, it, onPick = { l -> sel = l }, onClose = { sel = null; c.closeChat() }) } }
+    // Ask AI's chat goes over the word popup; a new card closes it (its answer is kept for when it is asked again).
+    LaunchedEffect(card.id, p.sentenceId) { c.closeChat() }
+    c.chat?.takeIf { it.sentenceId == p.sentenceId }?.let { ChatSheet(c, it) }
     val replay = { c.replay() }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (r.audioErr.isNotEmpty()) Text(r.audioErr, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("audio-err"))
@@ -574,8 +578,12 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
                 // Fixed at the top: the sentence (tap another word to switch to it), the word and the Dictionary link.
                 TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                    Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).testTag("ws-lemma"))
+                    // Ask AI what the word is doing in this sentence (a chat with Gemini over this popup).
+                    TextButton({ c.openChat(p, lemma) }, Modifier.testTag("ws-ask"), enabled = p.sentenceId != null) {
+                        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFF9B72F2)); Spacer(Modifier.size(6.dp)); Text("Ask AI")
+                    }
                     TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
                 }
                 // Only the meanings scroll.

@@ -98,6 +98,24 @@ function makeVocab() {
   return v;
 }
 
+// ---------- fake Gemini (Ask AI, POST /chat) ----------
+const gem = { calls: [], mode: "ok" }; // mode: ok | throttle-first | throttle-all
+gem.server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const model = (req.url.match(/models\/([^:]+):/) || [])[1];
+    gem.calls.push({ model, key: req.headers["x-goog-api-key"], body: JSON.parse(body) });
+    if (gem.mode === "throttle-all" || (gem.mode === "throttle-first" && model === "gemini-3.5-flash-lite")) { res.statusCode = 429; return res.end("{}"); }
+    res.setHeader("Content-Type", "text/event-stream");
+    for (const t of ["Hello ", "there."]) res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\r\n\r\n`);
+    res.end();
+  });
+});
+gem.port = await freePort();
+gem.server.listen(gem.port, "127.0.0.1");
+const sse = (text) => text.split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)));
+
 // ---------- Worker instances ----------
 const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
 const procs = [];
@@ -110,7 +128,8 @@ async function startInstance(name, write) {
   execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "korean-srs", "--local", "--persist-to", dir], { cwd: root, stdio: "pipe" });
   const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", dir, "--test-scheduled",
     "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", `VOCAB_API_TOKEN:${VOCAB_TOKEN}`,
-    "--var", `VOCAB_API:http://127.0.0.1:${vocab.port}`, "--var", `VOCAB_WRITE:${write}`, "--var", "VOCAB_VIA:fetch"],
+    "--var", `VOCAB_API:http://127.0.0.1:${vocab.port}`, "--var", `VOCAB_WRITE:${write}`, "--var", "VOCAB_VIA:fetch",
+    "--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${gem.port}`],
   { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let log = "";
   dev.stdout.on("data", (d) => (log += d));
@@ -139,6 +158,7 @@ async function startInstance(name, write) {
 function cleanup() {
   for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
   jwks.close();
+  gem.server.close();
   rmSync(state, { recursive: true, force: true });
 }
 
@@ -596,6 +616,38 @@ async function main() {
   check("state: vocab API failure is 502 and the cache does not change", r.status === 502 && JSON.stringify((await A.call("GET", "/admin/vocab-snapshot")).data.learning) === learnBefore, JSON.stringify(r.data));
   r = await B.call("POST", `/words/${encodeURIComponent("사과")}/state`, { body: { status: "known" } });
   check("state with VOCAB_WRITE off is a dry answer: no PUT, no cache change", r.status === 200 && r.data.dry === true && r.data.applied === false && B.vocab.puts().length === 0, JSON.stringify(r.data));
+
+  // ---------- Ask AI (POST /chat) ----------
+  await A.call("POST", "/admin/sentences", { body: { sentences: [{ id: "chat1", lemma: "사과", ko: "사과를 먹어요", en: "I eat an apple", lemmas: ["사과", "먹다"], voice: "Leda" }] } });
+  const chat = (body, opts = {}) => A.call("POST", "/chat", { body, ...opts });
+  const first = { sentence: "chat1", start: 0, end: 3, lemma: "사과", messages: [] };
+  r = await chat(first);
+  let evs = sse(r.buf.toString());
+  check("chat: streams the answer in pieces, then done", r.status === 200 && r.headers.get("content-type").startsWith("text/event-stream") &&
+    evs.filter((e) => e.d).map((e) => e.d).join("") === "Hello there." && evs.at(-1).done === true && evs.at(-1).model === "gemini-3.5-flash-lite", r.buf.toString());
+  const asked = gem.calls.at(-1);
+  check("chat: the Worker's key and the opening question (word marked) go to Gemini", asked.key === "fake-gemini-key" &&
+    asked.body.contents.length === 1 && asked.body.contents[0].parts[0].text.includes("【사과를】 먹어요") && asked.body.systemInstruction, JSON.stringify(asked.body).slice(0, 300));
+  r = await chat({ ...first, messages: [{ role: "model", text: "answer" }, { role: "user", text: "why?" }] });
+  check("chat: follow-ups go after the opening question", r.status === 200 && JSON.stringify(gem.calls.at(-1).body.contents.map((c) => c.role)) === '["user","model","user"]');
+  gem.mode = "throttle-first";
+  r = await chat(first);
+  evs = sse(r.buf.toString());
+  check("chat: a 429 moves on to the next model", evs.at(-1).model === "gemini-flash-lite-latest", r.buf.toString());
+  gem.mode = "throttle-all";
+  r = await chat(first);
+  evs = sse(r.buf.toString());
+  check("chat: every model 429 gives a THROTTLED error event", evs.length === 1 && evs[0].code === "THROTTLED", r.buf.toString());
+  gem.mode = "ok";
+  const bad = await Promise.all([
+    chat({ ...first, sentence: "nope" }), chat({ ...first, end: 99 }), chat({ ...first, messages: [{ role: "user", text: "x" }] }),
+    chat({ ...first, messages: [{ role: "model", text: "x" }] }), chat({ ...first, lemma: "" }),
+  ]);
+  check("chat: bad requests are refused before Gemini", bad.map((b) => b.status).join() === "404,400,400,400,400", bad.map((b) => `${b.status} ${JSON.stringify(b.data)}`).join(" | "));
+  const devTok = (await A.call("POST", "/devices", { body: { label: "chat" } })).data.token;
+  r = await chat(first, { token: devTok });
+  check("chat: a device token may ask", r.status === 200 && sse(r.buf.toString()).at(-1).done === true);
+  check("chat: no token is 401", (await chat(first, { token: null })).status === 401);
 
   // ---------- real vocab API is never contacted ----------
   check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
