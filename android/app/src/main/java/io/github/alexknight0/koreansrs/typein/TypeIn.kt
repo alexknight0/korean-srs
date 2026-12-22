@@ -16,8 +16,9 @@ object TypeIn {
     fun normalize(s: String?): String =
         Normalizer.normalize(s ?: "", Normalizer.Form.NFC).trim().replace(spaces, " ")
 
-    /** Exact match of the whole typed word after normalising both sides. */
-    fun grade(typed: String?, answer: String?): Boolean = normalize(typed) == normalize(answer)
+    /** Exact match of the whole typed word after normalising both sides. Spaces do not count, so a phrase
+     *  (자체 휴강) is right typed with or without its space. */
+    fun grade(typed: String?, answer: String?): Boolean = normalize(typed).replace(" ", "") == normalize(answer).replace(" ", "")
 
     private fun chars(s: String): List<String> {
         val out = ArrayList<String>()

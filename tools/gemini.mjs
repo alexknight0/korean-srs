@@ -92,3 +92,18 @@ export async function generate(target, gloss, knownSample, n = 10, avoid = [], a
     .filter((s) => s && typeof s.ko === 'string' && typeof s.en === 'string' && s.ko.trim() && s.en.trim())
     .map((s) => ({ ko: s.ko.trim(), en: s.en.trim(), form: typeof s.form === 'string' ? s.form.trim() : '', ...(s.extra && s.extra.trim() ? { extra: s.extra.trim() } : {}) }));
 }
+
+/** A short English prompt for a word or phrase the dictionary does not have (자체 휴강 -> "class cancelled by the school
+ *  itself"), for the spelling card. One small request. */
+export async function englishFor(lemma) {
+  const input = `Give a short English meaning (2 to 8 words) for the Korean ${/\s/.test(lemma) ? 'phrase' : 'word'} "${lemma}", ` +
+    'as a flashcard prompt for a learner who must type the Korean from it. Be specific enough that it points to this ' +
+    'expression and not a common synonym. Answer with the meaning only.';
+  const res = await getClient().interactions.create({
+    model: MODEL, input, store: false,
+    response_format: { type: 'text', mime_type: 'application/json', schema: { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] } },
+  });
+  const u = res.usage || {};
+  logUsage({ kind: 'gemini', model: MODEL, target: lemma, input_tokens: u.total_input_tokens ?? u.input_tokens ?? 0, output_tokens: u.total_output_tokens ?? u.output_tokens ?? 0 });
+  return String(JSON.parse(res.output_text).english || '').trim();
+}

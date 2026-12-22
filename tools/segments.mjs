@@ -37,17 +37,33 @@ export function withTargetSpan(text, spans, target, form) {
   return { spans: [...kept, [a, b, target]].sort((p, q) => p[0] - q[0]), viaForm: true };
 }
 
+/** A phrase target (parts = Kiwi's lemmas of it, see kiwi-check mergePhrase): consecutive spans of its parts become
+ *  one span, from the first part's start to the last part's end, with the phrase as its lemma (one tap target). */
+export function mergePhraseSpans(spans, phrase, parts) {
+  if (!parts || parts.length < 2) return spans;
+  const out = [];
+  for (let i = 0; i < spans.length; ) {
+    if (parts.every((p, k) => spans[i + k]?.[2] === p)) { out.push([spans[i][0], spans[i + parts.length - 1][1], phrase]); i += parts.length; }
+    else out.push(spans[i++]);
+  }
+  return out;
+}
+
 /** Builds the words object: one gloss per distinct lemma (target's falls back to `targetEnglish`), with the list of
  *  meanings (glosses.<lemma>.meanings, see dict.meanings; parts of speech first that Kiwi read the word as).
  *  `dict` = { gloss(lemma, fallback), hanja(lemma), meanings?(lemma, {pos}), posForTag?(tag) } from dict.mjs.
  *  Shrinks to fit the Worker's size limit. */
-export async function buildWords({ text, segments, target, form, targetEnglish = '', dict }) {
-  const { spans, viaForm } = withTargetSpan(text, spansOf(text, segments), target, form);
+export async function buildWords({ text, segments, target, form, targetEnglish = '', dict, parts = null }) {
+  const { spans, viaForm } = withTargetSpan(text, mergePhraseSpans(spansOf(text, segments), target, parts), target, form);
   const glosses = {};
   const tagOf = new Map(segments.filter((s) => s.kind === 'word' && s.lemma && s.tag).map((s) => [s.lemma, s.tag]));
   for (const lemma of new Set(spans.map((s) => s[2]))) {
     const pos = dict.posForTag && tagOf.has(lemma) ? dict.posForTag(tagOf.get(lemma)) : [];
-    const meanings = dict.meanings ? await dict.meanings(lemma, { pos }) : [];
+    let meanings = dict.meanings ? await dict.meanings(lemma, { pos }) : [];
+    // A phrase the dictionary does not have: its parts' meanings, one row each (자체: oneself · 휴강: cancellation of class).
+    if (!meanings.length && parts && lemma === target) {
+      meanings = (await Promise.all(parts.map(async (p) => ({ g: `${p}: ${(await dict.gloss(p)) || '?'}` })))).filter((m) => !m.g.endsWith(': ?'));
+    }
     // The popup shows the hanja inside each meaning (its `h` spelling): details for those spellings, else the word's own.
     const spellings = [...new Set(meanings.map((m) => m.h).filter((h) => /\p{Script=Han}/u.test(h)))].slice(0, 4);
     const hanja = meanings.length && dict.hanjaOf ? await dict.hanjaOf(spellings, lemma) : await dict.hanja(lemma);

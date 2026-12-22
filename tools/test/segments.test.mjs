@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openDict, dictKey, entryShardName, hanjaShardName } from '../dict.mjs';
+import { judge } from '../kiwi-check.mjs';
 import { spansOf, withTargetSpan, buildWords, MAX_WORDS_CHARS } from '../segments.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dict-'));
@@ -141,4 +142,26 @@ test('hanjaOf gives the characters of any spelling; buildWords uses the spelling
   const odd = { ...dict, meanings: async () => [{ g: 'x', h: '選擇' }, { g: 'y', h: 'solo' }, { g: 'z' }], hanja: async () => { throw new Error('not used when meanings exist'); } };
   const { words } = await buildWords({ text: '선택을', segments: [seg('선택을', '선택')], target: '선택', dict: odd });
   assert.deepEqual(words.glosses['선택'].hanja.map((h) => h.sp), ['選擇']);
+});
+
+test('phrases: parts merge into the phrase lemma, one span, part meanings when the dictionary lacks the phrase', async () => {
+  const { mergePhrase } = await import('../kiwi-check.mjs');
+  const { mergePhraseSpans } = await import('../segments.mjs');
+  assert.deepEqual(mergePhrase(['학교', '자체', '휴강', '하다'], '자체 휴강', ['자체', '휴강']), ['학교', '자체 휴강', '하다']);
+  assert.deepEqual(mergePhrase(['자체', '학교', '휴강'], '자체 휴강', ['자체', '휴강']), ['자체', '학교', '휴강'], 'only consecutive parts');
+  assert.deepEqual(mergePhrase(['삽'], '삽', null), ['삽']);
+  assert.deepEqual(mergePhraseSpans([[0, 2, '학교'], [4, 6, '자체'], [7, 10, '휴강']], '자체 휴강', ['자체', '휴강']), [[0, 2, '학교'], [4, 10, '자체 휴강']]);
+  const text = '나무 새가 있어요';
+  const segs2 = [seg('나무', '나무'), seg(' '), seg('새가', '새'), seg(' '), seg('있어요', '있다')];
+  const { words } = await buildWords({ text, segments: segs2, target: '나무 새', parts: ['나무', '새'], targetEnglish: 'tree bird', dict });
+  assert.deepEqual(words.segs, [[0, 5, '나무 새'], [6, 9, '있다']]);
+  assert.equal(words.glosses['나무 새'].en, 'tree bird');
+  assert.deepEqual(words.glosses['나무 새'].meanings.map((m) => m.g), ['나무: tree', '새: bird']);
+});
+
+test('judge finds a phrase target once its parts are merged', async () => {
+  const { mergePhrase } = await import('../kiwi-check.mjs');
+  const lemmas = mergePhrase(['학교', '자체', '휴강', '하다'], '자체 휴강', ['자체', '휴강']);
+  const v = judge(lemmas, { target: '자체 휴강', known: new Set(['학교', '하다']) });
+  assert.equal(v.ok, true, v.reason);
 });

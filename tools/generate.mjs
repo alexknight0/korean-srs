@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany } from './kiwi-check.mjs';
+import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany, mergePhrase } from './kiwi-check.mjs';
 import { openDict } from './dict.mjs';
 import { buildWords } from './segments.mjs';
 import { generate } from './gemini.mjs';
@@ -81,6 +81,9 @@ for (const w of todo) {
   console.log(`\n=== ${w.lemma} (${w.english}) status=${w.status} unseen=${w.unseen} valid=${w.valid} -> need ${Math.max(need, 0)}`);
   if (need <= 0) { summary.push({ lemma: w.lemma, added: 0, skipped: true }); continue; }
 
+  // A phrase (자체 휴강): Kiwi's reading of its parts, merged back into the phrase in every sentence below.
+  const parts = /\s/.test(w.lemma) ? (await lemmasOfMany([w.lemma]))[0] : null;
+  if (parts) console.log(`   phrase parts (Kiwi): ${parts.join(' + ')}`);
   const knownSample = shuffle([...known].filter((l) => l !== w.lemma && !/\s/.test(l))).slice(0, Math.min(parseInt(opt['known-sample'], 10) || 3000, 3000));
   const accepted = []; // { ko, en, lemmas, extra, verdict }
   const seenKo = new Set();
@@ -91,7 +94,7 @@ for (const w of todo) {
   for (let round = 1; round <= MAX_ROUNDS && accepted.length < need; round++) {
     const ask = Math.min(need - accepted.length + 3, MAX_POOL);
     const cands = await generate(w.lemma, w.english, knownSample, ask, accepted.map((a) => a.ko), lockedExtra, feedback);
-    const lemmaLists = await lemmasOfMany(cands.map((c) => c.ko));
+    const lemmaLists = (await lemmasOfMany(cands.map((c) => c.ko))).map((l) => mergePhrase(l, w.lemma, parts));
     // Second reading with the reported form of the target cut out, for words Kiwi does not know (see kiwi-check.mjs).
     const cuts = cands.map((c) => cutForm(c.ko, c.form, w.lemma));
     const cutLists = await lemmasOfMany(cuts.map((t) => t ?? ''));
@@ -130,7 +133,7 @@ for (const w of todo) {
     dict ??= openDict();
     const segLists = await segmentsOfMany(accepted.map((a) => a.ko));
     for (const [i, a] of accepted.entries()) {
-      a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: w.lemma, form: a.form, targetEnglish: w.english, dict })).words;
+      a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: w.lemma, form: a.form, targetEnglish: w.english, dict, parts })).words;
       console.log(`   words: ${a.ko}`);
       console.log(`     segs  ${a.words.segs.map(([x, y, l]) => `${a.ko.slice(x, y)}→${l}`).join('  ')}`);
       for (const [l, g] of Object.entries(a.words.glosses)) console.log(`     ${l}: ${g.en || '(no gloss)'}${g.hanja ? `  [${g.hanja.map((h) => h.sp).join(' / ')}]` : ''}`);

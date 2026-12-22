@@ -6,9 +6,10 @@ export function normalize(s) {
   return String(s ?? "").normalize("NFC").trim().replace(/\s+/g, " ");
 }
 
-/** Exact match of the whole typed word after normalising both sides. */
+/** Exact match of the whole typed word after normalising both sides. Spaces do not count, so a phrase
+ *  (자체 휴강) is right typed with or without its space. */
 export function grade(typed, answer) {
-  return normalize(typed) === normalize(answer);
+  return normalize(typed).replace(/ /g, "") === normalize(answer).replace(/ /g, "");
 }
 
 /**

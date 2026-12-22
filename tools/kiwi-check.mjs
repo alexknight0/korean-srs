@@ -92,6 +92,20 @@ export function judgeWithForm(fullLemmas, cutLemmas, opts) {
   return { ...viaForm, viaForm: true };
 }
 
+/** Phrases (자체 휴강, 마음에 들다) are entries like words, but Kiwi reads them as their parts. [parts] is Kiwi's
+ *  reading of the phrase itself (lemmasOf("자체 휴강") = 자체, 휴강): wherever those lemmas come one after another in a
+ *  sentence's lemma list, they become the one phrase lemma, so the target is found and its parts are not words
+ *  that have to be known. Without parts (a single word) the list is returned as it was. */
+export function mergePhrase(lemmas, phrase, parts) {
+  if (!parts || parts.length < 2) return lemmas;
+  const out = [];
+  for (let i = 0; i < lemmas.length; ) {
+    if (parts.every((p, k) => lemmas[i + k] === p)) { out.push(phrase); i += parts.length; }
+    else out.push(lemmas[i++]);
+  }
+  return out;
+}
+
 export async function checkSentence({ text, target, known, ignored = new Set(), extras = [] }) {
   return judge(await lemmasOf(text), { target, known, ignored, extras });
 }

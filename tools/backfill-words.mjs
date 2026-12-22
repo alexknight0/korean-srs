@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { segmentsOfMany } from './kiwi-check.mjs';
+import { segmentsOfMany, lemmasOfMany } from './kiwi-check.mjs';
 import { openDict } from './dict.mjs';
 import { buildWords } from './segments.mjs';
 
@@ -43,7 +43,8 @@ while (done + skipped < limit) {
   for (const [i, s] of todo.entries()) {
     seenIds.add(s.id);
     try {
-      const { words } = await buildWords({ text: s.ko, segments: segLists[i], target: s.lemma, targetEnglish: english.get(s.lemma) ?? '', dict });
+      const parts = /\s/.test(s.lemma) ? (await lemmasOfMany([s.lemma]))[0] : null; // a phrase target (see generate.mjs)
+      const { words } = await buildWords({ text: s.ko, segments: segLists[i], target: s.lemma, targetEnglish: english.get(s.lemma) ?? '', dict, parts });
       if (!words.segs.some((g) => g[2] === s.lemma)) noTarget++;
       items.push({ id: s.id, words });
       bytes += JSON.stringify(words).length;
