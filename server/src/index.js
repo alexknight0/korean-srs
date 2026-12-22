@@ -12,6 +12,7 @@ import {
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
+export { GeminiRelay } from "./chat.js";
 
 export default {
   async fetch(request, env) {

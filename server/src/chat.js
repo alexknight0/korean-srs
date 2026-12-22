@@ -15,6 +15,7 @@ const GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 const FIRST_TEXT_MS = 20_000; // waiting for the first piece of an answer
 const MAX_MESSAGES = 30;
 const MAX_TEXT = 4000;
+const LOCATION_TRIES = 6;
 
 export const CHAT_SYSTEM =
   "You are a friendly Korean tutor for an English speaker who studies Korean with listening flashcards: a Korean sentence " +
@@ -83,6 +84,22 @@ export async function chatContents(env, req) {
   return [{ role: "user", parts: [{ text: opening }] }, ...req.messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] }))];
 }
 
+/**
+ * Where the Gemini requests are sent from. Gemini refuses some of Cloudflare's locations ("User location is not
+ * supported", a 400: 5 of 15 requests from Australia on 2026-12-22), so the request goes through a Durable Object
+ * created in western North America (location hint "wnam"), which makes the call from there and streams the answer back.
+ */
+export class GeminiRelay {
+  constructor(state, env) { this.env = env; }
+  async fetch(request) { return fetch(request); }
+}
+
+function geminiFetch(env, url, init) {
+  if (!env.GEMINI_RELAY) return fetch(url, init);
+  const stub = env.GEMINI_RELAY.get(env.GEMINI_RELAY.idFromName("gemini-wnam-1"), { locationHint: "wnam" });
+  return stub.fetch(new Request(url, init));
+}
+
 /** Pieces of text from one Gemini SSE `data:` payload. */
 export function textOf(payload) {
   let j;
@@ -101,17 +118,22 @@ export function chatResponse(env, contents, headers) {
     let throttled = 0, slow = 0, last = "";
     try {
       if (!env.GEMINI_API_KEY) { await send({ error: "Ask AI is not set up on the server (no Gemini key).", code: "FAILED" }); return; }
-      for (const model of CHAT_MODELS) {
+      // Gemini refuses some of Cloudflare's outgoing addresses ("User location is not supported", a 400); the next
+      // request often leaves from another one, so that error is tried again, up to LOCATION_TRIES times in all.
+      let located = 0;
+      for (let k = 0; k < CHAT_MODELS.length; k++) {
+        const model = CHAT_MODELS[k];
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), FIRST_TEXT_MS);
         let res;
         try {
-          res = await fetch(`${base}/models/${model}:streamGenerateContent?alt=sse`, {
+          res = await geminiFetch(env, `${base}/models/${model}:streamGenerateContent?alt=sse`, {
             method: "POST", signal: ctl.signal,
             headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
             body: JSON.stringify({ systemInstruction: { parts: [{ text: CHAT_SYSTEM }] }, contents }),
           });
-        } catch {
+        } catch (e) {
+          console.log(`chat: ${model} fetch failed: ${e?.message ?? e}`);
           clearTimeout(timer); slow++; last = `${model}: no answer`; continue;
         }
         if (!res.ok) {
@@ -119,6 +141,12 @@ export function chatResponse(env, contents, headers) {
           last = `${model}: ${res.status}`;
           if (res.status === 429 || res.status === 503) { throttled++; continue; }
           if (res.status === 404) continue;
+          const detail = (await res.text().catch(() => "")).slice(0, 500);
+          console.log(`chat: ${model} answered ${res.status}: ${detail}`);
+          if (res.status === 400 && /location is not supported/i.test(detail) && ++located < LOCATION_TRIES) { k--; continue; } // (same model again)
+          if (res.status === 400 && /location is not supported/i.test(detail)) {
+            await send({ error: "Gemini refused the server's location this time. Try again.", code: "FAILED" }); return;
+          }
           await send({ error: `Gemini answered ${res.status}.`, code: "FAILED" }); return;
         }
         // Copy the text through as it comes. Once any text is out, a failure ends the answer instead of retrying.

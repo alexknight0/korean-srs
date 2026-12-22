@@ -31,3 +31,12 @@ bucket_name = "korean-srs-audio"
 
 [triggers]
 crons = ["*/30 * * * *"]
+
+# Ask AI's Gemini calls go out from a Durable Object in western North America (see GeminiRelay in src/chat.js).
+[[durable_objects.bindings]]
+name = "GEMINI_RELAY"
+class_name = "GeminiRelay"
+
+[[migrations]]
+tag = "v1-gemini-relay"
+new_sqlite_classes = ["GeminiRelay"]

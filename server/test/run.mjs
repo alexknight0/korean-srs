@@ -106,6 +106,7 @@ gem.server = createServer((req, res) => {
   req.on("end", () => {
     const model = (req.url.match(/models\/([^:]+):/) || [])[1];
     gem.calls.push({ model, key: req.headers["x-goog-api-key"], body: JSON.parse(body) });
+    if (gem.located > 0) { gem.located--; res.statusCode = 400; return res.end(JSON.stringify({ error: { code: 400, message: "User location is not supported for the API use.", status: "FAILED_PRECONDITION" } })); }
     if (gem.mode === "throttle-all" || (gem.mode === "throttle-first" && model === "gemini-3.5-flash-lite")) { res.statusCode = 429; return res.end("{}"); }
     res.setHeader("Content-Type", "text/event-stream");
     for (const t of ["Hello ", "there."]) res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\r\n\r\n`);
@@ -639,6 +640,15 @@ async function main() {
   evs = sse(r.buf.toString());
   check("chat: every model 429 gives a THROTTLED error event", evs.length === 1 && evs[0].code === "THROTTLED", r.buf.toString());
   gem.mode = "ok";
+  gem.located = 2;
+  r = await chat(first);
+  evs = sse(r.buf.toString());
+  check("chat: 'location is not supported' is tried again on the same model", evs.at(-1).model === "gemini-3.5-flash-lite" && gem.calls.slice(-3).every((c) => c.model === "gemini-3.5-flash-lite"), r.buf.toString());
+  gem.located = 99;
+  r = await chat(first);
+  evs = sse(r.buf.toString());
+  gem.located = 0;
+  check("chat: it gives up after a few location refusals", evs.length === 1 && evs[0].code === "FAILED" && /location/.test(evs[0].error), r.buf.toString());
   const bad = await Promise.all([
     chat({ ...first, sentence: "nope" }), chat({ ...first, end: 99 }), chat({ ...first, messages: [{ role: "user", text: "x" }] }),
     chat({ ...first, messages: [{ role: "model", text: "x" }] }), chat({ ...first, lemma: "" }),
