@@ -210,7 +210,7 @@ data class ReviewsResponse(
 
 /** A word or sentence action waiting to be sent: type is "bad" (sentenceId), "suspend" or "known" (lemma). */
 @Serializable
-data class Op(val type: String, val sentenceId: String? = null, val lemma: String? = null)
+data class Op(val type: String, val sentenceId: String? = null, val lemma: String? = null, val status: String? = null)
 
 @Serializable
 data class ExtraNewResponse(val day: String = "", val extra: Int = 0)

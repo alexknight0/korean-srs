@@ -83,6 +83,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -265,14 +266,19 @@ private fun SpellingView(c: Controller, card: Card) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(card.id, card.reps, r.phase) { if (r.phase == Phase.ASK) runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("prompt-en"))
+        // Centred, under the same small headings as the listening answer.
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Section("English")
+            Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.testTag("prompt-en"))
             p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
-                Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, modifier = Modifier.testTag("hint"))
+                Section("Hint")
+                Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, textAlign = TextAlign.Center, modifier = Modifier.testTag("hint"))
             }
             if (r.phase == Phase.ANSWERED) {
+                Section("Korean")
                 AnswerPanel(r.typed, p.ko, r.correct)
-                p.origin?.let { OriginText(it) }
+                p.origin?.let { Section("Origin"); OriginText(it, center = true) }
             }
         }
         if (r.phase == Phase.ASK) {
@@ -301,7 +307,7 @@ private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
     val bg = if (correct) good.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh
     Column(
         Modifier.fillMaxWidth().background(bg, RoundedCornerShape(16.dp)).border(1.dp, border, RoundedCornerShape(16.dp)).padding(16.dp).testTag("answer-panel"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (correct) {
             Text("✓ Correct", color = good, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("verdict"))
@@ -557,47 +563,42 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
  *  Known / Learning / Unknown. Online only for changes. */
 @Composable
 private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, onPick: (String) -> Unit, onClose: () -> Unit) {
-    var note by remember(lemma) { mutableStateOf<String?>(null) }
-    var busy by remember(lemma) { mutableStateOf(false) }
-    val offline = c.online == false
+    val uri = LocalUriHandler.current
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+        // A little smaller than the screen, so there is room around it to tap and close.
         Surface(
-            Modifier.fillMaxWidth(0.92f).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp).testTag("word-sheet"),
+            Modifier.fillMaxWidth(0.9f).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.72f).dp).testTag("word-sheet"),
             shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp,
         ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // The sentence, with this word marked: tap another word to switch to it in one tap.
-            TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            val uri = LocalUriHandler.current
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
-                TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
-            }
-            if (info.meanings.isEmpty()) Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
-            else MeaningList(info.meanings, info.hanja)
-            // Older sentences have no list of meanings: their hanja are shown here, otherwise they are inside the meanings.
-            if (info.meanings.isEmpty()) for (h in info.hanja) HanjaBlock(h)
-            // The pressed Known / Learning / Unknown button says the state; only probably known and ignored have none.
-            if (info.state == "probable" || info.state == "ignored") Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("ws-state"))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((status, label) in listOf("known" to "Known", "learning" to "Learning", "unknown" to "Unknown")) {
-                    val on = info.state == status
-                    val mod = Modifier.weight(1f).testTag("ws-$status")
-                    val go = {
-                        busy = true; note = null
-                        c.setWordState(lemma, status,
-                            done = { r -> busy = false; note = r.delay?.takeIf { it.delayed || it.requiredDays > 0 }?.let(::delayText) },
-                            failed = { m -> busy = false; note = m })
-                    }
-                    if (on) Button(go, mod, enabled = !busy && !offline) { Text(label) }
-                    else FilledTonalButton(go, mod, enabled = !busy && !offline) { Text(label) }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                // Fixed at the top: the sentence (tap another word to switch to it), the word and the Dictionary link.
+                TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+                    TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
                 }
+                // Only the meanings scroll.
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (info.meanings.isEmpty()) Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
+                    else MeaningList(info.meanings, info.hanja)
+                    // Older sentences have no list of meanings: their hanja are shown here, otherwise they are inside the meanings.
+                    if (info.meanings.isEmpty()) for (h in info.hanja) HanjaBlock(h)
+                }
+                // Fixed at the bottom: the state and Known / Learning / Unknown (applied at once, sent in the background).
+                HorizontalDivider(Modifier.padding(bottom = 8.dp))
+                if (info.state == "probable" || info.state == "ignored") Text(wordStateLabel(info.state), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp).testTag("ws-state"))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((status, label) in listOf("known" to "Known", "learning" to "Learning", "unknown" to "Unknown")) {
+                        val mod = Modifier.weight(1f).testTag("ws-$status")
+                        val pad = PaddingValues(horizontal = 4.dp, vertical = 8.dp) // ("Unknown" fits on one line)
+                        if (info.state == status) Button({ c.setWordState(lemma, status) }, mod, contentPadding = pad) { Text(label, maxLines = 1, softWrap = false) }
+                        else FilledTonalButton({ c.setWordState(lemma, status) }, mod, contentPadding = pad) { Text(label, maxLines = 1, softWrap = false) }
+                    }
+                }
+                c.wordNotes[lemma]?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp).testTag("ws-note")) }
             }
-            if (offline) Text("Connect to change", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note"))
-            else note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ws-note")) }
         }
-    }
     }
 }
 

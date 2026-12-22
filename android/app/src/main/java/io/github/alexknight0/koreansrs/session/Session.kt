@@ -114,6 +114,16 @@ class Session(
     }
 
     /** After a word's state changed on the server: every saved card (queue and undo history) showing that lemma gets the new state. */
+    /** Known / Learning / Unknown from the word popup, applied here at once and sent later (one pending change per word:
+     *  a newer tap replaces an unsent one). */
+    fun queueWordState(lemma: String, status: String) {
+        setWordState(lemma, status)
+        state = state.copy(ops = state.ops.filterNot { it.type == "state" && it.lemma == lemma } + Op("state", lemma = lemma, status = status))
+    }
+
+    /** A word change is still waiting to be sent. */
+    fun hasPendingState(lemma: String) = state.ops.any { it.type == "state" && it.lemma == lemma }
+
     fun setWordState(lemma: String, newState: String) {
         state = state.copy(
             queue = state.queue.map { withWordState(it, lemma, newState) },

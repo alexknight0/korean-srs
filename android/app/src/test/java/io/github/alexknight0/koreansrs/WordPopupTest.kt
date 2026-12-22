@@ -88,4 +88,17 @@ class WordPopupTest {
         val plain: Card = listening("c")
         assertEquals(plain, Session.withWordState(plain, "가시", "learning"))
     }
+
+    @Test
+    fun aWordChangeIsShownAtOnceAndQueuedOncePerWord() {
+        val card = listening("a").let { it.copy(prompt = it.prompt.copy(words = mapOf("가시" to WordInfo("thorn", state = "unknown")))) }
+        val s = Session(SessionState(queue = listOf(card)))
+        s.queueWordState("가시", "learning")
+        assertEquals("learning", s.state.queue[0].prompt.words["가시"]?.state, "shown at once, before any answer from the server")
+        s.queueWordState("가시", "known")
+        assertEquals(listOf(io.github.alexknight0.koreansrs.model.Op("state", lemma = "가시", status = "known")), s.state.ops, "one pending change per word, the newest")
+        assertTrue(s.hasPendingState("가시"))
+        s.dropOp()
+        assertEquals(false, s.hasPendingState("가시"))
+    }
 }

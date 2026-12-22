@@ -19,6 +19,8 @@ class SyncEngine(
     private val api: MalmunApi,
     private val chunk: Int = 200,
     private val onChange: () -> Unit = {},
+    /** What the server made of a word change from the popup (its state, a push-back). */
+    private val onWordState: (io.github.alexknight0.koreansrs.model.StateResult) -> Unit = {},
 ) {
     suspend fun flush(): SyncResult {
         try {
@@ -34,6 +36,13 @@ class SyncEngine(
                 try {
                     when (op.type) {
                         "bad" -> api.markBad(op.sentenceId!!)
+                        "state" -> {
+                            val r = api.setWordState(op.lemma!!, op.status!!)
+                            session.dropOp()
+                            onWordState(r)
+                            onChange()
+                            continue
+                        }
                         else -> api.wordAction(op.lemma!!, if (op.type == "known") "known" else "suspend")
                     }
                 } catch (e: ApiError) {

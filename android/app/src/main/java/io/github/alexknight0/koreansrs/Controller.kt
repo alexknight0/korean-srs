@@ -151,7 +151,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun connect(d: Device) {
         val a = HttpMalmunApi(d.api, d.token, "android")
         api = a
-        engine = SyncEngine(session, a, onChange = ::changed)
+        engine = SyncEngine(session, a, onChange = ::changed, onWordState = ::onWordState)
     }
 
     /** Publishes the session to Compose and writes it to disk (small file, atomic). */
@@ -397,26 +397,27 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
      * Word popup: sets [lemma] to known / learning / unknown on the server. Online only. On success every saved card
      * showing the word is recoloured and the result (new state, optional push-back) goes to [done]. Failures go to [failed] with a message.
      */
-    fun setWordState(lemma: String, status: String, done: (StateResult) -> Unit, failed: (String) -> Unit) {
-        val a = api
-        if (a == null || online == false) { failed("Connect to change"); return }
-        scope.launch {
-            try {
-                val r = a.setWordState(lemma, status)
-                online = true
-                if (!r.applied) { failed("Word changes are switched off on the server."); return@launch }
-                session.setWordState(lemma, r.state)
-                changed()
-                rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, r.state)) }
-                done(r)
-            } catch (e: ApiError) {
-                if (e.isAuth) authProblem(e)
-                else {
-                    if (e.kind == ErrorKind.NETWORK) online = false
-                    failed(if (e.kind == ErrorKind.NETWORK) "Connect to change" else e.message ?: "Failed.")
-                }
-            }
+    /** Notes for the word popup from the server's answer (e.g. "Pushed back: needs 120 days (was 60)"), per word. */
+    var wordNotes by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /** Known / Learning / Unknown from the word popup: shown at once (the sentence recolours), sent in the background
+     *  with the rest of the queue, offline too. The server's answer then sets the final state and any push-back note. */
+    fun setWordState(lemma: String, status: String) {
+        session.queueWordState(lemma, status)
+        wordNotes = wordNotes - lemma
+        rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, status)) }
+        changed()
+        sync()
+    }
+
+    private fun onWordState(r: StateResult) {
+        if (!r.applied) { say("Word changes are switched off on the server."); return }
+        if (!session.hasPendingState(r.lemma)) { // (a newer tap is on its way: that one decides)
+            session.setWordState(r.lemma, r.state)
+            rev.card?.let { rev = rev.copy(card = Session.withWordState(it, r.lemma, r.state)) }
         }
+        r.delay?.takeIf { it.delayed }?.let { wordNotes = wordNotes + (r.lemma to "Pushed back: needs ${it.requiredDays} days (was ${it.previous})") }
     }
 
     /** "Study N more new cards": raises today's limit on the server, then fetches a batch. Needs the network. */
