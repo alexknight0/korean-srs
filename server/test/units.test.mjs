@@ -185,6 +185,10 @@ test("queue: a kind filter keeps only that kind and does not bury siblings", () 
   assert.deepEqual(buildQueue(base).review.map((c) => c.id).sort(), ["a:spelling", "b:listening", "b:spelling"]);
   const l = buildQueue({ ...base, kind: "listening" });
   assert.deepEqual(l.review.map((c) => c.id).sort(), ["a:listening", "b:listening"]);
+  // listening only: a new word may start with its listening card (spelling not introduced yet)
+  const fresh = [mk("n", "spelling", { state: 0, due: null }), mk("n", "listening", { state: 0, due: null })];
+  assert.deepEqual(buildQueue({ ...base, cards: fresh, kind: "listening" }).fresh.map((c) => c.id), ["n:listening"]);
+  assert.deepEqual(buildQueue({ ...base, cards: fresh }).fresh.map((c) => c.id), ["n:spelling"], "mixed: spelling first");
   const s = buildQueue({ ...base, kind: "spelling" });
   assert.deepEqual(s.review.map((c) => c.id).sort(), ["a:spelling", "b:spelling"]);
 });

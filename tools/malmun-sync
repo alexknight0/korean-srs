@@ -1,0 +1,22 @@
+#!/bin/zsh
+# malmun-sync: bring vocab-API "learning" words and phrases into Malmun and make their sentences and audio.
+#   malmun-sync              up to 20 new words (newest marks first)
+#   malmun-sync --max 50     up to 50
+#   malmun-sync --dry-run    show what would be added; changes nothing
+# Every run is logged to ~/Library/Logs/malmun-sync/<date-time>.log (latest.log points at the newest), and the
+# terminal shows the same. If something goes wrong, the log is what to send.
+set -o pipefail
+dir="$HOME/Library/Logs/malmun-sync"
+mkdir -p "$dir"
+log="$dir/$(date +%Y-%m-%d_%H-%M-%S).log"
+ln -sf "$log" "$dir/latest.log"
+tools="$HOME/projects/korean-srs/tools"
+{
+  echo "malmun-sync $*  ($(date))"
+  echo "git $(git -C "$tools" rev-parse --short HEAD 2>/dev/null), node $(node --version)"
+} | tee "$log"
+cd "$tools" && node sync-learning.mjs "$@" 2>&1 | tee -a "$log"
+code=$?
+echo "exit $code  ($(date))" | tee -a "$log"
+if (( code == 0 )); then echo "Log: $log"; else echo "FAILED. Log: $log"; fi
+exit $code

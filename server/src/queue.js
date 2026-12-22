@@ -60,8 +60,9 @@ export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, 
     if (!kind && kinds.has(sibKind) && !kinds.has(c.kind)) continue;
     const usable = c.kind !== "listening" || hasSentence(c.lemma);
     if (c.state === 0) {
-      // A new word starts with its spelling card; listening opens once spelling has been introduced.
-      if (c.kind === "listening") {
+      // A new word starts with its spelling card; listening opens once spelling has been introduced. Studying
+      // listening only (on a walk), a new word can start with its listening card.
+      if (c.kind === "listening" && kind !== "listening") {
         const sib = (byLemma.get(c.lemma) ?? []).find((x) => x.kind === "spelling");
         if (!sib || sib.state === 0) continue;
       }

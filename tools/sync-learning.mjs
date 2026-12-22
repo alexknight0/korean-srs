@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Brings words and phrases Alex marked "learning" in his vocab API (Smarter Subtitles, korean-dict, vocab-site...)
-// into Malmun, then makes their sentences and audio. Run daily by launchd (see README, "Learning words come in by
-// themselves"); safe to run by hand any time.
+// into Malmun, then makes their sentences and audio. Alex runs it by hand with `malmun-sync` (tools/malmun-sync,
+// linked into ~/.local/bin; logs in ~/Library/Logs/malmun-sync/); safe to run any time.
 //
 //   node sync-learning.mjs [--max 20] [--dry-run]
 //
@@ -71,9 +71,12 @@ for (const lemma of todo) {
   words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning' });
   console.log(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
 }
-if (!words.length) { console.log('nothing new'); process.exit(0); }
 if (opt['dry-run']) { console.log(`dry run: ${words.length} would be added`); process.exit(0); }
-
-await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words }) });
-console.log(`added ${words.length} to Malmun; making sentences`);
-execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--words', words.map((w) => w.lemma).join(','), '--per-word', '15'], { stdio: 'inherit' });
+if (words.length) {
+  await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words }) });
+  console.log(`added ${words.length} to Malmun`);
+} else console.log('no new words');
+// Sentences for every learning word in Malmun that has fewer than 15 (new ones, and words that became learning when
+// their spelling card was first studied); words already full are skipped quickly.
+console.log('making sentences for learning words that need them');
+execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', '15'], { stdio: 'inherit' });
