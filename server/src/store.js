@@ -243,25 +243,25 @@ const FIXED_SECONDS_PER_CARD = 20;
 const PACE_MAX_GAP_MS = 120_000;
 const PACE_MIN_GAPS = 20;
 
-/** Streak, pace and 30-day retention for the home screen. Three small reads on `reviews`, run together with the queue. */
+/** Streak, pace and 30-day retention for the home screen. Two reads on `reviews`, run together with the queue. */
 async function homeStats(db, settings, now) {
-  const [buckets, recent, ret] = await Promise.all([
+  const [buckets, ret] = await Promise.all([
     // 15-minute buckets that hold a live review (a bucket is mapped to its app day in JS; time zones can be off by 30/45 min).
     rowsOf(q(db, `SELECT DISTINCT r.at / 900000 AS b FROM reviews r WHERE r.kind = 'review' AND r.at >= ?1
       AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, now - 400 * 86400_000)),
-    rowsOf(q(db, `SELECT r.at FROM reviews r WHERE r.kind = 'review' AND r.at >= ?1
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id) ORDER BY r.at`, now - 14 * 86400_000)),
     rowsOf(q(db, `SELECT rating, at, (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
       FROM reviews r WHERE kind = 'review' AND at >= ?1
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, now - 30 * 86400_000)),
+      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id) ORDER BY at`, now - 30 * 86400_000)),
   ]);
   // Streak: consecutive app days with a review, ending today, or yesterday while today has none yet.
   const days = new Set(buckets.map((x) => dayKey(x.b * 900_000, settings)));
-  let streak = 0, t = now;
-  if (!days.has(dayKey(t, settings))) t = dayStart(t, settings) - 1001; // nothing yet today: count back from yesterday
-  for (let i = 0; i < 400 && days.has(dayKey(t, settings)); i++) { streak++; t = dayStart(t, settings) - 1001; } // (dayStart is exact only to 1 s)
+  // One date format per day: step back 24 h from the middle of today (a DST change moves that by at most an hour).
+  let streak = 0, t = dayStart(now, settings) + 12 * 3600_000;
+  if (!days.has(dayKey(now, settings))) t -= 86400_000; // nothing yet today: count back from yesterday
+  for (let i = 0; i < 400 && days.has(dayKey(t, settings)); i++) { streak++; t -= 86400_000; }
   // Pace: average gap between consecutive answers that are less than 2 minutes apart (time per card within a session).
-  const gaps = [];
+  // (from the same 30-day rows as the retention, last 14 days only)
+  const recent = ret.filter((e) => e.at >= now - 14 * 86400_000), gaps = [];
   for (let i = 1; i < recent.length; i++) { const g = recent[i].at - recent[i - 1].at; if (g > 0 && g <= PACE_MAX_GAP_MS) gaps.push(g); }
   const measured = gaps.length >= PACE_MIN_GAPS;
   const seconds = measured ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length / 1000) : FIXED_SECONDS_PER_CARD;
