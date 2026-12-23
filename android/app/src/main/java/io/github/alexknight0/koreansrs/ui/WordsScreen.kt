@@ -98,7 +98,7 @@ fun sentenceText(w: WordRow): String {
     return if (extra.isEmpty()) head else "$head, ${extra.joinToString(", ")}"
 }
 
-/** Where a word in Up next / Waiting stands: "#4 in the queue, today". */
+/** Where a word in New (cards created / under creation / not created) stands: "#4 in the queue, today". */
 fun queueText(w: WordRow): String {
     val pos = w.queuePosition ?: return ""
     val eta = etaText(w.etaDays, w.etaDay)
@@ -268,7 +268,7 @@ private fun WordsSummary(c: Controller, counts: Map<String, Int>, dark: Boolean)
     }
 }
 
-/** Filter chips in one scrolling row: All plus a chip per segment ("Not new yet" = learning in the vocab but waiting for cards or sentences). */
+/** Filter chips in one scrolling row: All plus a chip per segment ("New (cards not created)" = learning in the vocab but waiting for cards or sentences). */
 @Composable
 private fun WordsChips(c: Controller, counts: Map<String, Int>, searching: Boolean, dark: Boolean) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

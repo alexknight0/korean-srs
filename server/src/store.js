@@ -490,7 +490,7 @@ export async function wordsPage(env, settings) {
   const suspended = new Set(words.filter((w) => w.state === "suspended").map((w) => w.lemma));
   const used = cards.filter((c) => !suspended.has(c.lemma) && c.first_review_at !== null && dayKey(c.first_review_at, settings) === today.day).length;
   const newLeft = Math.max(0, limit - used);
-  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen, perSense });
+  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen, perSense, running: sync.running });
   return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, sync: { ...sync, can_dispatch: !!env.GITHUB_DISPATCH_TOKEN }, ...g };
 }
 

@@ -654,7 +654,7 @@ def test_words_page(browser, base, info, admin, errors):
     os.makedirs(shots, exist_ok=True)
     now = int(time.time() * 1000)
     fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
-            "counts": {"studying": 2, "next": 4, "waiting": 2, "problems": 3, "learning_in_vocab": 11},
+            "counts": {"studying": 2, "next": 4, "creating": 1, "waiting": 2, "problems": 3, "learning_in_vocab": 11},
             "studying": [fake_word("삽", "shovel", [("spelling", 2, now + 3 * 86400e3), ("listening", 1, now - 1000)], servable=14),
                          fake_word("파다", "to dig", [("spelling", 3, now + 20 * 60e3), ("listening", 0, None)], servable=2, issue="few_sentences")],
             "next": [fake_word("고르다", "to choose, pick", [("spelling", 0, None), ("listening", 0, None)], pos=1, eta=0, eta_day="2026-12-24"),
@@ -672,6 +672,8 @@ def test_words_page(browser, base, info, admin, errors):
             w["senses"] = {"items": [{"gloss": "apple", "n": 3, "audio": 3}, {"gloss": "apology", "n": 1, "audio": 1}], "unassigned": {"n": 2, "audio": 2}}
         if w["lemma"] == "사과#kr1.1":
             w["base"] = "사과"; w["sense_gloss"] = "to say sorry"
+    for w in fake["waiting"]:
+        if w["lemma"] == "배": w["segment"] = "creating"  # the Worker sends segment; a running run is writing its sentences
     NROWS = sum(len(fake[g]) for g in ("studying", "next", "waiting", "problems"))
     cors = {"Access-Control-Allow-Origin": "*"}
     run = {"id": "r1", "source": "cloud", "state": "running", "started_at": now - 95_000, "updated_at": now - 3000, "finished_at": None, "planned": 5, "done": 2,
@@ -697,26 +699,30 @@ def test_words_page(browser, base, info, admin, errors):
         check(page.locator("#words-list .word-row").count() == NROWS and page.locator("#screen-words h3").count() == 0, f"one flat list with every word ({NROWS}), no group sections")
         check("11 learning" in page.inner_text("#words-summary") and "4 new cards left" in page.inner_text("#words-summary"), "Words summary line")
         # the summary: donut slices = legend = chips = the rows' segments (learning 2, next 4, waiting 2, problems 2, suspended 1)
-        seg_n = {"learning": 2, "review": 0, "next": 4, "waiting": 2, "problems": 2, "suspended": 1}
+        seg_n = {"learning": 2, "review": 0, "next": 4, "creating": 1, "waiting": 1, "problems": 2, "suspended": 1}
         slices = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all("#words-donut .words-slice", "es => es.map(e => ({seg: e.dataset.seg, n: e.dataset.n}))")}
         legend = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all(".words-legend-item", "es => es.map(e => ({seg: e.dataset.seg, n: e.querySelector('.words-legend-n').textContent}))")}
         chips_n = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all(".words-chip", "es => es.map(e => ({seg: e.dataset.seg, n: e.querySelector('b').textContent.trim()}))")}
         check(slices == {k: v for k, v in seg_n.items() if v} and legend == seg_n and chips_n == {"all": NROWS, **seg_n}, f"donut slices, legend and chips match the fixture {slices} {legend} {chips_n}")
         check(page.text_content("#words-donut .words-donut-n") == str(NROWS), "the donut centre shows the total")
-        check([e.strip() for e in page.eval_on_selector_all(".words-chip", "es => es.map(e => e.firstChild.textContent)")] == ["All", "Learning", "Review", "Up next", "Not new yet", "Problems", "Suspended"], "filter chips")
+        check([e.strip() for e in page.eval_on_selector_all(".words-chip", "es => es.map(e => e.firstChild.textContent)")] == ["All", "Learning", "Review", "New (cards created)", "New (cards under creation)", "New (cards not created)", "Problems", "Suspended"], "filter chips")
         dots = page.eval_on_selector_all(".word-row .word-dot", "es => es.map(e => getComputedStyle(e).backgroundColor)")
         check(len(set(dots)) >= 5, f"segment dots have their own colours {set(dots)}")
         # tapping a slice filters the list; tapping it again clears the filter
         lemmas = lambda: sorted(page.eval_on_selector_all("#words-list .word-row", "es => es.map(e => e.dataset.lemma)"))
+        new_shots = os.path.expanduser("~/.tmp/malmun-shots"); os.makedirs(new_shots, exist_ok=True)
+        page.screenshot(path=f"{new_shots}/words-new-web-{label}.png")
         page.click('#words-donut .words-slice[data-seg="waiting"]')
         page.screenshot(path=f"{shots}/words-condensed-web-{label}-filtered.png")
-        check(lemmas() == sorted(["배", "달"]) and page.get_attribute('.words-legend-item[data-seg="waiting"]', "aria-pressed") == "true", f"a slice filters to its group {lemmas()}")
+        check(lemmas() == ["달"] and page.get_attribute('.words-legend-item[data-seg="waiting"]', "aria-pressed") == "true", f"a slice filters to its group {lemmas()}")
         page.click('#words-donut .words-slice[data-seg="waiting"]')
         check(len(lemmas()) == NROWS, "tapping the slice again clears the filter")
         page.click('.words-legend-item[data-seg="suspended"]')
         check(lemmas() == ["의자"], "a legend entry filters too")
         page.click('.words-chip[data-seg="waiting"]')
-        check(lemmas() == sorted(["배", "달"]), "the Not new yet chip lists learning words that are not new yet (no cards / waiting for sentences)")
+        check(lemmas() == ["달"], "the New (cards not created) chip lists learning words with no cards yet / waiting for sentences that no run is working on")
+        page.click('.words-chip[data-seg="creating"]')
+        check(lemmas() == ["배"], "the New (cards under creation) chip lists the word the running run is working on")
         page.click('.words-chip[data-seg="learning"]')
         check(lemmas() == sorted(["삽", "파다"]), "Learning chip lists the words with a learning or relearning card")
         page.click('.words-chip[data-seg="all"]')
@@ -729,7 +735,7 @@ def test_words_page(browser, base, info, admin, errors):
               and "due now" in page.inner_text('.word-row[data-lemma="삽"] .word-where'), f"a search result says where the word is: {page.inner_text('.word-row[data-lemma=삽] .word-where')!r}")
         page.fill("#words-search", "pear")
         page.screenshot(path=f"{shots}/words-condensed-web-{label}-search.png")
-        check(search("pear") == ["배"] and "Not new yet" in page.inner_text('.word-row[data-lemma="배"] .word-where') and "queue position 14" in page.inner_text('.word-row[data-lemma="배"] .word-where')
+        check(search("pear") == ["배"] and "New (cards under creation)" in page.inner_text('.word-row[data-lemma="배"] .word-where') and "queue position 14" in page.inner_text('.word-row[data-lemma="배"] .word-where')
               and "Writing sentences 8/15" in page.inner_text('.word-row[data-lemma="배"] .word-where'), "search by English shows the queue position and generation stage")
         check(search("say sorry") == ["사과#kr1.1"], "search by a variant's gloss")
         check(set(search("apology")) == {"사과", "사과#kr1.1"}, "search by a sense gloss finds the base word and the variant")

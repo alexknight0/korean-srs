@@ -111,6 +111,7 @@ object SegColors {
         "learning" -> CountColors.learning(dark)
         "review" -> CountColors.review(dark)
         "next" -> CountColors.new(dark)
+        "creating" -> if (dark) Color(0xFF7FD3DA) else Color(0xFF2A9AA6)
         "waiting" -> if (dark) Color(0xFFE6C670) else Color(0xFFC99A2E)
         "problems" -> if (dark) Color(0xFFD79BC8) else Color(0xFF9A4F8C)
         else -> if (dark) Color(0xFF7B808A) else Color(0xFF8B909A)

@@ -431,6 +431,8 @@ data class WordRow(
     @SerialName("eta_days") val etaDays: Int? = null,
     /** Stage of this word in the newest generation run; absent on an older Worker. */
     val gen: GenStage? = null,
+    /** The segment the Worker puts the word in (learning | review | next | creating | waiting | problems | suspended); null on an older Worker. */
+    val segment: String? = null,
     /** A variant (one meaning learned on its own) has `lemma` = "<word>#<sense>", the real word here and its meaning in [senseGloss]. Absent on an older Worker. */
     val base: String? = null,
     @SerialName("sense_gloss") val senseGloss: String? = null,
@@ -480,6 +482,7 @@ data class WordCounts(
     val next: Int = 0,
     val waiting: Int = 0,
     val problems: Int = 0,
+    val creating: Int = 0,
     @SerialName("learning_in_vocab") val learningInVocab: Int = 0,
 )
 

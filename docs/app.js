@@ -1120,7 +1120,7 @@ async function renderWords() {
     const caret = hadFocus ? document.activeElement.selectionStart : null;
     box.replaceChildren(...[
       el("h2", { text: "Words" }),
-      el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${c.next} up next · ${c.waiting} waiting · ${c.problems} problems · ${d.new_left} new cards left today` }),
+      el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${counts.next} new (cards created) · ${counts.creating} under creation · ${counts.waiting} not created · ${counts.problems} problems · ${d.new_left} new cards left today` }),
       d.sync ? runPanel(d) : null,
       note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
       el("section", { class: "words-top", id: "words-top" }, donutBox, legend),

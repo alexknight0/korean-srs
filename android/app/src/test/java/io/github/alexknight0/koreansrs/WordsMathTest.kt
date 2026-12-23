@@ -9,7 +9,9 @@ import io.github.alexknight0.koreansrs.ui.flatList
 import io.github.alexknight0.koreansrs.ui.matchWord
 import io.github.alexknight0.koreansrs.ui.normalizeWord
 import io.github.alexknight0.koreansrs.ui.searchRank
+import io.github.alexknight0.koreansrs.ui.WORD_SEGMENTS
 import io.github.alexknight0.koreansrs.ui.segmentCounts
+import io.github.alexknight0.koreansrs.ui.segmentLabel
 import io.github.alexknight0.koreansrs.ui.segmentOf
 import io.github.alexknight0.koreansrs.ui.whereText
 import kotlinx.serialization.json.JsonArray
@@ -89,9 +91,16 @@ class WordsMathTest {
     }
 
     @Test
+    fun creatingSegmentComesFromTheWorker() {
+        assertEquals("creating", segmentOf(rows.getValue("작성중"), "waiting"))
+        assertEquals("New (cards under creation)", segmentLabel("creating"))
+        assertEquals(listOf("learning", "review", "next", "creating", "waiting", "problems", "suspended"), WORD_SEGMENTS.map { it.id })
+    }
+
+    @Test
     fun whereItIs() {
         val e = flatList(page).first { it.row.lemma == "대기" }
-        assertEquals("Not new yet · S New, L New · queue position 3 · Writing sentences 4/15", whereText(e, page.now))
+        assertEquals("New (cards not created) · S New, L New · queue position 3 · Writing sentences 4/15", whereText(e, page.now))
         val s = flatList(page).first { it.row.lemma == "학습중" }
         assertEquals("Learning · S Learning, L Review · due in 1 min", whereText(s, page.now))
     }

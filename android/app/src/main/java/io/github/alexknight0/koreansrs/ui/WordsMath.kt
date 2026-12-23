@@ -8,10 +8,11 @@ import java.text.Normalizer
  *  both are tested against shared/words-segments.json. */
 data class WordSegment(val id: String, val label: String)
 
-/** `waiting` is "Not new yet": learning in the vocab API but no cards yet or waiting for sentences. */
+/** `next` = New (cards created); `creating` = New (cards under creation): the running sync run is working on the word;
+ *  `waiting` = New (cards not created): learning in the vocab API but no cards yet or waiting for sentences. */
 val WORD_SEGMENTS = listOf(
-    WordSegment("learning", "Learning"), WordSegment("review", "Review"), WordSegment("next", "Up next"),
-    WordSegment("waiting", "Not new yet"), WordSegment("problems", "Problems"), WordSegment("suspended", "Suspended"),
+    WordSegment("learning", "Learning"), WordSegment("review", "Review"), WordSegment("next", "New (cards created)"),
+    WordSegment("creating", "New (cards under creation)"), WordSegment("waiting", "New (cards not created)"), WordSegment("problems", "Problems"), WordSegment("suspended", "Suspended"),
 )
 
 fun segmentLabel(id: String) = WORD_SEGMENTS.first { it.id == id }.label
@@ -20,7 +21,7 @@ fun segmentLabel(id: String) = WORD_SEGMENTS.first { it.id == id }.label
 data class WordEntry(val row: WordRow, val group: String, val segment: String)
 
 /** The segment of a row that sits in [group] (studying, next, waiting, problems). */
-fun segmentOf(row: WordRow, group: String): String = when (group) {
+fun segmentOf(row: WordRow, group: String): String = row.segment ?: when (group) {
     "studying" -> if (row.cards.any { it.state == 1 || it.state == 3 }) "learning" else "review"
     "problems" -> if (row.issue == "suspended") "suspended" else "problems"
     else -> group

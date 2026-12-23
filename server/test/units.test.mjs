@@ -264,7 +264,7 @@ test("words: each grouping rule, first match wins", () => {
   assert.deepEqual([where("few"), find("few").issue], ["problems", "few_sentences"]);
   assert.deepEqual([where("next"), find("next").issue], ["next", null]);
   assert.equal(where("other"), "problems"); // suspended Malmun words are listed even when the vocab API does not say learning
-  assert.deepEqual(g.counts, { studying: 4, next: 1, waiting: 2, problems: 4, learning_in_vocab: 10 });
+  assert.deepEqual(g.counts, { studying: 4, next: 1, waiting: 2, problems: 4, creating: 0, learning_in_vocab: 10 });
   assert.ok(find("nosent").queue_position >= 1 && find("fail").queue_position >= 1 && find("few").queue_position >= 1);
   assert.equal(find("study").queue_position, null);
   assert.equal(find("study").cards[0].kind, "spelling");

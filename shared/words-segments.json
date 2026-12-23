@@ -403,6 +403,51 @@
     "eta_days": null,
     "gen": null,
     "senses": null
+   },
+   {
+    "lemma": "작성중",
+    "base": null,
+    "sense_gloss": null,
+    "english": "being made",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "new",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 0,
+     "with_audio": 0,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "no_sentences",
+    "queue_position": 4,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": {
+     "stage": "sentences",
+     "n": 2,
+     "total": 15,
+     "reason": null
+    },
+    "senses": null,
+    "segment": "creating"
    }
   ],
   "problems": [
@@ -546,16 +591,22 @@
    "lemma": "실패중",
    "group": "problems",
    "segment": "problems"
+  },
+  {
+   "lemma": "작성중",
+   "group": "waiting",
+   "segment": "creating"
   }
  ],
  "counts": {
   "learning": 4,
   "review": 2,
   "next": 2,
+  "creating": 1,
   "waiting": 2,
   "problems": 1,
   "suspended": 1,
-  "total": 12
+  "total": 13
  },
  "flat": [
   "학습중",
@@ -568,6 +619,7 @@
   "자체 휴강",
   "대기",
   "카드없음",
+  "작성중",
   "실패중",
   "정지됨"
  ],
@@ -672,6 +724,13 @@
    "q": "zzz",
    "segment": null,
    "expect": []
+  },
+  {
+   "q": "",
+   "segment": "creating",
+   "expect": [
+    "작성중"
+   ]
   }
  ]
 }

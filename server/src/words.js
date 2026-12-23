@@ -12,6 +12,8 @@ export const senseIdOf = (key) => { const i = String(key).indexOf("#"); return i
 export const FEW_SENTENCES = 3;
 const DAY = 86_400_000;
 const NO_SENTENCES = { servable: 0, with_audio: 0, without_audio: 0, bad: 0 };
+/** Generation stages of a word a running run is still working on. */
+export const CREATING_STAGES = ["queued", "sentences", "audio", "uploading"];
 const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sentences", "no_cards"];
 
 /** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, base, sense_gloss, state, reason,
@@ -35,7 +37,7 @@ export function senseStats(w, counts) {
   };
 }
 
-export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map(), perSense = new Map() }) {
+export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map(), perSense = new Map(), running = false }) {
   const wordBy = new Map(words.map((w) => [w.lemma, w]));
   const cardsBy = new Map();
   for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
@@ -92,6 +94,11 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
       if (anyRows) { group = "problems"; row.issue = "sentences_failed"; } else { group = "waiting"; row.issue = "no_sentences"; }
     } else if (s.servable < FEW_SENTENCES) { group = "problems"; row.issue = "few_sentences"; }
     else group = "next";
+    // Segment (what the Words page shows): a word not started yet that the running run is working on is "creating".
+    if (group === "studying") row.segment = cs.some((c) => c.state === 1 || c.state === 3) ? "learning" : "review";
+    else if (group === "problems") row.segment = row.issue === "suspended" ? "suspended" : "problems";
+    else row.segment = group;
+    if (running && row.segment !== "suspended" && w?.state !== "suspended" && group !== "studying" && row.gen && CREATING_STAGES.includes(row.gen.stage)) row.segment = "creating";
     out[group].push(row);
   }
 
@@ -103,7 +110,7 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
   out.waiting.sort(byPos);
   out.problems.sort((a, b) => ISSUE_ORDER.indexOf(a.issue) - ISSUE_ORDER.indexOf(b.issue) || byLemma(a, b));
   return {
-    counts: { studying: out.studying.length, next: out.next.length, waiting: out.waiting.length, problems: out.problems.length, learning_in_vocab: learning.size },
+    counts: { studying: out.studying.length, next: out.next.length, waiting: out.waiting.length, problems: out.problems.length, creating: [...out.next, ...out.waiting, ...out.problems].filter((r) => r.segment === "creating").length, learning_in_vocab: learning.size },
     ...out,
   };
 }

@@ -49,7 +49,7 @@ test("donut arcs cover the circle in order and hit-test by angle", () => {
 test("where it is text", () => {
   const helpers = { cardStates: ["New", "Learning", "Review", "Relearning"], dueText: (due) => `due in ${(due - fx.data.now) / 60000} min`, genText: (g) => `gen ${g.stage}` };
   const e = flatList(d).find((x) => x.row.lemma === "대기");
-  assert.equal(whereText(e, d.now, helpers), "Not new yet · S New, L New · queue position 3 · gen sentences");
+  assert.equal(whereText(e, d.now, helpers), "New (cards not created) · S New, L New · queue position 3 · gen sentences");
   const s = flatList(d).find((x) => x.row.lemma === "학습중");
   assert.equal(whereText(s, d.now, helpers), "Learning · S Learning, L Review · due in 1 min");
 });

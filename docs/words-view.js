@@ -1,27 +1,30 @@
 // Pure logic of the condensed Words page: segments (the donut slices and filter chips), search and the one flat list.
 // The same rules are in android/.../ui/WordsMath.kt; both are tested against shared/words-segments.json.
 
-/** Segments in display order. `waiting` is "Not new yet": learning in the vocab API but no cards yet or waiting for sentences. */
+/** Segments in display order. `next` = New (cards created); `creating` = New (cards under creation): the running sync run is working on the word;
+ *  `waiting` = New (cards not created): learning in the vocab API but no cards yet or waiting for sentences. */
 export const SEGMENTS = [
   { id: "learning", label: "Learning" },
   { id: "review", label: "Review" },
-  { id: "next", label: "Up next" },
-  { id: "waiting", label: "Not new yet" },
+  { id: "next", label: "New (cards created)" },
+  { id: "creating", label: "New (cards under creation)" },
+  { id: "waiting", label: "New (cards not created)" },
   { id: "problems", label: "Problems" },
   { id: "suspended", label: "Suspended" },
 ];
 export const GROUPS = ["studying", "next", "waiting", "problems"];
 
-/** The segment of a row of GET /words that sits in `group` (the array it came in). */
+/** The segment of a row of GET /words that sits in `group` (the array it came in). The Worker sends it as `row.segment`; an older Worker does not. */
 export function segmentOf(row, group) {
+  if (row.segment) return row.segment;
   if (group === "studying") return row.cards.some((c) => c.state === 1 || c.state === 3) ? "learning" : "review";
   if (group === "problems") return row.issue === "suspended" ? "suspended" : "problems";
   return group; // next, waiting
 }
 
-/** { learning, review, next, waiting, problems, suspended, total } over a GET /words answer. */
+/** { learning, review, next, creating, waiting, problems, suspended, total } over a GET /words answer. */
 export function segmentCounts(d) {
-  const out = { learning: 0, review: 0, next: 0, waiting: 0, problems: 0, suspended: 0, total: 0 };
+  const out = { learning: 0, review: 0, next: 0, creating: 0, waiting: 0, problems: 0, suspended: 0, total: 0 };
   for (const g of GROUPS) for (const r of d[g] ?? []) { out[segmentOf(r, g)]++; out.total++; }
   return out;
 }

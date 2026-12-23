@@ -932,6 +932,28 @@ async function main() {
   await A.call("PUT", "/settings", { body: { new_per_day: 10 } });
   check("words page: GET /words writes nothing to the fake vocab API", A.vocab.puts().every((c) => !decodeURIComponent(c.path).includes("카드없음")));
 
+  // creating segment: a word the running run is working on (stage queued/sentences/audio/uploading) is "under creation"
+  {
+    const segOf = async (l) => { const d = (await A.call("GET", "/words")).data; return { d, row: [...d.studying, ...d.next, ...d.waiting, ...d.problems].find((x) => x.lemma === l) }; };
+    let x = await segOf("대기없음");
+    check("creating: with no run a waiting word is 'waiting' and next is 'next', counts.creating is 0", x.row.segment === "waiting" && rowOf(x.d, "다음가").segment === "next" && x.d.counts.creating === 0, JSON.stringify(x.row.segment));
+    const cr = (await A.call("POST", "/admin/sync/runs", { body: { source: "cloud", planned: 3 } })).data.id;
+    const put = (l, stage, reason) => A.call("POST", "/admin/sync/words", { body: { run_id: cr, words: [{ lemma: l, stage, reason }] } });
+    await put("대기없음", "sentences"); await put("카드없음", "queued"); await put("다음가", "uploading"); await put("다음나", "done");
+    x = await segOf("대기없음");
+    check("creating: a running run with a word in stage sentences -> segment creating (group stays waiting)", x.row.segment === "creating" && groupOf(x.d, "대기없음") === "waiting", JSON.stringify(x.row));
+    check("creating: queued (not in Malmun) and uploading (cards made) are creating too; groups unchanged",
+      rowOf(x.d, "카드없음").segment === "creating" && groupOf(x.d, "카드없음") === "waiting" && rowOf(x.d, "다음가").segment === "creating" && groupOf(x.d, "다음가") === "next");
+    check("creating: done -> created (segment next); counts.creating = 3", rowOf(x.d, "다음나").segment === "next" && x.d.counts.creating === 3, JSON.stringify(x.d.counts));
+    check("creating: a word already studying is never creating", (await put("학습중", "audio")).status === 200 && rowOf((await segOf("학습중")).d, "학습중").segment !== "creating");
+    await put("대기없음", "failed", "no sentence passed");
+    x = await segOf("대기없음");
+    check("creating: failed -> back to the issue rules (waiting no_sentences)", x.row.segment === "waiting" && x.row.issue === "no_sentences" && x.row.gen.stage === "failed", JSON.stringify(x.row));
+    await A.call("POST", `/admin/sync/runs/${cr}`, { body: { state: "done" } });
+    x = await segOf("다음가");
+    check("creating: once the run is finished nothing is creating", x.row.segment === "next" && x.d.counts.creating === 0 && [...x.d.next, ...x.d.waiting].every((r) => r.segment !== "creating"));
+  }
+
   // ---------- cloud sentence runs: progress tables, GET /words sync, POST /sync/run, dispatch ----------
   // Instance C has the dispatch secret (pointing at a fake GitHub), A and B do not.
   const syncRun = (inst, body) => inst.call("POST", "/admin/sync/runs", { body });
