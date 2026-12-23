@@ -650,20 +650,29 @@ def fake_word(lemma, english, cards=(), servable=3, issue=None, pos=None, eta=No
 
 def test_words_page(browser, base, info, admin, errors):
     """The Words page: groups, rows, offline copy (answered by routes), then move to front / suspend / unsuspend against the local Worker."""
-    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    shots = os.path.expanduser("~/.agents/tasks/malmun-delete-words/shots")
     os.makedirs(shots, exist_ok=True)
     now = int(time.time() * 1000)
     fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
-            "counts": {"studying": 2, "next": 2, "waiting": 2, "problems": 3, "learning_in_vocab": 9},
+            "counts": {"studying": 2, "next": 4, "waiting": 2, "problems": 3, "learning_in_vocab": 11},
             "studying": [fake_word("삽", "shovel", [("spelling", 2, now + 3 * 86400e3), ("listening", 1, now - 1000)], servable=14),
                          fake_word("파다", "to dig", [("spelling", 3, now + 20 * 60e3), ("listening", 0, None)], servable=2, issue="few_sentences")],
             "next": [fake_word("고르다", "to choose, pick", [("spelling", 0, None), ("listening", 0, None)], pos=1, eta=0, eta_day="2026-12-24"),
-                     fake_word("사과", "apple", [("spelling", 0, None), ("listening", 0, None)], pos=9, eta=1, eta_day="2026-12-25")],
+                     fake_word("사과", "apple", [("spelling", 0, None), ("listening", 0, None)], pos=9, eta=1, eta_day="2026-12-25"),
+                     fake_word("사과#kr1.1", "apology", [("spelling", 0, None), ("listening", 0, None)], pos=10, eta=1, eta_day="2026-12-25"),
+                     fake_word("자체 휴강", "class cancelled by the school", [("spelling", 0, None), ("listening", 0, None)], pos=11, eta=1, eta_day="2026-12-25")],
             "waiting": [fake_word("배", "pear", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="no_sentences", pos=14, eta=3, eta_day="2026-12-27"),
                         fake_word("달", "", state=None, servable=0, issue="no_cards")],
             "problems": [fake_word("별", "star", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="sentences_failed", pos=15, eta=3, eta_day="2026-12-27"),
                          fake_word("책상", "desk", [("spelling", 0, None), ("listening", 0, None)], servable=1, issue="few_sentences", pos=16, eta=3, eta_day="2026-12-27"),
                          fake_word("의자", "chair", [("spelling", 2, now + 86400e3), ("listening", 2, now + 86400e3)], state="suspended", reason="ignored", issue="suspended")]}
+    # 사과 spreads over two senses; 사과#kr1.1 is a separate meaning of it (a variant) with a gloss to search for
+    for w in fake["next"]:
+        if w["lemma"] == "사과":
+            w["senses"] = {"items": [{"gloss": "apple", "n": 3, "audio": 3}, {"gloss": "apology", "n": 1, "audio": 1}], "unassigned": {"n": 2, "audio": 2}}
+        if w["lemma"] == "사과#kr1.1":
+            w["base"] = "사과"; w["sense_gloss"] = "to say sorry"
+    NROWS = sum(len(fake[g]) for g in ("studying", "next", "waiting", "problems"))
     cors = {"Access-Control-Allow-Origin": "*"}
     run = {"id": "r1", "source": "cloud", "state": "running", "started_at": now - 95_000, "updated_at": now - 3000, "finished_at": None, "planned": 5, "done": 2,
            "run_url": "https://github.com/alexknight0/korean-srs/actions/runs/1", "error": None}
@@ -683,15 +692,66 @@ def test_words_page(browser, base, info, admin, errors):
         check(page.locator('#screen-home a[href="#words"]').count() == 1, f"home links to Words ({label})")
         page.route("**/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers=cors))
         page.click('#screen-home a[href="#words"]')
-        try: page.wait_for_selector("#words-studying", timeout=8000)
+        try: page.wait_for_selector("#words-list .word-row", timeout=8000)
         except Exception: print(page.inner_text("#screen-words"), page.url, errors); raise
-        titles = page.eval_on_selector_all("#screen-words h3", "es => es.map(e => e.textContent)")
-        check(titles == ["Studying now (2)", "Up next (2)", "Waiting for sentences (2)", "Problems (3)"], f"Words page has the four sections {titles}")
-        check("9 learning" in page.inner_text("#words-summary") and "4 new cards left" in page.inner_text("#words-summary"), "Words summary line")
+        check(page.locator("#words-list .word-row").count() == NROWS and page.locator("#screen-words h3").count() == 0, f"one flat list with every word ({NROWS}), no group sections")
+        check("11 learning" in page.inner_text("#words-summary") and "4 new cards left" in page.inner_text("#words-summary"), "Words summary line")
+        # the summary: donut slices = legend = chips = the rows' segments (learning 2, next 4, waiting 2, problems 2, suspended 1)
+        seg_n = {"learning": 2, "review": 0, "next": 4, "waiting": 2, "problems": 2, "suspended": 1}
+        slices = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all("#words-donut .words-slice", "es => es.map(e => ({seg: e.dataset.seg, n: e.dataset.n}))")}
+        legend = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all(".words-legend-item", "es => es.map(e => ({seg: e.dataset.seg, n: e.querySelector('.words-legend-n').textContent}))")}
+        chips_n = {e["seg"]: int(e["n"]) for e in page.eval_on_selector_all(".words-chip", "es => es.map(e => ({seg: e.dataset.seg, n: e.querySelector('b').textContent.trim()}))")}
+        check(slices == {k: v for k, v in seg_n.items() if v} and legend == seg_n and chips_n == {"all": NROWS, **seg_n}, f"donut slices, legend and chips match the fixture {slices} {legend} {chips_n}")
+        check(page.text_content("#words-donut .words-donut-n") == str(NROWS), "the donut centre shows the total")
+        check([e.strip() for e in page.eval_on_selector_all(".words-chip", "es => es.map(e => e.firstChild.textContent)")] == ["All", "Learning", "Review", "Up next", "Not new yet", "Problems", "Suspended"], "filter chips")
+        dots = page.eval_on_selector_all(".word-row .word-dot", "es => es.map(e => getComputedStyle(e).backgroundColor)")
+        check(len(set(dots)) >= 5, f"segment dots have their own colours {set(dots)}")
+        # tapping a slice filters the list; tapping it again clears the filter
+        lemmas = lambda: sorted(page.eval_on_selector_all("#words-list .word-row", "es => es.map(e => e.dataset.lemma)"))
+        page.click('#words-donut .words-slice[data-seg="waiting"]')
+        page.screenshot(path=f"{shots}/words-condensed-web-{label}-filtered.png")
+        check(lemmas() == sorted(["배", "달"]) and page.get_attribute('.words-legend-item[data-seg="waiting"]', "aria-pressed") == "true", f"a slice filters to its group {lemmas()}")
+        page.click('#words-donut .words-slice[data-seg="waiting"]')
+        check(len(lemmas()) == NROWS, "tapping the slice again clears the filter")
+        page.click('.words-legend-item[data-seg="suspended"]')
+        check(lemmas() == ["의자"], "a legend entry filters too")
+        page.click('.words-chip[data-seg="waiting"]')
+        check(lemmas() == sorted(["배", "달"]), "the Not new yet chip lists learning words that are not new yet (no cards / waiting for sentences)")
+        page.click('.words-chip[data-seg="learning"]')
+        check(lemmas() == sorted(["삽", "파다"]), "Learning chip lists the words with a learning or relearning card")
+        page.click('.words-chip[data-seg="all"]')
+        check(len(lemmas()) == NROWS, "All shows everything")
+        # search: lemma, English, a variant's gloss, a sense gloss, a Korean phrase without its space; the chip is ignored; it says where the word is
+        search = lambda q: (page.fill("#words-search", q), lemmas())[1]
+        page.click('.words-chip[data-seg="problems"]')
+        check(search("삽") == ["삽"], "search by Korean word (ignores the Problems chip)")
+        check("Learning" in page.inner_text('.word-row[data-lemma="삽"] .word-where') and "S Review" in page.inner_text('.word-row[data-lemma="삽"] .word-where')
+              and "due now" in page.inner_text('.word-row[data-lemma="삽"] .word-where'), f"a search result says where the word is: {page.inner_text('.word-row[data-lemma=삽] .word-where')!r}")
+        page.fill("#words-search", "pear")
+        page.screenshot(path=f"{shots}/words-condensed-web-{label}-search.png")
+        check(search("pear") == ["배"] and "Not new yet" in page.inner_text('.word-row[data-lemma="배"] .word-where') and "queue position 14" in page.inner_text('.word-row[data-lemma="배"] .word-where')
+              and "Writing sentences 8/15" in page.inner_text('.word-row[data-lemma="배"] .word-where'), "search by English shows the queue position and generation stage")
+        check(search("say sorry") == ["사과#kr1.1"], "search by a variant's gloss")
+        check(set(search("apology")) == {"사과", "사과#kr1.1"}, "search by a sense gloss finds the base word and the variant")
+        check(search("자체휴강") == ["자체 휴강"] and search("자체 휴강") == ["자체 휴강"], "a Korean phrase is found with or without its space")
+        check(search("zzzz") == [] and "No word matches" in page.inner_text("#words-empty"), "no match says so")
+        check("0 matches" in page.inner_text("#words-count"), "match count line")
+        page.click("#words-search-clear")
+        check(page.input_value("#words-search") == "" and lemmas() == sorted(["별", "책상"]), f"the clear button empties the box and the Problems chip applies again {lemmas()}")
+        page.click('.words-chip[data-seg="all"]')
+        check(len(lemmas()) == NROWS, "back to all words")
+        check(page.is_hidden('.word-row[data-lemma="고르다"] .word-actions') and page.is_hidden('.word-row[data-lemma="삽"] .word-detail'), "details and actions are hidden until a row is tapped")
+        row_text = page.inner_text('.word-row[data-lemma="삽"]')
+        check("shovel" in row_text and "S Rev" in row_text and "L Lrn" in row_text and "now" in row_text and "sent." not in row_text, f"a row is one compact line with state badges: {row_text!r}")
+        check(page.locator('.word-row[data-lemma="삽"] .word-badge.c-review').count() == 1 and page.locator('.word-row[data-lemma="삽"] .word-badge.c-learn').count() == 1, "badges use the card state colours")
+        h_row = page.eval_on_selector('.word-row[data-lemma="삽"] .word-main', "e => e.getBoundingClientRect().height")
+        check(h_row < 56, f"a collapsed row is compact ({h_row:.0f}px)")
+        page.screenshot(path=f"{shots}/words-condensed-web-{label}-top.png")
+        for e in page.query_selector_all("#words-list .word-main"): e.click()
         row = page.locator('.word-row[data-lemma="삽"]')
         txt = row.inner_text()
         check("shovel" in txt and "14 sent." in txt and "Review" in txt and "due in 3 d" in txt and "Learning" in txt and "due now" in txt, f"studying row shows sentences, card states and due: {txt!r}")
-        check(row.locator('[data-kind="spelling"] .c-review').count() == 1 and row.locator('[data-kind="listening"] .c-learn').count() == 1, "card states use the Anki colours")
+        check(row.locator('.word-card-chip[data-kind="spelling"] .c-review').count() == 1 and row.locator('.word-card-chip[data-kind="listening"] .c-learn').count() == 1, "card states use the Anki colours")
         check("Relearning" in page.inner_text('.word-row[data-lemma="파다"]') and "Only 2 sentences" in page.inner_text('.word-row[data-lemma="파다"]')
               and "due in 20 min" in page.inner_text('.word-row[data-lemma="파다"]'), "relearning card and few-sentences badge")
         check("#1 · about today" in page.inner_text('.word-row[data-lemma="고르다"]') and "#9 · about tomorrow" in page.inner_text('.word-row[data-lemma="사과"]')
@@ -708,18 +768,17 @@ def test_words_page(browser, base, info, admin, errors):
         check(page.locator(".word-gen").count() == 6, "only words with a stage get a stage line")
         if label == "phone":
             page.screenshot(path=f"{shots}/words-run-web-dark.png")
-        check(page.is_hidden('.word-row[data-lemma="고르다"] .word-actions'), "actions are hidden until a row is tapped")
-        page.click('.word-row[data-lemma="고르다"] .word-main')
         check(page.is_visible('.word-row[data-lemma="고르다"] .word-front') and page.is_visible('.word-row[data-lemma="고르다"] .word-suspend'), "tapping an up-next row shows Move to front and Suspend")
-        page.click('.word-row[data-lemma="삽"] .word-main')
         check(page.locator('.word-row[data-lemma="삽"] .word-front').count() == 0 and page.is_visible('.word-row[data-lemma="삽"] .word-suspend'), "a started word has Suspend but no Move to front")
-        page.click('.word-row[data-lemma="의자"] .word-main')
         check(page.is_visible('.word-row[data-lemma="의자"] .word-unsuspend') and page.locator('.word-row[data-lemma="의자"] .word-suspend').count() == 0, "a suspended word has Unsuspend")
-        page.click('.word-row[data-lemma="달"] .word-main')
         check(page.locator('.word-row[data-lemma="달"] button.word-front, .word-row[data-lemma="달"] button.word-suspend').count() == 0, "a word without cards has no actions")
-        page.screenshot(path=f"{shots}/words-web-{label}-top.png")
+        # B-extra: senses of a spread word and of a word with a separate meaning; a variant links to its base
+        senses = page.inner_text('.word-row[data-lemma="사과"] .word-senses')
+        check("apple: 3 sentences, 3 with audio" in senses and "apology: 1 sentence, 1 with audio" in senses and "unassigned" in senses and "separate: to say sorry" in senses, f"senses block of a word: {senses!r}")
+        check("separate meaning of 사과: to say sorry" in page.inner_text('.word-row[data-lemma="사과#kr1.1"] .word-sense') and page.locator('.word-row[data-lemma="삽"] .word-senses').count() == 0, "a variant names its base, a plain word has no senses block")
+        page.screenshot(path=f"{shots}/words-condensed-web-{label}-expanded.png")
         page.set_viewport_size({"width": vp["width"], "height": 1900})  # the page scrolls inside the window: make it tall to see all rows
-        page.screenshot(path=f"{shots}/words-web-{label}.png")
+        page.screenshot(path=f"{shots}/words-condensed-web-{label}-full.png")
         page.set_viewport_size(vp)
         if label == "phone":
             dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth})")
@@ -729,7 +788,7 @@ def test_words_page(browser, base, info, admin, errors):
             page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")
             page.click('#screen-home a[href="#words"]')
             page.wait_for_selector("#words-note")
-            check("last copy" in page.inner_text("#words-note") and page.locator(".word-row").count() == 9, "offline shows the last copy with a note")
+            check("last copy" in page.inner_text("#words-note") and page.locator(".word-row").count() == NROWS, "offline shows the last copy with a note")
             page.screenshot(path=f"{shots}/words-web-offline.png")
         ctx.close()
     # polling while running, Run now when idle, old Worker without `sync`
@@ -750,7 +809,7 @@ def test_words_page(browser, base, info, admin, errors):
         if mode["old"]:
             d.pop("sync")
             for g in ("studying", "next", "waiting", "problems"):
-                for w in d[g]: w.pop("gen")
+                for w in d[g]: w.pop("gen"); w.pop("senses", None)
         else:
             d["sync"]["running"] = mode["running"]; d["sync"]["run"]["state"] = "running" if mode["running"] else "done"
         r.fulfill(status=200, content_type="application/json", body=json.dumps(d), headers=cors)
@@ -786,7 +845,7 @@ def test_words_page(browser, base, info, admin, errors):
     page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")
     page.evaluate("location.hash = '#words'")
     page.wait_for_selector(".word-row")
-    check(page.locator("#words-run").count() == 0 and page.locator(".word-gen").count() == 0 and page.locator(".word-row").count() == 9, "a Worker without sync shows the old page")
+    check(page.locator("#words-run").count() == 0 and page.locator(".word-gen").count() == 0 and page.locator(".word-row").count() == NROWS, "a Worker without sync shows the old page")
     ctx.close()
     # offline with no saved copy
     ctx = new_context(browser, base, info)
@@ -812,13 +871,13 @@ def test_words_page(browser, base, info, admin, errors):
     n = len(batches)
     page.click(f'.word-row[data-lemma="{victim}"] .word-main')
     page.click(f'.word-row[data-lemma="{victim}"] .word-suspend')
-    page.wait_for_selector(f'#words-problems .word-row[data-lemma="{victim}"]')
-    check(f"POST /words/{victim}/suspend" in posts and "Suspended" in page.inner_text(f'.word-row[data-lemma="{victim}"]'), "Suspend moves the word to Problems")
+    page.wait_for_selector(f'.word-row[data-lemma="{victim}"][data-seg="suspended"]')
+    check(f"POST /words/{victim}/suspend" in posts and "paused" in page.inner_text(f'.word-row[data-lemma="{victim}"]'), "Suspend marks the word suspended in the list")
     check(len(batches) > n, "the batch is refreshed after suspending")
     page.screenshot(path=f"{shots}/words-web-suspended.png")
     page.click(f'.word-row[data-lemma="{victim}"] .word-main')
     page.click(f'.word-row[data-lemma="{victim}"] .word-unsuspend')
-    page.wait_for_selector(f'#words-studying .word-row[data-lemma="{victim}"]')
+    page.wait_for_selector(f'.word-row[data-lemma="{victim}"]:not([data-seg="suspended"])')
     check(f"POST /words/{victim}/unsuspend" in posts, "Unsuspend moves the word back")
     cand = next((w for k in ("next", "waiting", "problems") for w in real[k] if w["in_malmun"] and w["state"] != "suspended" and all(c["state"] == 0 for c in w["cards"]) and w["queue_position"]), None)
     check(cand is not None, "the local Worker has a word that can move to the front")
@@ -1350,7 +1409,7 @@ def test_design_shots(browser, base, info, admin, errors):
         page.wait_for_selector("#tiles")
         page.screenshot(path=f"{shots}/design-web-{scheme}-stats.png")
         page.goto(base + "#words")
-        page.wait_for_selector("#screen-words h3", timeout=15000)
+        page.wait_for_selector("#words-list .word-row", timeout=15000)
         page.screenshot(path=f"{shots}/design-web-{scheme}-words.png")
         ctx.close()
         # listening question / answer / popup / chat
@@ -1403,10 +1462,11 @@ def test_senses(browser, base, info, admin, errors):
         page.wait_for_selector("#home-modes .mode-row")
         page.route("**/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers=cors))
         page.click('#screen-home a[href="#words"]')
-        page.wait_for_selector("#words-next .word-row")
+        page.wait_for_selector("#words-list .word-row")
         row = page.locator(f'.word-row[data-lemma="{key}"]')
+        row.locator(".word-main").click()
         txt = row.inner_text()
-        check("사과" in txt and "#kr" not in txt and "separate meaning: apology" in txt, f"variant row shows the base word and its separate meaning: {txt!r}")
+        check("사과" in txt and "#kr" not in txt and "(apology)" in txt and "separate meaning of 사과: apology" in txt, f"variant row shows the base word and its separate meaning: {txt!r}")
         check("separate meaning" not in page.inner_text('.word-row[data-lemma="사과"]'), "an ordinary row has no separate-meaning line")
         page.screenshot(path=f"{shots}/senses-web-{scheme}-words.png")
         ctx.close()

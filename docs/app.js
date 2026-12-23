@@ -6,6 +6,7 @@ import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
+import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText } from "./words-view.js";
 import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
@@ -943,6 +944,48 @@ function deleteLines(info) {
   return out;
 }
 
+/** Filter and search state of the Words page: kept while the page redraws (the 4 s poll, the cached copy, an action). */
+const WORDS_UI = { segment: null, q: "", open: new Set(), last: null };
+const CARD_SHORT = ["", "Lrn", "Rev", "Rel"];
+
+/** The short text at the end of a row: the nearest due ("3d", "now"), the queue place or a reason. */
+function shortWhere(w, now) {
+  if (w.issue === "suspended") return "paused";
+  const due = w.cards.filter((c) => c.state !== 0 && c.due != null).map((c) => c.due);
+  if (due.length) {
+    const ms = Math.min(...due) - now;
+    return ms <= 0 ? "now" : ms < 3600e3 ? `${Math.max(1, Math.round(ms / 60e3))}m` : ms < 86400e3 ? `${Math.round(ms / 3600e3)}h` : `${Math.round(ms / 86400e3)}d`;
+  }
+  if (w.issue === "no_cards") return "no cards";
+  if (w.queue_position) return `#${w.queue_position}`;
+  return "";
+}
+
+/** The donut: one SVG path per non-empty segment (click = filter), the total in the middle. */
+function donutSvg(arcs, total, selected, onPick) {
+  const R = 46, r = 30, C = 50;
+  const pt = (rad, rr) => `${(C + rr * Math.sin(rad)).toFixed(2)} ${(C - rr * Math.cos(rad)).toFixed(2)}`;
+  const kids = [];
+  if (!arcs.length) kids.push(svg("circle", { cx: C, cy: C, r: (R + r) / 2, fill: "none", "stroke-width": R - r, class: "words-slice-empty" }));
+  for (const a of arcs) {
+    const full = a.end - a.start > 2 * Math.PI - 1e-6;
+    const gap = arcs.length > 1 ? 0.012 : 0;
+    const s0 = a.start + gap, e0 = Math.max(s0 + 0.001, a.end - gap), large = e0 - s0 > Math.PI ? 1 : 0;
+    const d = full
+      ? `M ${pt(0, R)} A ${R} ${R} 0 1 1 ${pt(Math.PI, R)} A ${R} ${R} 0 1 1 ${pt(0, R)} M ${pt(0, r)} A ${r} ${r} 0 1 0 ${pt(Math.PI, r)} A ${r} ${r} 0 1 0 ${pt(0, r)}`
+      : `M ${pt(s0, R)} A ${R} ${R} 0 ${large} 1 ${pt(e0, R)} L ${pt(e0, r)} A ${r} ${r} 0 ${large} 0 ${pt(s0, r)} Z`;
+    const p = svg("path", { d, class: `words-slice${selected === a.seg ? " selected" : ""}${selected && selected !== a.seg ? " dim" : ""}`, "data-seg": a.seg, "data-n": a.n,
+      "fill-rule": "evenodd", tabindex: 0, role: "button", "aria-label": `${SEGMENTS.find((x) => x.id === a.seg).label}: ${a.n}` });
+    p.addEventListener("click", () => onPick(a.seg));
+    p.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onPick(a.seg); } });
+    kids.push(p);
+  }
+  const sel = selected ? arcs.find((a) => a.seg === selected) : null;
+  kids.push(svg("text", { x: C, y: C - 1, class: "words-donut-n", "text-anchor": "middle" }, document.createTextNode(String(sel ? sel.n : total))));
+  kids.push(svg("text", { x: C, y: C + 10, class: "words-donut-l", "text-anchor": "middle" }, document.createTextNode(sel ? SEGMENTS.find((x) => x.id === selected).label.toLowerCase() : "words")));
+  return svg("svg", { id: "words-donut", viewBox: "0 0 100 100", class: "words-donut", role: "img", "aria-label": `${total} learning words by group` }, kids);
+}
+
 let wordsTimer = 0; // the auto refresh of the Words page while a run is running (one at a time)
 
 /** The Words page: every word the vocab API has as learning, in groups (GET /words). The last answer is kept for offline use. */
@@ -975,49 +1018,118 @@ async function renderWords() {
         text: `Started ${new Date(r.started_at).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" })} · ${durationText(end - r.started_at)} · ${r.done}/${r.planned} words` }) : null,
       state === "failed" && r.error ? el("p", { class: "words-run-error", id: "words-run-error", text: r.error }) : null);
   };
-  const draw = (d, note) => {
-    const row = (w) => {
-      const started = w.cards.some((c) => c.state !== 0);
-      const canFront = w.in_malmun && w.cards.length > 0 && !started && w.state !== "suspended";
-      const issue = issueText(w);
-      const eta = etaText(w);
-      const li = el("li", { class: "word-row", "data-lemma": w.lemma },
-        el("button", { type: "button", class: "word-main", onclick: () => {
-          const open = li.classList.toggle("open");
-          li.querySelector(".word-actions").hidden = !open;
-        } },
-          el("span", { class: "word-top" },
-            el("span", { class: "word-lemma", text: w.base ?? w.lemma }),
-            el("span", { class: "muted word-en", text: w.english }),
-            el("span", { class: "word-n", title: "sentences with audio", text: `${w.sentences.servable} sent.` })),
+  /** One word: a one-line row (state dot, word, english, S and L card badges, short due) and a detail (opened by a tap). */
+  const row = (e, d, searching) => {
+    const w = e.row;
+    const started = w.cards.some((c) => c.state !== 0);
+    const canFront = w.in_malmun && w.cards.length > 0 && !started && w.state !== "suspended";
+    const issue = issueText(w);
+    const eta = etaText(w);
+    const ui = WORDS_UI;
+    const li = el("li", { class: `word-row${w.base ? " word-variant" : ""}${ui.open.has(w.lemma) ? " open" : ""}`, "data-lemma": w.lemma, "data-seg": e.segment },
+      el("button", { type: "button", class: "word-main", "aria-expanded": ui.open.has(w.lemma) ? "true" : "false", onclick: () => {
+        const open = li.classList.toggle("open");
+        li.querySelector(".word-detail").hidden = !open;
+        li.querySelector(".word-main").setAttribute("aria-expanded", String(open));
+        if (open) ui.open.add(w.lemma); else ui.open.delete(w.lemma);
+      } },
+        el("span", { class: "word-top" },
+          el("i", { class: "word-dot", title: SEGMENTS.find((x) => x.id === e.segment).label }),
+          el("span", { class: "word-lemma", text: w.base ?? w.lemma }),
+          el("span", { class: "muted word-en", text: w.base ? `(${w.sense_gloss ?? w.english})` : w.english }),
+          w.cards.map((c) => el("span", { class: `word-badge ${CARD_CLASS[c.state]}`, "data-kind": c.kind, title: `${c.kind}: ${CARD_STATES[c.state]}`, text: `${c.kind === "spelling" ? "S" : "L"}${c.state === 0 ? "" : ` ${CARD_SHORT[c.state]}`}` })),
+          el("span", { class: "word-short muted", text: shortWhere(w, d.now) })),
+        searching ? el("span", { class: "word-where muted", text: whereText(e, d.now, { cardStates: CARD_STATES, dueText, genText }) }) : null),
+      el("div", { class: "word-detail", hidden: !ui.open.has(w.lemma) },
+        el("div", { class: "word-info" },
+          w.base ? el("span", { class: "muted word-sense" }, "separate meaning of ", el("a", { href: "#words", class: "word-base-link", onclick: (ev) => { ev.preventDefault(); jumpTo(w.base); } }, w.base), `: ${w.sense_gloss ?? w.english}`) : null,
           w.cards.length ? el("span", { class: "word-cards" }, w.cards.map((c) =>
             el("span", { class: "word-card-chip", "data-kind": c.kind },
               el("b", { text: c.kind === "spelling" ? "S" : "L" }), " ",
               el("span", { class: CARD_CLASS[c.state], text: CARD_STATES[c.state] }),
               c.due != null ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
-          w.base ? el("span", { class: "muted word-sense", text: `separate meaning: ${w.sense_gloss ?? w.english}` }) : null,
+          el("span", { class: "word-n muted", title: "sentences with audio", text: `${w.sentences.servable} sent.` }),
           eta ? el("span", { class: "muted word-eta", text: eta }) : null,
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
-          issue ? el("span", { class: "word-issue", text: issue }) : null),
-        el("div", { class: "word-actions", hidden: true },
+          issue ? el("span", { class: "word-issue", text: issue }) : null,
+          sensesBlock(w, d)),
+        el("div", { class: "word-actions" },
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
           w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
           w.state === "suspended" ? el("button", { type: "button", class: "word-unsuspend", onclick: () => wordAct(w.lemma, "unsuspend") }, "Unsuspend") : null,
           el("button", { type: "button", class: "word-delete", onclick: () => askDelete(w, li) }, "Delete"),
-          !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null));
-      return li;
-    };
+          !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null)));
+    return li;
+  };
+  /** Secondary "Senses" block of a word's detail: sentences per sense of a spread word, or the separate meanings (variants) of a base word. */
+  const sensesBlock = (w, d) => {
+    const variants = w.base ? [] : allRows(d).filter((r) => r.base === w.lemma);
+    if (!w.senses && !variants.length) return null;
+    return el("div", { class: "word-senses" },
+      el("span", { class: "muted word-senses-title", text: "Senses" }),
+      w.senses ? el("ul", {}, [
+        ...w.senses.items.map((i) => el("li", { class: "word-sense-line", "data-gloss": i.gloss, text: `${i.gloss}: ${i.n} sentence${i.n === 1 ? "" : "s"}, ${i.audio} with audio` })),
+        w.senses.unassigned.n ? el("li", { class: "word-sense-line", "data-gloss": "", text: `unassigned (older sentences): ${w.senses.unassigned.n}, ${w.senses.unassigned.audio} with audio` }) : null]) : null,
+      variants.length ? el("ul", {}, variants.map((v) => el("li", { class: "word-sense-line word-sense-variant", "data-gloss": v.sense_gloss ?? v.english },
+        el("a", { href: "#words", onclick: (ev) => { ev.preventDefault(); jumpTo(v.lemma); } }, `separate: ${v.sense_gloss ?? v.english}`),
+        ` · ${v.cards.map((c) => `${c.kind === "spelling" ? "S" : "L"} ${CARD_STATES[c.state]}`).join(", ") || "no cards"} · ${v.sentences.servable} sent.`))) : null);
+  };
+  const allRows = (d) => WORD_GROUPS.flatMap(([k]) => d[k]);
+  /** The search box and chip are cleared, then the word's row is opened and scrolled to. */
+  const jumpTo = (lemma) => {
+    WORDS_UI.segment = null; WORDS_UI.q = "";
+    WORDS_UI.open.add(lemma);
+    if (WORDS_UI.last) draw(WORDS_UI.last.d, WORDS_UI.last.note);
+    const li = [...box.querySelectorAll(".word-row")].find((r) => r.dataset.lemma === lemma);
+    li?.scrollIntoView?.({ block: "center" });
+  };
+  /** Words page, drawn from a GET /words answer. The donut, chips and search only redraw the list part (filter state is in WORDS_UI). */
+  const draw = (d, note) => {
+    WORDS_UI.last = { d, note };
+    const ui = WORDS_UI;
     const c = d?.counts;
-    const any = d && WORD_GROUPS.some(([k]) => d[k].length);
+    if (!d) return;
+    const counts = segmentCounts(d);
+    const toggleSeg = (seg) => { ui.segment = ui.segment === seg ? null : seg; ui.q = ""; refresh(); const s = $("words-search"); if (s) s.value = ""; };
+    const searchBox = el("input", { type: "search", id: "words-search", class: "words-search", placeholder: "Search a word, meaning or English", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Search words", value: ui.q,
+      oninput: (ev) => { ui.q = ev.target.value; refresh(); } });
+    searchBox.value = ui.q;
+    const clear = el("button", { type: "button", id: "words-search-clear", class: "words-search-clear", "aria-label": "Clear search", text: "✕", hidden: !ui.q, onclick: () => { ui.q = ""; searchBox.value = ""; refresh(); searchBox.focus(); } });
+    const donutBox = el("div", { class: "words-donut-box" });
+    const legend = el("ul", { class: "words-legend", id: "words-legend" }, SEGMENTS.map((sg) =>
+      el("li", {}, el("button", { type: "button", class: "words-legend-item", "data-seg": sg.id, onclick: () => toggleSeg(sg.id) },
+        el("i", { class: "seg-dot", "data-seg": sg.id }), el("span", { class: "words-legend-label", text: sg.label }), el("b", { class: "words-legend-n", text: String(counts[sg.id]) })))));
+    const chips = el("div", { class: "words-chips", id: "words-chips" }, [{ id: "all", label: "All" }, ...SEGMENTS].map((sg) =>
+      el("button", { type: "button", class: "words-chip", "data-seg": sg.id, onclick: () => (sg.id === "all" ? (ui.segment = null, ui.q = "", refresh(), searchBox.value = "") : toggleSeg(sg.id)) },
+        sg.label, el("b", { text: ` ${sg.id === "all" ? counts.total : counts[sg.id]}` }))));
+    const list = el("ul", { class: "words", id: "words-list" });
+    const count = el("p", { class: "muted", id: "words-count" });
+    /** Redraws what depends on the filter: the donut, legend and chips highlight, and the list. */
+    function refresh() {
+      const searching = ui.q.trim() !== "";
+      const arcs = donutArcs(SEGMENTS.map((sg) => ({ seg: sg.id, n: counts[sg.id] })));
+      donutBox.replaceChildren(donutSvg(arcs, counts.total, searching ? null : ui.segment, toggleSeg));
+      for (const b of legend.querySelectorAll(".words-legend-item")) b.setAttribute("aria-pressed", String(!searching && ui.segment === b.dataset.seg));
+      for (const b of chips.querySelectorAll(".words-chip")) b.setAttribute("aria-pressed", String(!searching && (b.dataset.seg === "all" ? !ui.segment : ui.segment === b.dataset.seg)));
+      clear.hidden = !ui.q;
+      const rows = filterRows(d, { segment: ui.segment, q: ui.q });
+      count.textContent = searching ? `${rows.length} match${rows.length === 1 ? "" : "es"} for “${ui.q.trim()}”` : ui.segment ? `${rows.length} ${SEGMENTS.find((x) => x.id === ui.segment).label.toLowerCase()}` : `${rows.length} words`;
+      list.replaceChildren(...(rows.length ? rows.map((e) => row(e, d, searching)) : [el("li", { class: "words-empty muted", id: "words-empty", text: searching ? `No word matches “${ui.q.trim()}”. It may not be learning in your vocab yet.` : "Nothing here." })]));
+    }
+    const hadFocus = document.activeElement?.id === "words-search";
+    const caret = hadFocus ? document.activeElement.selectionStart : null;
     box.replaceChildren(...[
       el("h2", { text: "Words" }),
-      d ? el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${c.next} up next · ${c.waiting} waiting · ${c.problems} problems · ${d.new_left} new cards left today` }) : null,
-      d ? runPanel(d) : null,
+      el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${c.next} up next · ${c.waiting} waiting · ${c.problems} problems · ${d.new_left} new cards left today` }),
+      d.sync ? runPanel(d) : null,
       note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
-      d && !any ? el("p", { class: "muted", text: "Nothing here." }) : null,
-      ...(d ? WORD_GROUPS.filter(([k]) => d[k].length).map(([k, title]) =>
-        el("section", { class: "word-group", id: `words-${k}` }, el("h3", { text: `${title} (${d[k].length})` }), el("ul", { class: "words" }, d[k].map(row)))) : []),
+      el("section", { class: "words-top", id: "words-top" }, donutBox, legend),
+      chips,
+      el("div", { class: "words-searchbar" }, searchBox, clear),
+      count, list,
     ].filter(Boolean));
+    refresh();
+    if (hadFocus) { searchBox.focus(); try { searchBox.setSelectionRange(caret, caret); } catch {} }
   };
   /** Move to front / suspend / unsuspend, online only. Then the batch is refreshed when nothing is waiting to be sent. */
   const wordAct = async (lemma, action) => {
@@ -1027,6 +1139,7 @@ async function renderWords() {
       if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
       return toast(e.kind === "network" ? "You need to be online to change words." : e.message);
     }
+    WORDS_UI.open.delete(lemma);
     toast(action === "front" ? "Moved to the front" : action === "suspend" ? "Suspended" : "Unsuspended");
     if (off.pendingCount() === 0) await refill();
     if (route() === "words") renderWords();
@@ -1072,7 +1185,7 @@ async function renderWords() {
   };
   let cached = null;
   try { cached = JSON.parse(api.getPref("words", "null")); } catch {}
-  if (cached && !box.querySelector(".word-group, #words-summary")) draw(cached, null);
+  if (cached && !box.querySelector("#words-top")) draw(cached, null);
   else if (!cached) box.replaceChildren(el("h2", { text: "Words" }), el("p", { class: "muted", text: "Loading…" }));
   let d;
   try { d = await api.getWords(); } catch (e) {
