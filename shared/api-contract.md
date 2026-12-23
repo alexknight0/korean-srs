@@ -184,9 +184,19 @@ The home screen (like Anki's deck list): what each way of studying has now, with
 { "now": 1797872968140, "day": "2026-12-21",
   "modes": { "all": { "new": 4, "learning": 0, "review": 0 }, "spelling": { ... }, "listening": { ... } },
   "new_limit": 8, "new_left": 5, "new_available": 4, "extra_new_today": 3, "introduced_today": 3,
-  "words_reviewed_today": 6, "known": 0, "needs_sentences": 0 }
+  "words_reviewed_today": 6, "known": 0, "needs_sentences": 0,
+  "reviews_done_today": 9, "remaining_today": 14, "seconds_per_card": 20, "pace_measured": false, "minutes_left": 5,
+  "streak_days": 4, "retention_30d": { "reviews": 40, "good": 36, "rate": 0.9 } }
 ```
 `known` counts Malmun's own words that the vocab API has as known; `words_reviewed_today` counts word+kind pairs answered today.
+Home-screen numbers (all in the app day, i.e. the `timezone` and `day_start_hour` settings; undone answers never count):
+* `reviews_done_today`: answers given today (every Good/Again, so a card answered twice counts twice; same as today's `reviews` in `/stats`).
+* `remaining_today`: cards still to answer today in the `all` queue = `modes.all.new + learning + review` (new cards respect the daily limit; review cards due later today are included).
+* `minutes_left` = ceil(`remaining_today` x `seconds_per_card` / 60). `seconds_per_card` is the measured pace when `pace_measured` is true: the mean gap between consecutive answers
+  of the last 14 days, counting only gaps of 2 minutes or less, needs at least 20 such gaps. The log has no answer durations, so otherwise (`pace_measured` false) it is a fixed 20 s per card.
+* `streak_days`: consecutive app days with at least one answer, ending today, or ending yesterday when there is none yet today (so the streak does not read 0 in the morning). 0 when neither has one.
+* `retention_30d`: `{ reviews, good, rate }` over the last 30 days; an answer counts as a review-card answer by the same rule as `/stats` `retention` (card last answered a day or more before), `rate` = good / reviews, `null` with no reviews.
+Cost: three extra indexed reads on `reviews`, run in parallel with the queue reads.
 
 ### `GET /stats` (device)
 ```json

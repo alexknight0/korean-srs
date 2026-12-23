@@ -197,7 +197,7 @@ async function todayState(db, settings, now) {
     (reviewedToday.get(lemma) ?? reviewedToday.set(lemma, new Set()).get(lemma)).add(kind);
   }
   const extra = (await q(db, "SELECT n FROM extra_new WHERE day = ?1", day).first())?.n ?? 0;
-  return { reviewedToday, extra, day, start };
+  return { reviewedToday, extra, day, start, answers: rows.length };
 }
 
 /** segs + per-word gloss/hanja/state for a listening prompt; nothing for sentences without `words`. State
@@ -237,19 +237,56 @@ async function queueContext(env, settings, now) {
   return { vocab, statuses, known, rows, today, introducedToday, sentencesBy, queue };
 }
 
+/** Seconds per card when there are too few recent answers to measure the pace (the log has no answer durations). */
+const FIXED_SECONDS_PER_CARD = 20;
+/** A gap between two answers longer than this is a break, not time spent on a card. */
+const PACE_MAX_GAP_MS = 120_000;
+const PACE_MIN_GAPS = 20;
+
+/** Streak, pace and 30-day retention for the home screen. Three small reads on `reviews`, run together with the queue. */
+async function homeStats(db, settings, now) {
+  const [buckets, recent, ret] = await Promise.all([
+    // 15-minute buckets that hold a live review (a bucket is mapped to its app day in JS; time zones can be off by 30/45 min).
+    rowsOf(q(db, `SELECT DISTINCT r.at / 900000 AS b FROM reviews r WHERE r.kind = 'review' AND r.at >= ?1
+      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, now - 400 * 86400_000)),
+    rowsOf(q(db, `SELECT r.at FROM reviews r WHERE r.kind = 'review' AND r.at >= ?1
+      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id) ORDER BY r.at`, now - 14 * 86400_000)),
+    rowsOf(q(db, `SELECT rating, at, (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
+      FROM reviews r WHERE kind = 'review' AND at >= ?1
+      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, now - 30 * 86400_000)),
+  ]);
+  // Streak: consecutive app days with a review, ending today, or yesterday while today has none yet.
+  const days = new Set(buckets.map((x) => dayKey(x.b * 900_000, settings)));
+  let streak = 0, t = now;
+  if (!days.has(dayKey(t, settings))) t = dayStart(t, settings) - 1001; // nothing yet today: count back from yesterday
+  for (let i = 0; i < 400 && days.has(dayKey(t, settings)); i++) { streak++; t = dayStart(t, settings) - 1001; } // (dayStart is exact only to 1 s)
+  // Pace: average gap between consecutive answers that are less than 2 minutes apart (time per card within a session).
+  const gaps = [];
+  for (let i = 1; i < recent.length; i++) { const g = recent[i].at - recent[i - 1].at; if (g > 0 && g <= PACE_MAX_GAP_MS) gaps.push(g); }
+  const measured = gaps.length >= PACE_MIN_GAPS;
+  const seconds = measured ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length / 1000) : FIXED_SECONDS_PER_CARD;
+  const rev = ret.filter((e) => e.prev !== null && e.at - e.prev >= 86400_000);
+  const good = rev.filter((e) => e.rating === 3).length;
+  return { streak, seconds, measured, retention: { reviews: rev.length, good, rate: rev.length ? good / rev.length : null } };
+}
+
 /** The home screen: what each way of studying (all / spelling / listening) has for now, like Anki's deck list. */
 export async function overview(env, settings) {
   const now = Date.now();
-  const ctx = await queueContext(env, settings, now);
+  const [ctx, home] = await Promise.all([queueContext(env, settings, now), homeStats(env.DB, settings, now)]);
   const count = (kind) => { const qd = ctx.queue(kind); return { new: qd.fresh.length, learning: qd.learning.length, review: qd.review.length }; };
   const all = ctx.queue(null);
   const reviewsToday = [...ctx.today.reviewedToday.values()].reduce((n, kinds) => n + kinds.size, 0);
+  const remaining = all.learning.length + all.review.length + all.fresh.length;
   return {
     now, day: ctx.today.day,
     modes: { all: count(null), spelling: count("spelling"), listening: count("listening") },
     new_limit: all.newLimit, new_left: all.newLeft, new_available: all.freshAvailable, extra_new_today: ctx.today.extra,
     introduced_today: ctx.introducedToday, words_reviewed_today: reviewsToday,
     known: [...new Set(ctx.rows.map((r) => r.lemma))].filter((l) => ctx.statuses.get(l) === "known").length, needs_sentences: all.needsSentences.length,
+    reviews_done_today: ctx.today.answers, remaining_today: remaining,
+    seconds_per_card: home.seconds, pace_measured: home.measured, minutes_left: Math.ceil(remaining * home.seconds / 60),
+    streak_days: home.streak, retention_30d: home.retention,
   };
 }
 

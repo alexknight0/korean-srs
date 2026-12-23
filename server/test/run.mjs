@@ -541,6 +541,18 @@ async function main() {
     r.data.retention.spelling.reviews >= 1 && r.data.retention.spelling.good <= r.data.retention.spelling.reviews
     && r.data.retention.spelling.rate >= 0 && r.data.retention.spelling.rate <= 1 && "rate" in r.data.retention.listening, JSON.stringify(r.data.retention));
   check("stats: the 3-minute-later Good after an Again is not a review-card answer", r.data.retention.spelling.reviews < r.data.reviews_per_day.reduce((n, d) => n + d.reviews, 0));
+  const hov = (await A.call("GET", "/overview")).data;
+  check("overview: reviews done today matches stats' count for today", hov.reviews_done_today === r.data.reviews_per_day.at(-1).reviews, `${hov.reviews_done_today} vs ${r.data.reviews_per_day.at(-1).reviews}`);
+  check("overview: remaining today is learning + review + new of the all-mode queue",
+    hov.remaining_today === hov.modes.all.new + hov.modes.all.learning + hov.modes.all.review, JSON.stringify(hov));
+  check("overview: minutes left = remaining x seconds per card (measured pace from answers < 2 min apart, else the fixed 20 s)",
+    hov.minutes_left === Math.ceil(hov.remaining_today * hov.seconds_per_card / 60) && hov.seconds_per_card >= 1 && hov.seconds_per_card <= 120
+    && (hov.pace_measured || hov.seconds_per_card === 20), JSON.stringify(hov));
+  check("overview: the test's seeded answers (hours/days apart, a few minutes apart) give streak 1-5 days (days 0, -2, -4, ... have answers, -1 has none)", hov.streak_days >= 1 && hov.streak_days <= 5, String(hov.streak_days));
+  check("overview: 30-day retention equals the stats review-card answers by kind (same rule)",
+    hov.retention_30d.reviews === r.data.retention.spelling.reviews + r.data.retention.listening.reviews
+    && hov.retention_30d.good === r.data.retention.spelling.good + r.data.retention.listening.good
+    && (hov.retention_30d.reviews === 0 ? hov.retention_30d.rate === null : Math.abs(hov.retention_30d.rate - hov.retention_30d.good / hov.retention_30d.reviews) < 1e-9), JSON.stringify(hov.retention_30d));
   const ma = r.data.most_again;
   check("stats: most_again lists words by Again count, most first, with english and per-kind counts",
     Array.isArray(ma) && ma.length > 0 && ma.length <= 10 && ma.every((x, i) => i === 0 || ma[i - 1].again >= x.again)
