@@ -3,7 +3,7 @@
 // Kiwi checks that every other word is known, accepted sentences get Chirp audio and go to the Worker.
 //
 //   node generate.mjs --words 삽,숯 [--per-word 12] [--dry-run]
-//   node generate.mjs --all-learning [--max-words 5]
+//   node generate.mjs --all-learning [--max-words 5] [--skip-failed]
 //
 // Reads the vocab API only through the Worker (GET /admin/vocab-snapshot); nothing here writes to the vocab API.
 // Idempotent: sentence ids come from lemma+text, and only words below the target are topped up.
@@ -30,6 +30,7 @@ const { values: opt } = parseArgs({
     'all-learning': { type: 'boolean', default: false },
     'per-word': { type: 'string', default: '12' },
     'max-words': { type: 'string' },
+    'skip-failed': { type: 'boolean', default: false },
     'dry-run': { type: 'boolean', default: false },
     voices: { type: 'string', default: DEFAULT_VOICE },
     'known-sample': { type: 'string', default: '3000' }, // how many known words the prompt offers (a small number forces rejects, to see the retry rounds)
@@ -67,7 +68,7 @@ if (opt.words) {
   const want = opt.words.split(',').map((w) => w.trim()).filter(Boolean);
   todo = want.map((l) => pool.words.find((w) => w.lemma === l) || (() => { throw new Error(`${l} is not a word in Malmun (import it first)`); })());
 } else if (opt['all-learning']) {
-  todo = pool.words.filter((w) => w.status === 'learning');
+  todo = pool.words.filter((w) => w.status === 'learning' && !(opt['skip-failed'] && w.failed && Math.min(perWord, MAX_POOL) - w.unseen > 0)); // (--skip-failed: words that failed in the previous run sit out this one)
 } else {
   console.error('give --words a,b or --all-learning');
   process.exit(2);

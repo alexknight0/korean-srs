@@ -550,11 +550,12 @@ export async function poolForGenerator(env, settings) {
   const known = knownSetFrom(statuses);
   const words = await rowsOf(db.prepare("SELECT lemma, english, state FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
   const sentences = await loadSentences(db, words.map((w) => w.lemma));
+  const gen = await loadGen(db); // (newest run only: `failed` lets the cloud run back off words that just failed)
   const out = [];
   for (const w of words) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
     const { seen } = await seenFor(db, w.lemma);
-    out.push({ lemma: w.lemma, english: w.english, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length });
+    out.push({ lemma: w.lemma, english: w.english, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed" });
   }
   return { words: out };
 }

@@ -549,6 +549,7 @@ async function main() {
   r = await A.call("GET", "/admin/pool");
   const p삽 = r.data.words.find((w) => w.lemma === "삽");
   check("admin pool lists valid and unseen sentence counts per word", p삽 && p삽.valid >= 2 && p삽.valid <= 3 /* sa1 was marked bad; sp1 counts once 먹다 is known in the cache */ && p삽.unseen >= 0, JSON.stringify(p삽));
+  check("admin pool marks no word failed without a failed run stage", r.data.words.every((w) => w.failed === false));
   r = await A.call("GET", "/stats");
   check("stats: fields present", r.status === 200 && r.data.reviews_per_day.length === 30 && r.data.due && typeof r.data.known === "number"
     && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));
@@ -849,6 +850,9 @@ async function main() {
   await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [{ lemma: "삽날", stage: "failed", reason: "Kiwi never reads the word".padEnd(300, "!") }] } });
   cw = await wpC();
   check("sync: a later stage replaces the earlier one; reason is cut to 120 characters", gen("삽날").stage === "failed" && gen("삽날").n === null && gen("삽날").reason.length === 120);
+  await C.call("POST", "/admin/words", { body: { words: [{ lemma: "삽날", english: "spade blade" }] } });
+  r = await C.call("GET", "/admin/pool");
+  check("admin pool flags words whose newest-run stage is failed (and only those)", r.data.words.find((w) => w.lemma === "삽날")?.failed === true && r.data.words.filter((w) => w.failed).every((w) => w.lemma === "삽날"), JSON.stringify(r.data.words.map((w) => [w.lemma, w.failed])));
   check("sync admin: bad stage / no words / unknown run / too many words",
     (await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [{ lemma: "x", stage: "nope" }] } })).status === 400
     && (await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [] } })).status === 400

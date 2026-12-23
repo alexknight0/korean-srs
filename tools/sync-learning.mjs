@@ -24,8 +24,13 @@ import { startRun, finishRun, currentRunId } from './progress.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const VOCAB = process.env.VOCAB_API_URL || 'https://vocab-api.alexknight0.workers.dev';
-const { values: opt } = parseArgs({ options: { max: { type: 'string', default: '20' }, 'dry-run': { type: 'boolean', default: false }, check: { type: 'boolean', default: false } } });
-const max = Math.max(0, parseInt(opt.max, 10) || 0);
+const { values: opt } = parseArgs({ options: { max: { type: 'string' }, 'dry-run': { type: 'boolean', default: false }, check: { type: 'boolean', default: false } } });
+const explicitMax = opt.max !== undefined; // (the Mac default of 20 limits new words only; --max-words is for the cloud or an explicit --max)
+const max = Math.max(0, parseInt(opt.max ?? '20', 10) || 0);
+// In the cloud, a word that failed in the previous run (Kiwi never reads it, no sentence accepted...) sits out one run
+// so it cannot use a slot and a Gemini call every 2 hours. By hand (the Mac) every word is tried as before.
+const backOff = !!process.env.GITHUB_ACTIONS;
+const wants = (w) => w.status === 'learning' && w.unseen < PER_WORD && !(backOff && w.failed);
 const PER_WORD = 15;
 
 async function call(url, tok, init = {}) {
@@ -49,7 +54,7 @@ const [snap, pool] = await Promise.all([call(`${BASE}/admin/vocab-snapshot`, tok
 if (opt.check) {
   const inM = new Set(pool.words.map((w) => w.lemma));
   const newWords = snap.learning.some((l) => !inM.has(l) && !l.includes(':') && l.length <= 100);
-  const work = max > 0 && (newWords || pool.words.some((w) => w.status === 'learning' && w.unseen < PER_WORD)) ? 'yes' : 'no';
+  const work = max > 0 && (newWords || pool.words.some(wants)) ? 'yes' : 'no';
   info(`work=${work}`);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `work=${work}\n`);
   return;
@@ -71,7 +76,7 @@ for (let since = '', page = 0; page < 50; page++) {
 const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && l.length <= 100)
   .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0));
 // Learning words already in Malmun with fewer than PER_WORD unseen sentences (generate.mjs tops them up).
-const needSentences = pool.words.filter((w) => w.status === 'learning' && w.unseen < PER_WORD).length;
+const needSentences = pool.words.filter(wants).length;
 info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, taking up to ${max}`);
 // Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
 if (!opt['dry-run'] && (max === 0 || !todo.length) && !needSentences) { info('no new words'); return; }
@@ -107,7 +112,7 @@ if (words.length) {
 // their spelling card was first studied); words already full are skipped quickly.
 info('making sentences for learning words that need them');
 const runId = currentRunId();
-execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD), '--max-words', String(max)],
+execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD), ...(explicitMax ? ['--max-words', String(max)] : []), ...(backOff ? ['--skip-failed'] : [])],
   { stdio: 'inherit', env: { ...process.env, ...(runId ? { MALMUN_RUN_ID: runId } : {}) } });
 }
 
