@@ -162,7 +162,9 @@ The home screen (like Anki's deck list): what each way of studying has now, with
 ### `GET /stats` (device)
 ```json
 { "now": 1797675815921,
-  "reviews_per_day": [ { "day": "2026-11-20", "reviews": 0 }, "... 30 entries, oldest first, last is today" ],
+  "reviews_per_day": [ { "day": "2026-11-20", "reviews": 0, "again": 0 }, "... 30 entries, oldest first, last is today" ],
+  "retention": { "spelling": { "reviews": 40, "good": 36, "rate": 0.9 }, "listening": { "reviews": 0, "good": 0, "rate": null } },
+  "most_again": [ { "lemma": "삽", "english": "shovel", "again": 5, "spelling": 3, "listening": 2 } ],
   "due": { "now": 3, "today": 9 },
   "known": 12, "learning": 5,
   "sentence_pool": [ { "lemma": "삽", "sentences": 14 } ],
@@ -171,6 +173,9 @@ The home screen (like Anki's deck list): what each way of studying has now, with
 ```
 `known`/`learning` count Malmun words by their current vocab status. `sentence_pool` lists learning words and their servable sentence count. `needs_sentences` counts
 words that are active or learning but have no servable sentence.
+The last 30 days (plus one) of answers feed `again` (per day), `retention` and `most_again`, all from one query on `reviews` (undone answers left out). `retention` counts an answer
+as a review-card answer when the same card was last answered a day or more earlier (the log does not store the card state; learning steps are minutes), `rate` = good / reviews, `null` with no
+reviews. `most_again` is the 10 words with most Again answers (both kinds added up, most first, ties by lemma).
 
 ## Devices (website / API token only)
 

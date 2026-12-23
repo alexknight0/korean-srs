@@ -167,9 +167,12 @@ button:disabled { opacity: 0.45; cursor: default; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 8px; }
 .tile { padding: 0.6rem 0.7rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--tag-bg); }
 .tile b { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
-.bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.bars { flex: none; display: flex; align-items: flex-end; gap: 2px; height: 90px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .bars div { flex: 1; min-width: 0; background: var(--bar); border-radius: 2px 2px 0 0; min-height: 1px; }
-.bars div.today { background: var(--accent); }
+.bars div { background: linear-gradient(to top, var(--again) var(--again-share, 0%), var(--bar) var(--again-share, 0%)); }
+.bars div.today { background: linear-gradient(to top, var(--again) var(--again-share, 0%), var(--accent) var(--again-share, 0%)); }
+.bars-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 0.75rem; }
+.list li span.again-n { flex: none; text-align: right; }
 .form { display: flex; flex-direction: column; gap: 10px; max-width: 28rem; }
 .form label { display: flex; flex-direction: column; gap: 3px; font-size: 0.9rem; }
 .form label.check { flex-direction: row; align-items: center; gap: 8px; }

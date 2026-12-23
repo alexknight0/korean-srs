@@ -379,16 +379,40 @@ export async function stats(env, settings) {
   // Independent reads run together (each is a round trip to D1).
   const [statuses, evs, cards, words] = await Promise.all([
     loadStatuses(db),
-    rowsOf(q(db, `SELECT at FROM reviews r WHERE kind = 'review' AND at >= ?1
+    // prev = this card's previous answer; a gap of a day or more means the card was a review card (learning steps are minutes).
+    rowsOf(q(db, `SELECT card_id, rating, at,
+        (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
+      FROM reviews r WHERE kind = 'review' AND at >= ?1
       AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since)),
     rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended'`)),
-    rowsOf(db.prepare("SELECT lemma, state FROM words WHERE state != 'suspended'")),
+    rowsOf(db.prepare("SELECT lemma, english, state FROM words WHERE state != 'suspended'")),
   ]);
   const known = knownSetFrom(statuses);
-  const perDay = {};
-  for (const e of evs) { const d = dayKey(e.at, settings); perDay[d] = (perDay[d] ?? 0) + 1; }
+  const perDay = {}, againDay = {};
+  const retention = { spelling: { reviews: 0, good: 0 }, listening: { reviews: 0, good: 0 } };
+  const againBy = new Map();
+  for (const e of evs) {
+    const d = dayKey(e.at, settings);
+    perDay[d] = (perDay[d] ?? 0) + 1;
+    const cut = e.card_id.lastIndexOf(":");
+    const lemma = e.card_id.slice(0, cut), kind = e.card_id.slice(cut + 1);
+    if (e.rating === 1) {
+      againDay[d] = (againDay[d] ?? 0) + 1;
+      const a = againBy.get(lemma) ?? { lemma, again: 0, spelling: 0, listening: 0 };
+      a.again++; if (kind in a) a[kind]++;
+      againBy.set(lemma, a);
+    }
+    if (e.prev !== null && e.at - e.prev >= 86400_000 && retention[kind]) {
+      retention[kind].reviews++;
+      if (e.rating === 3) retention[kind].good++;
+    }
+  }
+  for (const r of Object.values(retention)) r.rate = r.reviews ? r.good / r.reviews : null;
+  const english = new Map(words.map((w) => [w.lemma, w.english]));
+  const mostAgain = [...againBy.values()].sort((a, b) => b.again - a.again || (a.lemma < b.lemma ? -1 : 1)).slice(0, 10)
+    .map((a) => ({ ...a, english: english.get(a.lemma) ?? "" }));
   const days = [];
-  for (let i = 29; i >= 0; i--) { const d = dayKey(now - i * 86400_000, settings); days.push({ day: d, reviews: perDay[d] ?? 0 }); }
+  for (let i = 29; i >= 0; i--) { const d = dayKey(now - i * 86400_000, settings); days.push({ day: d, reviews: perDay[d] ?? 0, again: againDay[d] ?? 0 }); }
 
   const end = nextDayStart(now, settings);
   const dueNow = cards.filter((c) => c.state !== 0 && c.due <= now).length;
@@ -404,7 +428,7 @@ export async function stats(env, settings) {
     if (n === 0 && (w.state === "active" || st === "learning")) needs++;
   }
   return {
-    now, reviews_per_day: days, due: { now: dueNow, today: dueToday },
+    now, reviews_per_day: days, retention, most_again: mostAgain, due: { now: dueNow, today: dueToday },
     known: words.filter((w) => statuses.get(w.lemma) === "known").length,
     learning: pool.length, sentence_pool: pool, needs_sentences: needs,
     totals: { words: words.length, vocab_cache: statuses.size },

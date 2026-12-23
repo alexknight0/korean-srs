@@ -864,8 +864,23 @@ async function renderStats() {
     el("div", { class: "tiles", id: "tiles" }, tile("Due now", s.due.now), tile("Due today", s.due.today), tile("Known words", s.known), tile("Learning words", s.learning),
       tile("Words in Malmun", s.totals.words), tile("Need sentences", s.needs_sentences)),
     el("h3", { text: "Reviews per day (30 days)" }),
-    el("div", { class: "bars", id: "bars" }, s.reviews_per_day.map((d, i) =>
-      el("div", { class: i === s.reviews_per_day.length - 1 ? "today" : "", title: `${d.day}: ${d.reviews}`, style: `height:${Math.max(1, (d.reviews / max) * 100)}%` }))),
+    el("div", { class: "bars", id: "bars" }, s.reviews_per_day.map((d, i) => {
+      const again = d.reviews ? Math.round((d.again / d.reviews) * 100) : 0; // the red part of a bar is the Again share
+      return el("div", { class: i === s.reviews_per_day.length - 1 ? "today" : "", title: `${d.day}: ${d.reviews} reviews, ${d.again} Again`,
+        style: `height:${Math.max(1, (d.reviews / max) * 100)}%;--again-share:${again}%` });
+    })),
+    el("div", { class: "bars-axis muted", id: "bars-axis" }, el("span", { text: s.reviews_per_day[0].day.slice(5) }), el("span", { text: `most ${Math.max(...s.reviews_per_day.map((d) => d.reviews))} a day · red = Again` }), el("span", { text: "today" })),
+    el("h3", { text: "Retention (Good on review cards, 30 days)" }),
+    el("div", { class: "tiles", id: "retention" }, ["spelling", "listening"].map((k) => {
+      const r = s.retention[k];
+      return el("div", { class: "tile", id: `ret-${k}` }, el("b", { text: r.rate === null ? "–" : `${Math.round(r.rate * 100)}%` }),
+        `${k[0].toUpperCase()}${k.slice(1)} · ${r.good} of ${r.reviews}`);
+    })),
+    el("h3", { text: "Most often Again (30 days)" }),
+    s.most_again.length
+      ? el("ul", { class: "list", id: "most-again" }, s.most_again.map((w) => el("li", {}, el("span", { text: w.lemma }), el("span", { class: "muted", text: w.english }),
+        el("span", { class: "muted again-n", text: `${w.again}× (spelling ${w.spelling}, listening ${w.listening})` }))))
+      : el("p", { class: "muted", text: "No Again answers in the last 30 days." }),
     el("h3", { text: "Sentences ready for learning words" }),
     s.sentence_pool.length
       ? el("ul", { class: "list", id: "pool" }, s.sentence_pool.map((p) => el("li", {}, el("span", { text: p.lemma }), el("span", { class: "muted", text: `${p.sentences}` }))))

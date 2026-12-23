@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Loaded
 import io.github.alexknight0.koreansrs.Screen
+import io.github.alexknight0.koreansrs.model.Retention
 import io.github.alexknight0.koreansrs.model.Stats
 
 @Composable
@@ -45,6 +46,9 @@ private fun Tile(label: String, value: Int, modifier: Modifier) {
     Card(modifier) { Column(Modifier.padding(12.dp)) { Text(value.toString(), style = MaterialTheme.typography.headlineMedium); Text(label, style = MaterialTheme.typography.bodySmall) } }
 }
 
+/** "87%", or a dash when there were no review-card answers. */
+internal fun retentionText(r: Retention): String = r.rate?.let { "${Math.round(it * 100)}%" } ?: "–"
+
 @Composable
 private fun StatsBody(s: Stats) {
     Column(Modifier.testTag("tiles"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -56,11 +60,43 @@ private fun StatsBody(s: Stats) {
     }
     Text("Reviews per day (30 days)", style = MaterialTheme.typography.titleMedium)
     val max = maxOf(1, s.reviewsPerDay.maxOfOrNull { it.reviews } ?: 1)
+    val againColor = MaterialTheme.colorScheme.error
     Row(Modifier.fillMaxWidth().height(100.dp).testTag("bars"), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         s.reviewsPerDay.forEachIndexed { i, d ->
             val last = i == s.reviewsPerDay.lastIndex
-            Box(Modifier.weight(1f).fillMaxHeight(maxOf(0.01f, d.reviews.toFloat() / max))
-                .background(if (last) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary))
+            // Stacked: the Again answers sit at the bottom of the day's bar in red.
+            Column(Modifier.weight(1f).fillMaxHeight(maxOf(0.01f, d.reviews.toFloat() / max))) {
+                if (d.reviews - d.again > 0) Box(Modifier.weight((d.reviews - d.again).toFloat()).fillMaxWidth()
+                    .background(if (last) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary))
+                if (d.again > 0) Box(Modifier.weight(d.again.toFloat()).fillMaxWidth().background(againColor))
+                if (d.reviews == 0) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().testTag("bars-axis"), horizontalArrangement = Arrangement.SpaceBetween) {
+        val small = MaterialTheme.typography.bodySmall
+        Text(s.reviewsPerDay.firstOrNull()?.day?.drop(5) ?: "", style = small)
+        Text("most ${s.reviewsPerDay.maxOfOrNull { it.reviews } ?: 0} a day · red = Again", style = small)
+        Text("today", style = small)
+    }
+    Text("Retention (Good on review cards, 30 days)", style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.testTag("retention"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((name, r) in listOf("Spelling" to s.retention.spelling, "Listening" to s.retention.listening)) {
+            Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) {
+                Text(retentionText(r), style = MaterialTheme.typography.headlineMedium)
+                Text("$name · ${r.good} of ${r.reviews}", style = MaterialTheme.typography.bodySmall)
+            } }
+        }
+    }
+    Text("Most often Again (30 days)", style = MaterialTheme.typography.titleMedium)
+    if (s.mostAgain.isEmpty()) Text("No Again answers in the last 30 days.")
+    else Column(Modifier.testTag("most-again"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (w in s.mostAgain) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(w.lemma)
+                if (w.english.isNotBlank()) Text(w.english, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("${w.again}×  (spelling ${w.spelling}, listening ${w.listening})", style = MaterialTheme.typography.bodySmall)
         }
     }
     Text("Sentences ready for learning words", style = MaterialTheme.typography.titleMedium)

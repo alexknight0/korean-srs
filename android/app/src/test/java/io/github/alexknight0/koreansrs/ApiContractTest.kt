@@ -61,6 +61,16 @@ class ApiContractTest {
         val st = MalmunJson.decodeFromString<Stats>(resource("stats.json"))
         assertEquals(30, st.reviewsPerDay.size)
         assertTrue(st.totals.words >= 10)
+        assertEquals(0.75, st.retention.spelling.rate)
+        assertEquals(null, st.retention.listening.rate)
+        assertEquals("사과", st.mostAgain.single().lemma)
+        assertEquals(1, st.mostAgain.single().listening)
+    }
+
+    @Test
+    fun retentionTextRoundsAndShowsADashWithoutReviews() {
+        assertEquals("75%", io.github.alexknight0.koreansrs.ui.retentionText(io.github.alexknight0.koreansrs.model.Retention(4, 3, 0.75)))
+        assertEquals("–", io.github.alexknight0.koreansrs.ui.retentionText(io.github.alexknight0.koreansrs.model.Retention()))
     }
 
     @Test

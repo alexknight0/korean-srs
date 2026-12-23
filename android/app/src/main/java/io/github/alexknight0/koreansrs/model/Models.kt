@@ -246,7 +246,17 @@ data class Op(val type: String, val sentenceId: String? = null, val lemma: Strin
 data class ExtraNewResponse(val day: String = "", val extra: Int = 0)
 
 @Serializable
-data class DayCount(val day: String, val reviews: Int)
+data class DayCount(val day: String, val reviews: Int, val again: Int = 0)
+
+/** Good answers on review cards (answered a day or more after the card's last answer), one kind. rate is null with no reviews. */
+@Serializable
+data class Retention(val reviews: Int = 0, val good: Int = 0, val rate: Double? = null)
+
+@Serializable
+data class RetentionByKind(val spelling: Retention = Retention(), val listening: Retention = Retention())
+
+@Serializable
+data class AgainEntry(val lemma: String, val again: Int, val spelling: Int = 0, val listening: Int = 0, val english: String = "")
 
 @Serializable
 data class DueCounts(val now: Int = 0, val today: Int = 0)
@@ -261,6 +271,8 @@ data class Totals(val words: Int = 0, @SerialName("vocab_cache") val vocabCache:
 data class Stats(
     val now: Long = 0,
     @SerialName("reviews_per_day") val reviewsPerDay: List<DayCount> = emptyList(),
+    val retention: RetentionByKind = RetentionByKind(),
+    @SerialName("most_again") val mostAgain: List<AgainEntry> = emptyList(),
     val due: DueCounts = DueCounts(),
     val known: Int = 0,
     val learning: Int = 0,

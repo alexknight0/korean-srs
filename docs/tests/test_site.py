@@ -405,6 +405,31 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     page.wait_for_selector("#tiles")
     check(page.locator("#tiles .tile").count() == 6 and page.locator("#bars div").count() == 30, "stats page shows tiles and 30 day bars")
     check("null" not in page.inner_text("#screen-stats") and "undefined" not in page.inner_text("#screen-stats"), "stats page shows no null/undefined")
+    check(page.locator("#retention .tile").count() == 2 and "Spelling" in page.inner_text("#ret-spelling") and "Listening" in page.inner_text("#ret-listening"),
+          "stats page shows retention for spelling and listening")
+    check(page.locator("#most-again li").count() + page.locator("#screen-stats p.muted").count() >= 1, "stats page lists the most-Again words (or says there are none)")
+    check(page.locator("#bars-axis").count() == 1, "stats graph has its axis labels")
+    hs = page.eval_on_selector_all("#bars div", "els => els.map(e => e.getBoundingClientRect().height)")
+    check(max(hs) > 20, f"today's bar is drawn tall (heights {hs[-3:]})")
+    os.makedirs(os.path.expanduser("~/.tmp/malmun-shots"), exist_ok=True)
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/stats-web.png"), full_page=True)
+    # The same page with Again answers and review-card answers (the fixture has none so early): /stats answered by a route.
+    real = admin("/stats")
+    days = [dict(d, reviews=(i * 7) % 23, again=(i * 3) % 5 if (i * 7) % 23 >= 5 else 0) for i, d in enumerate(real["reviews_per_day"])]
+    fake = dict(real, reviews_per_day=days,
+                retention={"spelling": {"reviews": 40, "good": 35, "rate": 0.875}, "listening": {"reviews": 12, "good": 9, "rate": 0.75}},
+                most_again=[{"lemma": "선택하다", "english": "to choose, select", "again": 6, "spelling": 4, "listening": 2},
+                            {"lemma": "사과", "english": "apple", "again": 3, "spelling": 0, "listening": 3}])
+    page.route("**/stats", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake),
+                                                 headers={"Access-Control-Allow-Origin": "*"}))
+    page.goto(base + "#home"); page.goto(base + "#stats")
+    page.wait_for_selector("#most-again li")
+    check(page.inner_text("#ret-spelling").startswith("88%") and "35 of 40" in page.inner_text("#ret-spelling") and page.inner_text("#ret-listening").startswith("75%"),
+          "retention tiles show the rounded rate and good of reviews")
+    check(page.locator("#most-again li").count() == 2 and "선택하다" in page.inner_text("#most-again li >> nth=0") and "6×" in page.inner_text("#most-again li >> nth=0"),
+          "most-Again list shows the words in order with their counts")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/stats-web-data.png"), full_page=True)
+    page.unroute("**/stats")
 
     # ---------------------------------------------------------------- settings persist
     page.goto(base + "#settings")

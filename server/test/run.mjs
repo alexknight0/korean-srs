@@ -536,6 +536,15 @@ async function main() {
   check("stats: fields present", r.status === 200 && r.data.reviews_per_day.length === 30 && r.data.due && typeof r.data.known === "number"
     && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));
   check("stats: today's reviews are counted", r.data.reviews_per_day.at(-1).reviews > 5);
+  check("stats: each day has an again count not above its reviews", r.data.reviews_per_day.every((d) => typeof d.again === "number" && d.again <= d.reviews));
+  check("stats: retention counts Good on review cards (answers a day or more after the card's last answer), by kind",
+    r.data.retention.spelling.reviews >= 1 && r.data.retention.spelling.good <= r.data.retention.spelling.reviews
+    && r.data.retention.spelling.rate >= 0 && r.data.retention.spelling.rate <= 1 && "rate" in r.data.retention.listening, JSON.stringify(r.data.retention));
+  check("stats: the 3-minute-later Good after an Again is not a review-card answer", r.data.retention.spelling.reviews < r.data.reviews_per_day.reduce((n, d) => n + d.reviews, 0));
+  const ma = r.data.most_again;
+  check("stats: most_again lists words by Again count, most first, with english and per-kind counts",
+    Array.isArray(ma) && ma.length > 0 && ma.length <= 10 && ma.every((x, i) => i === 0 || ma[i - 1].again >= x.again)
+    && ma.some((x) => x.lemma === "사과" && x.again >= 1 && x.spelling >= 1 && x.english), JSON.stringify(ma));
 
   // ---------- word popup: segs/words in the prompt, POST /words/:lemma/state ----------
   const sn1Words = { segs: [[0, 3, "사과"], [4, 6, "먹다"]], glosses: { 사과: { en: "apple", hanja: [{ sp: "沙果", ch: [["沙", "사", "sand"], ["果", "과", "fruit"]] }] }, 먹다: { en: "to eat", meanings: [{ g: "eat", p: "v.", d: ["To take food."], h: "" }, { g: "get older" }] } } };
