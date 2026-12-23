@@ -53,7 +53,12 @@ class FakeApi : MalmunApi {
         ops.add("$action:$lemma")
     }
     val wordStates = mutableListOf<String>()
-    override suspend fun setWordState(lemma: String, status: String): io.github.alexknight0.koreansrs.model.StateResult {
+    val stateAts = mutableListOf<Long?>()
+    var deleteInfoResult = io.github.alexknight0.koreansrs.model.DeleteInfo(lemma = "x")
+    override suspend fun deleteInfo(lemma: String) = deleteInfoResult.copy(lemma = lemma)
+    override suspend fun deleteWord(lemma: String) { ops.add("delete:$lemma") }
+    override suspend fun setWordState(lemma: String, status: String, at: Long?): io.github.alexknight0.koreansrs.model.StateResult {
+        stateAts.add(at)
         wordStates.add("$status:$lemma")
         return io.github.alexknight0.koreansrs.model.StateResult(lemma, status, true, status)
     }
@@ -170,5 +175,14 @@ class OfflineStoreTest {
         assertTrue(engine.refill().ok)
         assertEquals(listOf("새:spelling"), s.state.queue.map { it.id })
         assertEquals("2026-01-01", s.state.meta!!.day)
+    }
+
+    @Test
+    fun aQueuedWordChangeIsSentWithItsTime() {
+        val s = Session(io.github.alexknight0.koreansrs.session.SessionState())
+        s.queueWordState("가", "known", at = 777)
+        val api = FakeApi()
+        assertTrue(runBlocking { SyncEngine(s, api).flush() }.ok)
+        assertEquals(listOf<Long?>(777L), api.stateAts)
     }
 }

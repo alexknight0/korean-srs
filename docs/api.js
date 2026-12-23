@@ -57,7 +57,11 @@ export const postReviews = (events) => request("/sync/reviews", { method: "POST"
 export const extraNew = (n) => request("/cards/extra-new", { method: "POST", body: n ? { n } : {} });
 export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });
 /** Sets a word to known | learning | unknown in the vocab API (through the Worker). Resolves {lemma, status, applied, state, delay}. */
-export const setWordState = (lemma, status) => request(`/words/${q(lemma)}/state`, { method: "POST", body: { status } });
+export const setWordState = (lemma, status, at) => request(`/words/${q(lemma)}/state`, { method: "POST", body: at ? { status, at } : { status } });
+/** What deleting a word removes (for the confirm step): {lemma, english, base, sense_gloss, in_malmun, in_vocab, cards, reviews, sentences, audio, variants: [{key, gloss}]}. */
+export const deleteInfo = (lemma) => request(`/words/${q(lemma)}/delete-info`);
+/** Deletes a word everywhere (vocab API, cards, reviews, sentences, audio); a base word takes its variants. 404 = already gone. */
+export const deleteWord = (lemma) => request(`/words/${q(lemma)}`, { method: "DELETE" });
 /** Word data (segs + words) of sentences, `{ [id]: {segs, words} }`: the batch only has it for each card's first sentence. */
 export const getSentenceWords = (ids) => request("/sentences/words", { method: "POST", body: { ids } }).then((r) => r.sentences);
 /** Ask AI (POST /chat): the Response, whose body is the event stream (read it with chat.js readChatStream). */

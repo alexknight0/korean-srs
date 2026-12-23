@@ -928,6 +928,21 @@ function durationText(ms) {
   return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 
+/** The lines of a delete confirm: what will be lost (from GET /words/:lemma/delete-info). */
+function deleteLines(info) {
+  const n = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+  const out = [];
+  const parts = [];
+  if (info.cards) parts.push(n(info.cards, "card"));
+  if (info.reviews) parts.push(n(info.reviews, "review"));
+  if (info.sentences) parts.push(`${n(info.sentences, "sentence")}${info.audio ? " with audio" : ""}`);
+  out.push(parts.length ? `You will lose ${parts.join(", ")}, and the review history and stats for it.` : "It has no cards or reviews in Malmun yet.");
+  if (info.variants?.length) out.push(`Its separate ${info.variants.length === 1 ? "meaning goes" : "meanings go"} too: ${info.variants.map((v) => v.gloss).join(", ")}.`);
+  if (info.in_vocab) out.push("It is also removed from your vocabulary, so Smarter Subtitles and the dictionary stop marking it.");
+  out.push("This can't be undone.");
+  return out;
+}
+
 let wordsTimer = 0; // the auto refresh of the Words page while a run is running (one at a time)
 
 /** The Words page: every word the vocab API has as learning, in groups (GET /words). The last answer is kept for offline use. */
@@ -988,7 +1003,8 @@ async function renderWords() {
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
           w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
           w.state === "suspended" ? el("button", { type: "button", class: "word-unsuspend", onclick: () => wordAct(w.lemma, "unsuspend") }, "Unsuspend") : null,
-          !w.in_malmun ? el("span", { class: "muted", text: "Nothing to do until it has cards." }) : null));
+          el("button", { type: "button", class: "word-delete", onclick: () => askDelete(w, li) }, "Delete"),
+          !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null));
       return li;
     };
     const c = d?.counts;
@@ -1014,6 +1030,45 @@ async function renderWords() {
     toast(action === "front" ? "Moved to the front" : action === "suspend" ? "Suspended" : "Unsuspended");
     if (off.pendingCount() === 0) await refill();
     if (route() === "words") renderWords();
+  };
+  /** Delete: asks the Worker what would be lost, shows it in an inline confirm, and only then deletes (online only). */
+  const askDelete = async (w, li) => {
+    document.getElementById("word-delete-confirm")?.remove();
+    let info;
+    try { info = await api.deleteInfo(w.lemma); } catch (e) {
+      if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+      if (e.kind === "notfound") { toast("Already gone"); return route() === "words" && renderWords(); }
+      return toast(e.kind === "network" ? "You need to be online to delete words." : e.message);
+    }
+    const no = el("button", { type: "button", id: "word-delete-no", class: "word-delete-no", onclick: () => panel.remove() }, "Cancel");
+    const yes = el("button", { type: "button", id: "word-delete-yes", class: "word-delete-yes", onclick: async () => {
+      yes.disabled = no.disabled = true;
+      try { await api.deleteWord(w.lemma); } catch (e) {
+        if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+        if (e.kind !== "notfound") {
+          yes.disabled = no.disabled = false;
+          return toast(e.kind === "network" ? "You need to be online to delete words." : e.message);
+        }
+      }
+      off.forgetWord(w.lemma);
+      try {
+        const cachedNow = JSON.parse(api.getPref("words", "null"));
+        if (cachedNow) {
+          const mine = (r) => r.lemma === w.lemma || (!w.lemma.includes("#") && r.lemma.startsWith(`${w.lemma}#`));
+          for (const [k] of WORD_GROUPS) cachedNow[k] = cachedNow[k].filter((r) => !mine(r));
+          api.setPref("words", JSON.stringify(cachedNow));
+        }
+      } catch {}
+      toast("Deleted");
+      if (off.pendingCount() === 0) await refill();
+      if (route() === "words") renderWords();
+    } }, "Delete");
+    const panel = el("div", { class: "word-delete-confirm", id: "word-delete-confirm", role: "alertdialog" },
+      el("p", { class: "wdc-title", text: `Delete “${info.base ?? info.lemma}”${info.base ? ` (separate meaning: ${info.sense_gloss ?? info.english})` : ""}?` }),
+      ...deleteLines(info).map((t) => el("p", { class: "wdc-line", text: t })),
+      el("div", { class: "wdc-buttons" }, no, yes));
+    li.append(panel);
+    panel.scrollIntoView?.({ block: "nearest" });
   };
   let cached = null;
   try { cached = JSON.parse(api.getPref("words", "null")); } catch {}

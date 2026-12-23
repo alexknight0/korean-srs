@@ -48,7 +48,8 @@ test('queueWordState applies at once, keeps one op per word, sends in flush and 
   queueWordState('y', 'learning');
   assert.equal(S.queue[0].prompt.words.x.state, 'known');
   assert.equal(S.queue[0].prompt.alts[0].words.x.state, 'known');
-  assert.deepEqual(S.ops, [{ type: 'state', lemma: 'x', status: 'known' }, { type: 'state', lemma: 'y', status: 'learning' }]);
+  assert.deepEqual(S.ops.map(({ at, ...o }) => o), [{ type: 'state', lemma: 'x', status: 'known' }, { type: 'state', lemma: 'y', status: 'learning' }]);
+  assert.ok(S.ops.every((o) => Number.isInteger(o.at)));
   assert.ok(hasPendingState('x'));
   setTokenSource(async () => 't');
   globalThis.fetch = async () => { throw new TypeError('offline'); };
@@ -83,4 +84,38 @@ test('old saved cards without sense/base fields and variant cards keep their dat
   assert.equal(S.queue[1].prompt.words[key].state, 'known');
   assert.equal(S.queue[1].prompt.words[key].base, '사과');
   assert.equal(S.queue[0].prompt.words['사과'].state, 'learning', 'the base word is a different word');
+});
+
+test('queueWordState stamps the change with a time and the flush sends it', async () => {
+  Object.assign(S, { queue: [], history: [], events: [], ops: [] });
+  const before = Date.now();
+  queueWordState('책', 'known');
+  assert.equal(S.ops.length, 1);
+  assert.ok(S.ops[0].at >= before && S.ops[0].at <= Date.now());
+  const sent = [];
+  setTokenSource(async () => 't');
+  globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ lemma: '책', status: 'known', applied: true }) }; };
+  await flush();
+  assert.deepEqual(sent, [{ status: 'known', at: S.ops.length ? 0 : sent[0].at }]);
+  assert.equal(typeof sent[0].at, 'number');
+});
+
+test('forgetWord drops the cards, history, answers and queued changes of a word and of its separate meanings, and nothing else', async () => {
+  const { forgetWord } = await import('../offline.js');
+  const card = (lemma, kind = 'spelling') => ({ id: `${lemma}:${kind}`, lemma, kind, prompt: {} });
+  Object.assign(S, {
+    queue: [card('사과'), card('사과#kr1.1'), card('사과', 'listening'), card('사과나무'), card('배')],
+    history: [{ eventId: 'e1', card: card('사과') }, { eventId: 'e2', card: card('배') }],
+    events: [{ id: 'e1', cardId: '사과:spelling' }, { id: 'e3', cardId: '사과#kr1.1:spelling' }, { id: 'e2', cardId: '배:spelling' }],
+    ops: [{ type: 'state', lemma: '사과', status: 'learning', at: 1 }, { type: 'suspend', lemma: '사과#kr1.1' }, { type: 'bad', sentenceId: 'x' }, { type: 'state', lemma: '사과나무', status: 'known', at: 1 }],
+  });
+  forgetWord('사과');
+  assert.deepEqual(S.queue.map((c) => c.id), ['사과나무:spelling', '배:spelling'], 'a lemma that merely starts with the word stays');
+  assert.deepEqual(S.history.map((h) => h.eventId), ['e2']);
+  assert.deepEqual(S.events.map((e) => e.id), ['e2']);
+  assert.deepEqual(S.ops.map((o) => o.type + ':' + (o.lemma ?? o.sentenceId)), ['bad:x', 'state:사과나무']);
+  // a variant key removes only itself
+  Object.assign(S, { queue: [card('사과'), card('사과#kr1.1')], history: [], events: [], ops: [] });
+  forgetWord('사과#kr1.1');
+  assert.deepEqual(S.queue.map((c) => c.id), ['사과:spelling']);
 });

@@ -120,9 +120,22 @@ class Session(
     /** After a word's state changed on the server: every saved card (queue and undo history) showing that lemma gets the new state. */
     /** Known / Learning / Unknown from the word popup, applied here at once and sent later (one pending change per word:
      *  a newer tap replaces an unsent one). */
-    fun queueWordState(lemma: String, status: String) {
+    fun queueWordState(lemma: String, status: String, at: Long = System.currentTimeMillis()) {
         setWordState(lemma, status)
-        state = state.copy(ops = state.ops.filterNot { it.type == "state" && it.lemma == lemma } + Op("state", lemma = lemma, status = status))
+        state = state.copy(ops = state.ops.filterNot { it.type == "state" && it.lemma == lemma } + Op("state", lemma = lemma, status = status, at = at))
+    }
+
+    /** A word was deleted: its cards leave the queue and the undo history, and no queued answer or change for it (or, for a base
+     *  word, its separate meanings) is sent any more (the server would refuse them: unknown card / 404). */
+    fun forgetWord(lemma: String) {
+        fun mine(l: String?) = l != null && (l == lemma || (!lemma.contains('#') && l.startsWith("$lemma#")))
+        fun lemmaOf(cardId: String) = cardId.substring(0, cardId.lastIndexOf(':').coerceAtLeast(0))
+        state = state.copy(
+            queue = state.queue.filterNot { mine(it.lemma) },
+            history = state.history.filterNot { mine(it.card.lemma) },
+            events = state.events.filterNot { mine(lemmaOf(it.cardId)) },
+            ops = state.ops.filterNot { mine(it.lemma) },
+        )
     }
 
     /** Puts word data fetched in the background into the alts of the queued and undo-history cards; pending word changes win over it. */

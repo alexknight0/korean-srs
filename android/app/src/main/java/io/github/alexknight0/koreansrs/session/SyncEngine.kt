@@ -37,7 +37,7 @@ class SyncEngine(
                     when (op.type) {
                         "bad" -> api.markBad(op.sentenceId!!)
                         "state" -> {
-                            val r = api.setWordState(op.lemma!!, op.status!!)
+                            val r = api.setWordState(op.lemma!!, op.status!!, op.at)
                             session.dropOp()
                             onWordState(r)
                             onChange()

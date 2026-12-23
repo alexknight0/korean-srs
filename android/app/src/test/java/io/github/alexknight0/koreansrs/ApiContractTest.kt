@@ -140,4 +140,17 @@ class ApiContractTest {
         val listen: JsonObject = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u3", "삽:listening", 7L, rating = 1, sentenceId = "sa1"))).jsonObject
         assertEquals("sa1", listen["sentenceId"]!!.toString().trim('"'))
     }
+
+    @Test
+    fun parsesDeleteInfoAndLinesNameTheLoss() {
+        val info = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.DeleteInfo>(resource("delete-info.json"))
+        assertEquals("사과", info.lemma); assertEquals(6, info.cards); assertEquals(31, info.reviews); assertEquals(12, info.sentences); assertEquals(12, info.audio)
+        assertTrue(info.inVocab); assertEquals(listOf("apology"), info.variants.map { it.gloss })
+        val text = io.github.alexknight0.koreansrs.ui.deleteLines(info)
+        assertEquals("You will lose 6 cards, 31 reviews, 12 sentences with audio, and the review history and stats for it.", text[0])
+        assertTrue(text.any { it.contains("apology") } && text.any { it.contains("removed from your vocabulary") } && text.last().contains("can't be undone"))
+        val empty = io.github.alexknight0.koreansrs.ui.deleteLines(MalmunJson.decodeFromString("""{"lemma":"x"}"""))
+        assertEquals("It has no cards or reviews in Malmun yet.", empty[0])
+        assertEquals(2, empty.size)
+    }
 }

@@ -522,6 +522,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
     test_design_shots(browser, base, info, admin, errors)
     test_senses(browser, base, info, admin, errors)
+    test_word_delete(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -1019,7 +1020,8 @@ def test_word_popup(browser, base, info, admin, errors):
     page.click('#word-card [data-status="learning"]')
     page.click('#word-card [data-status="known"]')
     ops = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).ops")
-    check(ops == [{"type": "state", "lemma": "책", "status": "known"}], f"popup: one pending change per word, the newest {ops}")
+    check([{k: v for k, v in o.items() if k != "at"} for o in ops] == [{"type": "state", "lemma": "책", "status": "known"}] and all(isinstance(o.get("at"), int) for o in ops),
+          f"popup: one pending change per word, the newest, stamped with the time of the change {ops}")
     check("Can't reach" not in page.inner_text("#toast"), "popup: a failed send shows no error toast")
     ctx.unroute("**/words/*/state")
     puts_before = len([c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT" and c["path"] == "/words/책"])
@@ -1444,6 +1446,95 @@ def test_senses(browser, base, info, admin, errors):
     page.wait_for_selector("#ans-ko .w")
     check(page.inner_text("#ans-word") == "사과 · apologise" and page.locator("#ans-sense").count() == 0, "old prompt without sense: no Meaning line")
     ctx.close()
+
+
+def test_word_delete(browser, base, info, admin, errors):
+    """Delete a word from its Words row: the confirm names the word and what is lost, No does nothing, Yes deletes (vocab API, cards, sentences),
+    a failing vocab API leaves it, offline says so, queued changes for it are dropped. Runs against the local Worker with throwaway words."""
+    shots = os.path.expanduser("~/.agents/tasks/malmun-delete-words/shots")
+    os.makedirs(shots, exist_ok=True)
+    ctl, api, atok = info["ctl"], info["api"], info["apiToken"]
+    q = urllib.parse.quote
+    audio = (DOCS / "tests" / "silent.mp3").read_bytes()
+
+    def put_audio(sid):
+        req = urllib.request.Request(f"{api}/admin/audio/{sid}", method="PUT", data=audio, headers={"Authorization": f"Bearer {atok}", "Content-Type": "audio/mpeg"})
+        urllib.request.urlopen(req).read()
+
+    def make(lemma, english, sentence):
+        admin("/admin/words", "POST", {"words": [{"lemma": lemma, "english": english, "deck": "delete-test"}]})
+        admin("/admin/sentences", "POST", {"sentences": [{"id": sentence, "lemma": lemma, "ko": f"{lemma} 문장", "en": "sentence", "lemmas": [lemma, "나"], "voice": "Leda"}]})
+        put_audio(sentence)
+        urllib.request.urlopen(f"{ctl}/vocab-set/{q(lemma)}/learning").read()
+        t = int(time.time() * 1000) - 2 * 86400000
+        admin("/sync/reviews", "POST", {"events": [{"id": f"del-{sentence}-{i}", "cardId": f"{lemma}:spelling", "at": t + i * 660000, "rating": 3} for i in range(2)]})
+
+    make("지울것", "to be deleted", "del1")
+    make("지울둘", "second throwaway", "del2")
+    admin("/admin/vocab-refresh", "POST")
+    vocab_deletes = lambda: [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "DELETE"]
+    for scheme in ("dark", "light"):
+        lemma = "지울것" if scheme == "dark" else "지울셋"
+        if scheme == "light":
+            make(lemma, "third throwaway", "del3")
+            admin("/admin/vocab-refresh", "POST")
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        reqs = []
+        page.on("request", lambda r: reqs.append(r.method + " " + urllib.parse.unquote(r.url.split("/", 3)[3])) if r.method == "DELETE" else None)
+        page.goto(base + "#words")
+        page.wait_for_selector(f'.word-row[data-lemma="{lemma}"]')
+        sel = f'.word-row[data-lemma="{lemma}"]'
+        page.click(f"{sel} .word-main")
+        check(page.is_visible(f"{sel} .word-delete"), f"the open row has a Delete button ({scheme})")
+        page.click(f"{sel} .word-delete")
+        page.wait_for_selector("#word-delete-confirm")
+        text = page.inner_text("#word-delete-confirm")
+        check(lemma in text and "2 cards" in text and "2 reviews" in text and "1 sentence with audio" in text and "removed from your vocabulary" in text and "can't be undone" in text,
+              f"the confirm names the word and what is lost: {text!r}")
+        page.screenshot(path=f"{shots}/web-delete-confirm-{scheme}.png")
+        page.click("#word-delete-no")
+        check(page.locator("#word-delete-confirm").count() == 0 and not reqs and page.locator(sel).count() == 1, "No closes the confirm and sends nothing")
+        check(any(w["lemma"] == lemma for k in ("studying", "next", "waiting", "problems") for w in admin("/words")[k]), "the word is still on the server after No")
+        if scheme == "dark":
+            # a failing vocab API: the word stays, the message says why
+            urllib.request.urlopen(f"{ctl}/vocab-fail-delete/on").read()
+            page.click(f"{sel} .word-delete")
+            page.wait_for_selector("#word-delete-yes")
+            page.click("#word-delete-yes")
+            page.wait_for_function("document.getElementById('toast').textContent.includes('vocab API')", timeout=8000)
+            check(page.locator(sel).count() == 1 and page.is_enabled("#word-delete-yes"), "a failing vocab API leaves the word and the confirm open for another try")
+            urllib.request.urlopen(f"{ctl}/vocab-fail-delete/off").read()
+            page.click("#word-delete-no")
+            # offline: the confirm cannot even open
+            page.route("**/words/**", lambda r: r.abort())
+            page.click(f"{sel} .word-delete")
+            page.wait_for_function("document.getElementById('toast').textContent.includes('online')", timeout=8000)
+            check(page.locator("#word-delete-confirm").count() == 0, "offline: Delete says you need to be online and opens no confirm")
+            page.unroute("**/words/**")
+            # a queued change for the word is dropped when it is deleted
+            page.evaluate("""async () => { const off = await import('./offline.js'); off.S.ops.push({type: 'state', lemma: '지울것', status: 'learning', at: 1});
+              off.S.events.push({id: 'x1', cardId: '지울것:spelling', at: 1, rating: 3}); off.save(); }""")
+        page.click(f"{sel} .word-delete")
+        page.wait_for_selector("#word-delete-yes")
+        page.click("#word-delete-yes")
+        page.wait_for_selector(sel, state="detached", timeout=15000)
+        check(f"DELETE words/{lemma}" in reqs, f"Yes sends DELETE for the word {reqs}")
+        check(any(c["path"] == f"/words/{lemma}" and c["body"]["source"] == "korean-srs" for c in vocab_deletes()), "the vocab API got the delete")
+        check(not any(w["lemma"] == lemma for k in ("studying", "next", "waiting", "problems") for w in admin("/words")[k]), "the server no longer lists the word")
+        check(not any(c["lemma"] == lemma for c in batch_cards(admin)), "its cards are out of the study batch")
+        if scheme == "dark":
+            left = page.evaluate("""async () => { const off = await import('./offline.js'); return [off.S.ops.filter(o => o.lemma === '지울것').length, off.S.events.filter(e => e.cardId.startsWith('지울것:')).length]; }""")
+            check(left == [0, 0], f"queued change and answer for the deleted word are dropped {left}")
+            check(page.locator('.word-row[data-lemma="지울둘"]').count() == 1, "other words stay")
+        page.screenshot(path=f"{shots}/web-delete-done-{scheme}.png")
+        ctx.close()
+
+
+def batch_cards(admin):
+    return admin("/sync/batch?limit=200")["cards"]
 
 
 def second_card_differs(page, first):

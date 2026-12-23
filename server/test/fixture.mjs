@@ -2,7 +2,7 @@
 // 6 words, their sentences and tiny silent mp3s, then prints one line `READY {json}` and keeps running.
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
-// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), GET /vocab-delays, GET /gemini-calls,
+// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, GET /vocab-delays, GET /gemini-calls,
 // POST /gemini-throttle, /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -210,6 +210,8 @@ const ctl = createServer((req, res) => {
   if (req.url === "/vocab-calls") return res.end(JSON.stringify(vocab.calls));
   if (req.url.startsWith("/vocab-probable/")) { vocab.setProbable(decodeURIComponent(req.url.slice(16))); return res.end("{}"); } // known by reviews
   if (req.url.startsWith("/vocab-variant/")) { const [l, se, g] = req.url.slice(15).split("/").map(decodeURIComponent); vocab.setVariant(l, se, g); return res.end("{}"); } // /vocab-variant/<lemma>/<sense>/<gloss>
+  if (req.url.startsWith("/vocab-set/")) { const [l, st] = req.url.slice(11).split("/").map(decodeURIComponent); vocab.set(l, st); return res.end("{}"); } // /vocab-set/<lemma>/<status>
+  if (req.url.startsWith("/vocab-fail-delete/")) { vocab.failDelete = req.url.endsWith("/on"); return res.end("{}"); } // the vocab API's DELETE answers 500 (on) or works (off)
   if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }
   if (req.url === "/gemini-calls") return res.end(JSON.stringify(gemini.calls));

@@ -10,6 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.DeleteInfo
+import io.github.alexknight0.koreansrs.model.WordRow
 import io.github.alexknight0.koreansrs.model.baseOf
 import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Overview
@@ -882,6 +884,65 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 say(when { e.status == 503 -> "Not set up yet"; e.status == 409 -> "Already running"; e.kind == ErrorKind.NETWORK -> "You need to be online to start a run."; else -> e.message ?: "Failed." })
             }
             loadWords()
+        }
+    }
+
+    /** The delete confirm on screen: what the server says would be lost, or null. */
+    var deleteAsk by mutableStateOf<DeleteInfo?>(null)
+        private set
+    var deleteBusy by mutableStateOf(false)
+        private set
+
+    /** Delete in a word's detail: asks the server what would be lost (online only) and opens the confirm dialog. */
+    fun askDelete(lemma: String) {
+        val a = api ?: return
+        if (wordBusy != null) return
+        wordBusy = lemma
+        scope.launch {
+            try {
+                deleteAsk = a.deleteInfo(lemma)
+            } catch (ex: ApiError) {
+                if (ex.isAuth) authProblem(ex)
+                else if (ex.kind == ErrorKind.NOTFOUND) { say("Already gone"); loadWords() }
+                else say(if (ex.kind == ErrorKind.NETWORK) "You need to be online to delete words." else ex.message ?: "Failed.")
+            }
+            wordBusy = null
+        }
+    }
+
+    fun cancelDelete() { if (!deleteBusy) deleteAsk = null }
+
+    /** Yes in the confirm: deletes the word (and a base word's variants) everywhere; on success the queue, history and pending changes forget it. */
+    fun confirmDelete() {
+        val a = api ?: return
+        val lemma = deleteAsk?.lemma ?: return
+        if (deleteBusy) return
+        deleteBusy = true
+        scope.launch {
+            try {
+                a.deleteWord(lemma)
+            } catch (ex: ApiError) {
+                deleteBusy = false
+                if (ex.isAuth) { authProblem(ex); return@launch }
+                if (ex.kind != ErrorKind.NOTFOUND) {
+                    say(if (ex.kind == ErrorKind.NETWORK) "You need to be online to delete words." else ex.message ?: "Failed.")
+                    return@launch
+                }
+            }
+            session.forgetWord(lemma)
+            (words as? Loaded.Ok)?.value?.let { p ->
+                val mine = { r: WordRow -> r.lemma == lemma || (!lemma.contains('#') && r.lemma.startsWith("$lemma#")) }
+                val trimmed = p.copy(studying = p.studying.filterNot(mine), next = p.next.filterNot(mine), waiting = p.waiting.filterNot(mine), problems = p.problems.filterNot(mine))
+                words = Loaded.Ok(trimmed)
+                runCatching { withContext(Dispatchers.IO) { store.saveWords(trimmed) } }
+            }
+            deleteBusy = false
+            deleteAsk = null
+            changed()
+            say("Deleted")
+            loadWords()
+            prefetched.clear()
+            refill(keepScreen = true)
         }
     }
 

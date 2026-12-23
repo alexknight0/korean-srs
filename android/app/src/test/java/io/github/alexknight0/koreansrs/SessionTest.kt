@@ -160,4 +160,32 @@ class SessionTest {
         assertEquals(4200L, again.ms)
         assertNull(s.answer(s.nextCard(now)!!, 3, now).ms, "no time given, none sent")
     }
+
+    @Test
+    fun forgetWordDropsCardsHistoryAnswersAndChangesOfTheWordAndItsMeaningsOnly() {
+        val s = session(spelling("사과"), spelling("사과#kr1.1"), listening("사과"), spelling("사과나무"), spelling("배"))
+        val answered = s.nextCard(now)!!
+        s.answer(answered, 3, now)
+        s.queueWordState("사과", "learning", at = 5)
+        s.queueWordState("사과나무", "known", at = 6)
+        s.wordAction("사과#kr1.1", "suspend")
+        s.forgetWord("사과")
+        assertEquals(listOf("사과나무:spelling", "배:spelling"), s.state.queue.map { it.id })
+        assertTrue(s.state.history.isEmpty() && s.state.events.isEmpty())
+        assertEquals(listOf("사과나무"), s.state.ops.map { it.lemma })
+        // a variant key removes only itself
+        val t = session(spelling("사과"), spelling("사과#kr1.1"))
+        t.forgetWord("사과#kr1.1")
+        assertEquals(listOf("사과:spelling"), t.state.queue.map { it.id })
+    }
+
+    @Test
+    fun aQueuedWordChangeCarriesTheTimeOfTheChange() {
+        val s = session(spelling("가"))
+        s.queueWordState("가", "known", at = 1234)
+        assertEquals(1234L, s.state.ops.single().at)
+        // a state file saved before `at` existed still loads
+        val old = io.github.alexknight0.koreansrs.model.MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.Op>("""{"type":"state","lemma":"가","status":"known"}""")
+        assertNull(old.at)
+    }
 }

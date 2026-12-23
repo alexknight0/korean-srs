@@ -139,7 +139,19 @@ export function wordAction(lemma, type) {
 export function queueWordState(lemma, status) {
   setWordState(lemma, status);
   S.ops = S.ops.filter((o) => !(o.type === "state" && o.lemma === lemma));
-  S.ops.push({ type: "state", lemma, status });
+  S.ops.push({ type: "state", lemma, status, at: Date.now() }); // `at`: a word deleted since then is not brought back by this change
+  save();
+}
+
+/** A word was deleted: its cards leave the queue and the undo history, and no queued answer or change for it (or, for a base
+ *  word, its separate meanings) is sent any more (the server would refuse them: unknown card / 404). */
+export function forgetWord(lemma) {
+  const mine = (l) => l === lemma || (!lemma.includes("#") && String(l).startsWith(`${lemma}#`));
+  const lemmaOf = (cardId) => cardId.slice(0, cardId.lastIndexOf(":"));
+  S.queue = S.queue.filter((c) => !mine(c.lemma));
+  S.history = S.history.filter((h) => !mine(h.card.lemma));
+  S.events = S.events.filter((e) => !mine(lemmaOf(e.cardId)));
+  S.ops = S.ops.filter((o) => !(o.lemma !== undefined && mine(o.lemma)));
   save();
 }
 
@@ -194,7 +206,7 @@ async function doFlush() {
       try {
         if (op.type === "bad") await api.markBad(op.sentenceId);
         else if (op.type === "state") {
-          const r = await api.setWordState(op.lemma, op.status);
+          const r = await api.setWordState(op.lemma, op.status, op.at);
           S.ops = S.ops.filter((x) => x !== op); // (a tap meanwhile replaced it with a newer op: that one stays)
           save();
           hooks.onWordState?.(r);

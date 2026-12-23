@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import io.github.alexknight0.koreansrs.model.DeleteInfo
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +94,22 @@ fun queueText(w: WordRow): String {
 
 private fun kindLabel(kind: String) = kind.replaceFirstChar { it.uppercase() }
 
+/** The lines of the delete confirm: what will be lost (same wording as the website). */
+fun deleteLines(info: DeleteInfo): List<String> {
+    fun n(count: Int, one: String, many: String = one + "s") = "$count ${if (count == 1) one else many}"
+    val parts = listOfNotNull(
+        info.cards.takeIf { it > 0 }?.let { n(it, "card") },
+        info.reviews.takeIf { it > 0 }?.let { n(it, "review") },
+        info.sentences.takeIf { it > 0 }?.let { n(it, "sentence") + if (info.audio > 0) " with audio" else "" },
+    )
+    return buildList {
+        add(if (parts.isEmpty()) "It has no cards or reviews in Malmun yet." else "You will lose ${parts.joinToString(", ")}, and the review history and stats for it.")
+        if (info.variants.isNotEmpty()) add("Its separate ${if (info.variants.size == 1) "meaning goes" else "meanings go"} too: ${info.variants.joinToString(", ") { it.gloss ?: it.key }}.")
+        if (info.inVocab) add("It is also removed from your vocabulary, so Smarter Subtitles and the dictionary stop marking it.")
+        add("This can't be undone.")
+    }
+}
+
 /** Words the vocab API has as learning, in four groups. Tap a word for Move to front / Suspend. */
 @Composable
 fun WordsScreen(c: Controller) {
@@ -103,6 +122,17 @@ fun WordsScreen(c: Controller) {
             is Loaded.Failed -> Text(w.message, Modifier.padding(16.dp).testTag("words-error"), color = MaterialTheme.colorScheme.error)
             is Loaded.Ok -> WordsBody(c, w.value, open) { open = if (open == it) null else it }
         }
+    }
+    c.deleteAsk?.let { info ->
+        val name = info.base ?: info.lemma
+        AlertDialog(
+            onDismissRequest = { c.cancelDelete() },
+            modifier = Modifier.testTag("delete-confirm"),
+            title = { Text("Delete “$name”${if (info.base != null) " (separate meaning: ${info.senseGloss ?: info.english})" else ""}?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (l in deleteLines(info)) Text(l, style = MaterialTheme.typography.bodyMedium) } },
+            confirmButton = { TextButton({ c.confirmDelete() }, Modifier.testTag("delete-confirm-yes"), enabled = !c.deleteBusy) { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) } },
+            dismissButton = { TextButton({ c.cancelDelete() }, Modifier.testTag("delete-confirm-no"), enabled = !c.deleteBusy) { Text("Cancel") } },
+        )
     }
 }
 
@@ -196,8 +226,14 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (w.inMalmun && !suspended) Button({ c.wordFront(w.lemma) }, Modifier.weight(1f).testTag("word-front"), enabled = !busy) { Text("Move to front") }
                     if (w.inMalmun) OutlinedButton({ c.wordSuspend(w.lemma, !suspended) }, Modifier.weight(1f).testTag("word-suspend"), enabled = !busy) { Text(if (suspended) "Unsuspend" else "Suspend") }
-                    if (!w.inMalmun) Text("Not in Malmun yet: run malmun-sync to make its cards.", style = MaterialTheme.typography.bodySmall)
+                    if (!w.inMalmun) Text("Not in Malmun yet: run malmun-sync to make its cards.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 }
+                val offline = c.online == false || c.wordsNote?.startsWith("Can't reach") == true
+                OutlinedButton({ c.askDelete(w.lemma) }, Modifier.fillMaxWidth().testTag("word-delete-${w.lemma}"), enabled = !busy && !offline,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+                if (offline) Text("Deleting needs a connection.", Modifier.testTag("word-delete-offline"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

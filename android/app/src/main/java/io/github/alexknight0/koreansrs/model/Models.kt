@@ -249,7 +249,28 @@ data class ReviewsResponse(
 
 /** A word or sentence action waiting to be sent: type is "bad" (sentenceId), "suspend" or "known" (lemma). */
 @Serializable
-data class Op(val type: String, val sentenceId: String? = null, val lemma: String? = null, val status: String? = null)
+data class Op(val type: String, val sentenceId: String? = null, val lemma: String? = null, val status: String? = null,
+              /** For "state": when the user made the change (ms). The server refuses it when the word was deleted since; files saved before this existed have none. */
+              val at: Long? = null)
+
+/** GET /words/:lemma/delete-info: what deleting a word would remove (shown in the confirm dialog). */
+@Serializable
+data class DeleteInfo(
+    val lemma: String,
+    val english: String? = null,
+    val base: String? = null,
+    @SerialName("sense_gloss") val senseGloss: String? = null,
+    @SerialName("in_malmun") val inMalmun: Boolean = false,
+    @SerialName("in_vocab") val inVocab: Boolean = false,
+    val cards: Int = 0,
+    val reviews: Int = 0,
+    val sentences: Int = 0,
+    val audio: Int = 0,
+    val variants: List<DeleteVariant> = emptyList(),
+)
+
+@Serializable
+data class DeleteVariant(val key: String, val gloss: String? = null)
 
 @Serializable
 data class ExtraNewResponse(val day: String = "", val extra: Int = 0)

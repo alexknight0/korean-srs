@@ -1,6 +1,7 @@
 package io.github.alexknight0.koreansrs.net
 
 import io.github.alexknight0.koreansrs.model.Batch
+import io.github.alexknight0.koreansrs.model.DeleteInfo
 import io.github.alexknight0.koreansrs.model.ErrorBody
 import io.github.alexknight0.koreansrs.model.Event
 import io.github.alexknight0.koreansrs.model.ExtraNewResponse
@@ -41,7 +42,9 @@ interface MalmunApi {
     suspend fun postReviews(events: List<Event>): ReviewsResponse
     suspend fun extraNew(n: Int? = null): ExtraNewResponse
     suspend fun wordAction(lemma: String, action: String) // action: suspend | known | unsuspend
-    suspend fun setWordState(lemma: String, status: String): StateResult // status: known | learning | unknown
+    suspend fun setWordState(lemma: String, status: String, at: Long? = null): StateResult // status: known | learning | unknown; at = when the user changed it
+    suspend fun deleteInfo(lemma: String): DeleteInfo // what a delete would remove (404 = nothing under that name)
+    suspend fun deleteWord(lemma: String) // deletes the word everywhere (404 = already gone); a base word takes its variants
     suspend fun getSentenceWords(ids: List<String>): Map<String, SentenceWords> // word data of those sentences (missing ones have none)
     suspend fun markBad(sentenceId: String)
     suspend fun getSettings(): Settings
@@ -98,8 +101,10 @@ class HttpMalmunApi(
     override suspend fun extraNew(n: Int?): ExtraNewResponse =
         MalmunJson.decodeFromString(String(call("/cards/extra-new", "POST", if (n == null) "{}" else """{"n":$n}""")))
     override suspend fun wordAction(lemma: String, action: String) { call("/words/${q(lemma)}/$action", "POST") }
-    override suspend fun setWordState(lemma: String, status: String): StateResult =
-        MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/state", "POST", """{"status":"$status"}""")))
+    override suspend fun setWordState(lemma: String, status: String, at: Long?): StateResult =
+        MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/state", "POST", """{"status":"$status"${if (at != null) ""","at":$at""" else ""}}""")))
+    override suspend fun deleteInfo(lemma: String): DeleteInfo = get("/words/${q(lemma)}/delete-info")
+    override suspend fun deleteWord(lemma: String) { call("/words/${q(lemma)}", "DELETE") }
     override suspend fun getSentenceWords(ids: List<String>): Map<String, SentenceWords> =
         MalmunJson.decodeFromString<SentenceWordsResponse>(String(call("/sentences/words", "POST", MalmunJson.encodeToString(SentenceIdsRequest(ids))))).sentences
     override suspend fun markBad(sentenceId: String) { call("/sentences/${q(sentenceId)}/bad", "POST") }

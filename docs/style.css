@@ -80,6 +80,14 @@ header { display: flex; align-items: center; gap: 0.4rem; flex: none; padding: c
 .word-issue { font-size: 0.8rem; color: var(--warn); }
 .word-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0.5rem 0.75rem 0.65rem; border-top: 1px solid var(--line); }
 .word-actions[hidden] { display: none; }
+.word-delete { color: var(--danger); border-color: var(--danger); background: transparent; margin-left: auto; }
+.word-delete-confirm { padding: 0.65rem 0.75rem 0.75rem; border-top: 1px solid var(--danger); background: linear-gradient(135deg, rgba(192, 90, 82, 0.12), transparent); }
+.wdc-title { margin: 0 0 0.35rem; font-weight: 700; overflow-wrap: anywhere; }
+.wdc-line { margin: 0.2rem 0; font-size: 0.9rem; }
+.wdc-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 0.6rem; }
+.word-delete-yes { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+.word-delete-yes:disabled, .word-delete-no:disabled { opacity: 0.5; }
+@media (prefers-color-scheme: dark) { .word-delete-yes { color: #2a1210; } .word-delete-confirm { background: linear-gradient(135deg, rgba(231, 160, 154, 0.14), transparent); } }
 .home-links { display: flex; gap: 8px; }
 .home-links .btn { flex: 1; text-align: center; padding: 0.6rem; border: 1px solid var(--line); border-radius: 0.6rem; color: var(--fg); text-decoration: none; background: var(--tag-bg); }
 .home-links .btn:hover { border-color: var(--muted); }

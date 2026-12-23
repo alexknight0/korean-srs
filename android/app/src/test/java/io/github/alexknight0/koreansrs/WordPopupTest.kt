@@ -96,7 +96,7 @@ class WordPopupTest {
         s.queueWordState("가시", "learning")
         assertEquals("learning", s.state.queue[0].prompt.words["가시"]?.state, "shown at once, before any answer from the server")
         s.queueWordState("가시", "known")
-        assertEquals(listOf(io.github.alexknight0.koreansrs.model.Op("state", lemma = "가시", status = "known")), s.state.ops, "one pending change per word, the newest")
+        assertEquals(listOf(io.github.alexknight0.koreansrs.model.Op("state", lemma = "가시", status = "known")), s.state.ops.map { it.copy(at = null) }, "one pending change per word, the newest")
         assertTrue(s.hasPendingState("가시"))
         s.dropOp()
         assertEquals(false, s.hasPendingState("가시"))
