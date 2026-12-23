@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Phase
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.baseOf
 import io.github.alexknight0.koreansrs.model.HanjaSpelling
 import io.github.alexknight0.koreansrs.model.Meaning
 import io.github.alexknight0.koreansrs.model.segAt
@@ -186,7 +187,7 @@ fun ReviewScreen(c: Controller) {
         val lemma = card?.lemma ?: ""
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (which == Confirm.KNOWN) "Mark $lemma as known?" else "Suspend $lemma?") },
+            title = { Text(if (which == Confirm.KNOWN) "Mark ${baseOf(lemma)} as known?" else "Suspend ${baseOf(lemma)}?") },
             text = { Text(if (which == Confirm.KNOWN) "Both its cards are removed from your reviews." else "It stops appearing and is marked ignored.") },
             confirmButton = {
                 TextButton({ confirm = null; c.wordAction(if (which == Confirm.KNOWN) "known" else "suspend") }, Modifier.testTag("confirm-ok")) { Text("OK") }
@@ -423,9 +424,10 @@ private fun ListeningView(c: Controller, card: Card) {
                 }
                 FactCard("Word") {
                     Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.testTag("ans-word")) {
-                        Text(p.lemma ?: card.lemma ?: "", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(baseOf(p.lemma ?: card.lemma ?: ""), fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Text(p.word ?: "", fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp))
                     }
+                    p.sense?.let { Text("Meaning here: $it", Modifier.padding(top = 4.dp).testTag("ans-sense"), fontSize = 15.sp, color = pal.sub) }
                 }
                 p.origin?.let { origin ->
                     val hanja = p.words[p.lemma ?: card.lemma]?.hanja?.firstOrNull { h -> h.ch.any { it.size >= 3 } }
@@ -672,7 +674,10 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
                 TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(lemma, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).testTag("ws-lemma"))
+                    Column(Modifier.weight(1f)) {
+                        Text(baseOf(lemma), fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
+                        if (info.base != null && info.en.isNotEmpty()) Text("separate meaning: ${info.en}", Modifier.testTag("ws-sense"), style = MaterialTheme.typography.bodySmall, color = Pal.sub)
+                    }
                     // Ask AI what the word is doing in this sentence (a chat with Gemini over this popup).
                     TextButton({ c.openChat(p, lemma) }, Modifier.testTag("ws-ask"), enabled = p.sentenceId != null) {
                         Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFF9B72F2)); Spacer(Modifier.size(6.dp)); Text("Ask AI")

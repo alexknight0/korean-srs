@@ -175,10 +175,11 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(w.lemma, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(w.base ?: w.lemma, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 if (w.english.isNotBlank()) Text(w.english, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Text(sentenceText(w), style = MaterialTheme.typography.bodySmall)
+            if (w.base != null) Text("separate meaning: ${w.senseGloss ?: w.english}", Modifier.testTag("word-sense-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (card in w.cards) {
                 val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

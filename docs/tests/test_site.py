@@ -521,6 +521,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
     test_design_shots(browser, base, info, admin, errors)
+    test_senses(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -1370,6 +1371,79 @@ def test_design_shots(browser, base, info, admin, errors):
         page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
         page.screenshot(path=f"{shots}/design-web-{scheme}-chat.png")
         ctx.close()
+
+
+def test_senses(browser, base, info, admin, errors):
+    """A variant (one meaning of a word learned on its own): Words row, 'Meaning here' line, popup title and link. Old data without the fields still shows."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    now = int(time.time() * 1000)
+    key = "사과#kr15830.1"
+    cors = {"Access-Control-Allow-Origin": "*"}
+    variant = fake_word(key, "apology", [("spelling", 0, None), ("listening", 0, None)], pos=2, eta=0, eta_day="2026-12-24")
+    variant.update({"base": "사과", "sense_gloss": "apology"})
+    plain = fake_word("사과", "apple; apology", [("spelling", 2, now + 86400e3), ("listening", 1, now - 1000)], servable=9)
+    fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
+            "counts": {"studying": 1, "next": 1, "waiting": 0, "problems": 0, "learning_in_vocab": 2}, "studying": [plain], "next": [variant], "waiting": [], "problems": []}
+    ko = "그는 사과를 했다"
+    a = ko.index("사과를")
+    card = {"id": key + ":listening", "kind": "listening", "lemma": key, "state": 2, "due": 0, "stability": 5, "reps": 3, "lapses": 0, "isNew": False,
+            "preview": {"again": {"state": 2, "due": 0, "in": 60000, "stability": 1}, "good": {"state": 2, "due": 0, "in": 86400000, "stability": 1}},
+            "prompt": {"sentenceId": "sense1", "audioUrl": "/audio/sa1", "ko": ko, "en": "He apologised.", "lemma": key, "word": "apologise", "sense": "apology",
+                       "segs": [[a, a + 3, key]],
+                       "words": {key: {"en": "apology", "base": "사과", "state": "learning", "hanja": [], "meanings": [{"g": "apology", "p": "n.", "d": ["Saying sorry."]}]}}}}
+    for scheme in ("light", "dark"):
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        page.goto(base + "#home")
+        page.wait_for_selector("#home-modes .mode-row")
+        page.route("**/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers=cors))
+        page.click('#screen-home a[href="#words"]')
+        page.wait_for_selector("#words-next .word-row")
+        row = page.locator(f'.word-row[data-lemma="{key}"]')
+        txt = row.inner_text()
+        check("사과" in txt and "#kr" not in txt and "separate meaning: apology" in txt, f"variant row shows the base word and its separate meaning: {txt!r}")
+        check("separate meaning" not in page.inner_text('.word-row[data-lemma="사과"]'), "an ordinary row has no separate-meaning line")
+        page.screenshot(path=f"{shots}/senses-web-{scheme}-words.png")
+        ctx.close()
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+
+        def serve(route):
+            data = route.fetch().json()
+            data["cards"] = [json.loads(json.dumps(card))]
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+        ctx.route("**/sync/batch**", serve)
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_selector("#show", timeout=20000)
+        page.click("#show")
+        page.wait_for_selector("#ans-ko .w")
+        check(page.inner_text("#ans-word") == "사과 · apologise" and page.inner_text("#ans-sense") == "Meaning here: apology", "answer shows the base word and the meaning of this sentence")
+        page.screenshot(path=f"{shots}/senses-web-{scheme}-answer.png")
+        b = word_box(page, key)
+        page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+        page.wait_for_selector("#word-card")
+        check(page.inner_text("#word-card .wc-lemma") == "사과" and "separate meaning: apology" in page.inner_text("#word-card .wc-head"), "popup title is the base word with the meaning")
+        check(page.get_attribute("#word-card a.wc-dict", "href").endswith("#w=%EC%82%AC%EA%B3%BC"), "popup dictionary link has no #sense")
+        page.screenshot(path=f"{shots}/senses-web-{scheme}-popup.png")
+        ctx.close()
+    # old data: a listening prompt with no sense and a words row with no base
+    old = json.loads(json.dumps(card))
+    for k in ("sense",): old["prompt"].pop(k)
+    old["lemma"] = old["prompt"]["lemma"] = "사과"
+    old["prompt"]["segs"] = [[a, a + 3, "사과"]]
+    old["prompt"]["words"] = {"사과": {"en": "apple", "state": "learning", "hanja": []}}
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    ctx.route("**/sync/batch**", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({**r.fetch().json(), "cards": [old]})))
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.inner_text("#ans-word") == "사과 · apologise" and page.locator("#ans-sense").count() == 0, "old prompt without sense: no Meaning line")
+    ctx.close()
 
 
 def second_card_differs(page, first):

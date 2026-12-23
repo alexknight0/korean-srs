@@ -1,7 +1,7 @@
 // nextSentence (offline.js): a listening card that comes back plays the word's next sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextSentence, fillAltWords, queueWordState, hasPendingState, flush, hooks, S } from '../offline.js';
+import { nextSentence, fillAltWords, queueWordState, setWordState, hasPendingState, flush, hooks, S } from '../offline.js';
 import { setTokenSource } from '../api.js';
 
 test('a returning listening card rotates through its sentences', () => {
@@ -67,4 +67,20 @@ test('queueWordState applies at once, keeps one op per word, sends in flush and 
   assert.equal(S.ops.length, 0, 'a word the server does not know is dropped');
   assert.equal(answers.length, 1);
   assert.equal(answers[0].lemma, 'x');
+});
+
+test('old saved cards without sense/base fields and variant cards keep their data through nextSentence and setWordState', () => {
+  const key = '사과#kr15830.1';
+  const old = { id: '사과:listening', kind: 'listening', lemma: '사과', prompt: { sentenceId: 's1', ko: '사과', lemma: '사과', words: { 사과: { en: 'apple', state: 'learning' } }, alts: [{ sentenceId: 's2', ko: '사과' }] } };
+  const variant = { id: key + ':listening', kind: 'listening', lemma: key, prompt: { sentenceId: 'v1', ko: '사과', lemma: key, sense: 'apology', words: { [key]: { en: 'apology', base: '사과', state: 'learning' } },
+    alts: [{ sentenceId: 'v2', ko: '사과', sense: 'apology' }] } };
+  Object.assign(S, { queue: [old, variant], history: [], events: [], ops: [] });
+  const next = nextSentence(variant);
+  assert.equal(next.prompt.sentenceId, 'v2');
+  assert.equal(next.prompt.sense, 'apology');
+  assert.equal(nextSentence(old).prompt.sense, undefined);
+  setWordState(key, 'known');
+  assert.equal(S.queue[1].prompt.words[key].state, 'known');
+  assert.equal(S.queue[1].prompt.words[key].base, '사과');
+  assert.equal(S.queue[0].prompt.words['사과'].state, 'learning', 'the base word is a different word');
 });

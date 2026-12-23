@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
+import io.github.alexknight0.koreansrs.model.baseOf
 import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Overview
 import io.github.alexknight0.koreansrs.model.SentenceWords
@@ -419,7 +420,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         interacted = true
         session.lastUndone?.let { h ->
             redo.add(h)
-            undoBanner = "Undid ${h.card.lemma}${when (h.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}"
+            undoBanner = "Undid ${baseOf(h.card.lemma)}${when (h.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}"
         }
         changed()
         showCurrent()
@@ -431,7 +432,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val h = redo.removeLastOrNull() ?: return
         val card = session.state.queue.firstOrNull { it.id == h.card.id } ?: h.card
         session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId, ms = h.ms)
-        undoBanner = redo.lastOrNull()?.let { p -> "Undid ${p.card.lemma}${when (p.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}" }
+        undoBanner = redo.lastOrNull()?.let { p -> "Undid ${baseOf(p.card.lemma)}${when (p.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}" }
         interacted = true
         changed()
         showCurrent()

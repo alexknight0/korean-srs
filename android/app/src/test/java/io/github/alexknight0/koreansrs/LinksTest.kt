@@ -13,5 +13,7 @@ class LinksTest {
         // spaces, ^ and - are not part of a dictionary key
         assertEquals(dictLink("조심하다"), dictLink("조심 하다"))
         assertEquals(dictLink("가"), dictLink("-가"))
+        // a variant key links to its word
+        assertEquals(dictLink("사과"), dictLink("사과#kr15830.1"))
     }
 }

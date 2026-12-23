@@ -305,7 +305,8 @@ function renderListening(card, area, dock) {
     dock.append(el("button", { id: "show", type: "button", class: "primary", onclick: showAnswer, text: "Show answer" }));
   } else {
     area.append(el("div", { class: "ans-card" }, el("div", { class: "lbl", text: "KOREAN" }), koBig(p), el("div", { class: "lbl", text: "ENGLISH" }), el("div", { class: "en-line", id: "ans-en", text: p.en })),
-      el("div", { class: "word-box" }, el("div", { class: "lbl", text: "WORD" }), el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` })));
+      el("div", { class: "word-box" }, el("div", { class: "lbl", text: "WORD" }), el("div", { class: "en-line", id: "ans-word", text: `${baseOf(p.lemma)} · ${p.word}` }),
+        p.sense ? el("div", { class: "muted", id: "ans-sense", text: `Meaning here: ${p.sense}` }) : null));
     if (p.sentenceId) area.append(el("button", { type: "button", id: "ask-sentence", class: "ask-sentence", onclick: () => openChat(null), text: "✦ Ask about the whole sentence" }));
     if (p.origin) area.append(originView(p.origin));
     dock.append(el("button", { id: "hide", type: "button", class: "hide-btn", title: "Hide the sentence again (key h)", onclick: hideAnswer, text: "Hide sentence" }), ratingRow(card, null));
@@ -363,7 +364,9 @@ function positionPopup() {
 
 // Links into Alex's dictionary site (the same ones the Smarter Subtitles extension uses).
 const DICT_URL = "https://alexknight0.github.io/korean-dict/";
-const dictLink = (lemma) => `${DICT_URL}#w=${encodeURIComponent(lemma.normalize("NFC").replace(/[\s^-]/g, ""))}`;
+/** A word's real spelling: a variant (one meaning of a word, learned on its own) is keyed "<word>#<sense>". */
+const baseOf = (lemma) => String(lemma ?? "").split("#")[0];
+const dictLink = (lemma) => `${DICT_URL}#w=${encodeURIComponent(baseOf(lemma).normalize("NFC").replace(/[\s^-]/g, ""))}`;
 const hanjaLink = (c) => `${DICT_URL}#h=${encodeURIComponent(c)}`;
 const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: "_blank", rel: "noopener", title, text });
 
@@ -414,8 +417,10 @@ function renderPopup() {
   // Fixed at the top: the word and the Dictionary link (the sentence stays visible above the card). Only the meanings
   // scroll. Fixed at the bottom: the state buttons, Ask AI and notes.
   const head = el("div", { class: "wc-head" },
-    el("div", { class: "wc-lemma", text: popup.lemma }),
-    extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`));
+    el("div", { class: "wc-title" },
+      el("div", { class: "wc-lemma", text: baseOf(popup.lemma) }),
+      info.base && info.en ? el("div", { class: "muted wc-sense", text: `separate meaning: ${info.en}` }) : null),
+    extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${baseOf(popup.lemma)} in the dictionary`));
   const body = el("div", { class: "wc-body" }, ...[
     meaningsView(info),
     ...((info.meanings ?? []).length ? [] : (info.hanja ?? []).map(hanjaView)), // with a meaning list the hanja are inside the meanings
@@ -759,8 +764,8 @@ async function onWordAction(type) {
   const card = R.card;
   if (!card) return;
   const ok = await confirmDialog(type === "known"
-    ? `Mark ${card.lemma} as known? Both its cards are removed from your reviews.`
-    : `Suspend ${card.lemma}? It stops appearing and is marked ignored.`);
+    ? `Mark ${baseOf(card.lemma)} as known? Both its cards are removed from your reviews.`
+    : `Suspend ${baseOf(card.lemma)}? It stops appearing and is marked ignored.`);
   if (!ok || R.card !== card) return;
   off.wordAction(card.lemma, type);
   showCurrent();
@@ -967,7 +972,7 @@ async function renderWords() {
           li.querySelector(".word-actions").hidden = !open;
         } },
           el("span", { class: "word-top" },
-            el("span", { class: "word-lemma", text: w.lemma }),
+            el("span", { class: "word-lemma", text: w.base ?? w.lemma }),
             el("span", { class: "muted word-en", text: w.english }),
             el("span", { class: "word-n", title: "sentences with audio", text: `${w.sentences.servable} sent.` })),
           w.cards.length ? el("span", { class: "word-cards" }, w.cards.map((c) =>
@@ -975,6 +980,7 @@ async function renderWords() {
               el("b", { text: c.kind === "spelling" ? "S" : "L" }), " ",
               el("span", { class: CARD_CLASS[c.state], text: CARD_STATES[c.state] }),
               c.due != null ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
+          w.base ? el("span", { class: "muted word-sense", text: `separate meaning: ${w.sense_gloss ?? w.english}` }) : null,
           eta ? el("span", { class: "muted word-eta", text: eta }) : null,
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
           issue ? el("span", { class: "word-issue", text: issue }) : null),
@@ -1280,12 +1286,12 @@ function drawStats(box, s) {
     })),
     el("h3", { text: "Most often Again (30 days)" }),
     s.most_again.length
-      ? el("ul", { class: "list", id: "most-again" }, s.most_again.map((w) => el("li", {}, el("span", { text: w.lemma }), el("span", { class: "muted", text: w.english }),
+      ? el("ul", { class: "list", id: "most-again" }, s.most_again.map((w) => el("li", {}, el("span", { text: baseOf(w.lemma) }), el("span", { class: "muted", text: w.english }),
         el("span", { class: "muted again-n", text: `${w.again}× (spelling ${w.spelling}, listening ${w.listening})` }))))
       : el("p", { class: "muted", text: "No Again answers in the last 30 days." }),
     el("h3", { text: "Sentences ready for learning words" }),
     s.sentence_pool.length
-      ? el("ul", { class: "list", id: "pool" }, s.sentence_pool.map((p) => el("li", {}, el("span", { text: p.lemma }), el("span", { class: "muted", text: `${p.sentences}` }))))
+      ? el("ul", { class: "list", id: "pool" }, s.sentence_pool.map((p) => el("li", {}, el("span", { text: baseOf(p.lemma) }), el("span", { class: "muted", text: `${p.sentences}` }))))
       : el("p", { class: "muted", text: "No learning words have sentences yet." }),
   );
   box.replaceChildren(...parts);

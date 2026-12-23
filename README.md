@@ -174,6 +174,21 @@ Decisions:
 * **Offline**: changes need the server; offline the buttons are disabled with "Connect to change" and nothing is changed or queued. Already saved cards show the data they were fetched with, recoloured after any change made on the device.
 * **Server writes**: the route writes to the vocab API only when `VOCAB_WRITE=on`; tests use the fake vocab API in `server/test/fixture.mjs` only.
 
+## Word senses and variants
+
+A word can be studied by one specific meaning. Decisions:
+
+* **D1, identity in the vocab API.** Table `variants`, primary key `(lang, lemma, sense)`, with `sense` = `kr<entryId>.<n>` (기초사전), `od<target>` (우리말샘) or `c<base36 fnv1a>` (custom meaning). Routes `GET/PUT/DELETE /variants`. Variants are not in `/words`, `/effective` or `/export`, so the Smarter Subtitles extension is unaffected.
+* **D2, identity in Malmun.** A variant is a word of its own keyed `<base>#<sense>` (e.g. `사과#kr15830.1`) in every table and card id (`<key>:<kind>`, split at the last `:`). Its reviews never touch the base word. The real Korean word is `baseOf(key)` (the part before `#`).
+* **D3, spread rule.** An ordinary dictionary-derived word (no note, not a phrase, not Gemini-glossed) with 2 or more distinct glossed senses (at most 4, dictionary order) has its sentences spread over them, least-covered sense first. Its spelling prompt English becomes the glosses joined with `; `.
+* **D4, keeping a variant's sentences on its sense.** The prompt names the sense and the other senses to avoid; each candidate reports the sense number (gate 1) and one batched Gemini call per round re-checks every sentence (gate 2). Both must say the variant's sense.
+* **D5, hints.** A variant's spelling card shows its gloss; the answer is the base word. A word and its variants share one spelling, so they are never each other's rivals.
+* **D6, other rules.** Variant status writes go to `PUT /variants/<base>/<sense>`. A variant deleted in the API suspends its word (`variant removed`) and returns if the key returns. Clients strip `#...` for the dictionary link and show the base word with "separate meaning: <gloss>". Listening answers show "Meaning here: <sense>" when the prompt has `sense`.
+
+Clients (website and Android): the Words row shows the base word, the gloss and a "separate meaning: ..." line; the answer panel shows "Meaning here: ..."; the popup title is the base word with the meaning and its dictionary link has no `#sense`. The new fields are optional with defaults, so old saved cards and old Workers still load (tests: `docs/test/offline.test.mjs`, `ApiContractTest`).
+
+Tests: `./scripts/test-all.sh`. A variant is created in the vocab API only by korean-dict (its entry page) or by hand; the tests use fake APIs and never touch the real account.
+
 ## Operations
 
 * **Generate sentences**: `cd tools && node generate.mjs --all-learning` (or `--words 삽,숯`, `--per-word 12`,

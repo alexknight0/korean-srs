@@ -88,7 +88,12 @@ data class WordInfo(
     /** The dictionary's meanings as one list (like the Smarter Subtitles popup); empty on older sentences. */
     val meanings: List<Meaning> = emptyList(),
     val state: String = "unknown",
+    /** Set for a variant (one meaning of a word learned on its own): the real word; [en] is then that meaning. Absent on older sentences. */
+    val base: String? = null,
 )
+
+/** The real word of a key: a variant (one meaning of a word, learned separately) is keyed "<word>#<sense>". */
+fun baseOf(lemma: String): String = lemma.substringBefore('#')
 
 /** One dictionary meaning: [g] gloss, [p] part of speech, [d] English definitions, [h] the homonym's hanja (or loanword origin). */
 @Serializable
@@ -122,6 +127,8 @@ data class Prompt(
     val en: String? = null,
     val lemma: String? = null,
     val word: String? = null,
+    /** Listening: the meaning of the word in this sentence (variants and words with several meanings); absent on old batches. */
+    val sense: String? = null,
     /** Listening only, absent on old batches: tappable words of [ko] and their info by lemma. */
     val segs: List<Seg> = emptyList(),
     val words: Map<String, WordInfo> = emptyMap(),
@@ -403,6 +410,9 @@ data class WordRow(
     @SerialName("eta_days") val etaDays: Int? = null,
     /** Stage of this word in the newest generation run; absent on an older Worker. */
     val gen: GenStage? = null,
+    /** A variant (one meaning learned on its own) has `lemma` = "<word>#<sense>", the real word here and its meaning in [senseGloss]. Absent on an older Worker. */
+    val base: String? = null,
+    @SerialName("sense_gloss") val senseGloss: String? = null,
 )
 
 /** `gen` of a Words row: stage is queued | sentences | audio | uploading | done | failed. */

@@ -100,6 +100,20 @@ class ApiContractTest {
     }
 
     @Test
+    fun variantFieldsParseAndOldDataWithoutThemStillLoads() {
+        val key = "사과#kr15830.1"
+        val page = MalmunJson.decodeFromString<WordsPage>("""{"next":[{"lemma":"$key","english":"apology","base":"사과","sense_gloss":"apology","cards":[]},{"lemma":"사과","english":"apple"}]}""")
+        assertEquals("사과", page.next[0].base); assertEquals("apology", page.next[0].senseGloss)
+        assertNull(page.next[1].base); assertNull(page.next[1].senseGloss)
+        val p = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.Prompt>(
+            """{"ko":"사과","lemma":"$key","sense":"apology","segs":[[0,2,"$key"]],"words":{"$key":{"en":"apology","base":"사과","state":"learning"}},"alts":[{"ko":"x","sense":"apology"}]}""")
+        assertEquals("apology", p.sense); assertEquals("사과", p.words[key]?.base); assertEquals("apology", p.alts[0].sense)
+        val old = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.Prompt>("""{"ko":"사과","lemma":"사과","words":{"사과":{"en":"apple"}}}""")
+        assertNull(old.sense); assertNull(old.words["사과"]?.base)
+        assertEquals("사과", io.github.alexknight0.koreansrs.model.baseOf(key)); assertEquals("사과", io.github.alexknight0.koreansrs.model.baseOf("사과"))
+    }
+
+    @Test
     fun retentionTextRoundsAndShowsADashWithoutReviews() {
         assertEquals("75%", io.github.alexknight0.koreansrs.ui.retentionText(io.github.alexknight0.koreansrs.model.Retention(4, 3, 0.75)))
         assertEquals("–", io.github.alexknight0.koreansrs.ui.retentionText(io.github.alexknight0.koreansrs.model.Retention()))
