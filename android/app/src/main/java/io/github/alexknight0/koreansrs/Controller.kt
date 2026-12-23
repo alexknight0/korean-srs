@@ -887,6 +887,25 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Words page filter: the chosen segment (null = all), the search text and the opened rows. They live here so the 4 s refresh and recomposition keep them. */
+    var wordsSegment by mutableStateOf<String?>(null)
+        private set
+    var wordsQuery by mutableStateOf("")
+        private set
+    var wordsOpen by mutableStateOf<Set<String>>(emptySet())
+        private set
+    /** A word the list should scroll to (set by a tap on a variant / base link). */
+    var wordsJump by mutableStateOf<String?>(null)
+        private set
+
+    /** Tapping a slice, legend entry or chip: picks that segment, or clears it when it is already picked. Clears the search. */
+    fun pickSegment(seg: String?) { wordsSegment = if (seg == null || seg == wordsSegment) null else seg; wordsQuery = "" }
+    fun searchWords(q: String) { wordsQuery = q }
+    fun toggleWordOpen(lemma: String) { wordsOpen = if (lemma in wordsOpen) wordsOpen - lemma else wordsOpen + lemma }
+    /** Clears the chip and search, opens the word's row and asks the list to scroll to it. */
+    fun jumpToWord(lemma: String) { wordsSegment = null; wordsQuery = ""; wordsOpen = wordsOpen + lemma; wordsJump = lemma }
+    fun clearWordsJump() { wordsJump = null }
+
     /** The delete confirm on screen: what the server says would be lost, or null. */
     var deleteAsk by mutableStateOf<DeleteInfo?>(null)
         private set

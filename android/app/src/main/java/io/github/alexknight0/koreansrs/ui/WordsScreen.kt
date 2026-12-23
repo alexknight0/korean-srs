@@ -1,6 +1,23 @@
 package io.github.alexknight0.koreansrs.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,10 +44,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import io.github.alexknight0.koreansrs.model.SyncInfo
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -110,17 +123,16 @@ fun deleteLines(info: DeleteInfo): List<String> {
     }
 }
 
-/** Words the vocab API has as learning, in four groups. Tap a word for Move to front / Suspend. */
+/** Words the vocab API has as learning: a donut and chips on top, a search box, one compact list. Tap a word for its detail. */
 @Composable
 fun WordsScreen(c: Controller) {
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
         BackRow(c, "Words")
         c.wordsNote?.let { Text(it, Modifier.padding(horizontal = 16.dp).testTag("words-note"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         when (val w = c.words) {
             Loaded.Loading -> Text("Loading…", Modifier.padding(16.dp))
             is Loaded.Failed -> Text(w.message, Modifier.padding(16.dp).testTag("words-error"), color = MaterialTheme.colorScheme.error)
-            is Loaded.Ok -> WordsBody(c, w.value, open) { open = if (open == it) null else it }
+            is Loaded.Ok -> WordsBody(c, w.value)
         }
     }
     c.deleteAsk?.let { info ->
@@ -136,29 +148,142 @@ fun WordsScreen(c: Controller) {
     }
 }
 
+/** The short text at the end of a row: the nearest due ("3d", "now"), the queue place or a reason. */
+fun shortWhere(w: WordRow, now: Long): String {
+    if (w.issue == "suspended") return "paused"
+    val due = w.cards.filter { it.state != 0 }.mapNotNull { it.due }
+    if (due.isNotEmpty()) {
+        val ms = due.min() - now
+        return when {
+            ms <= 0 -> "now"
+            ms < 3_600_000 -> "${maxOf(1, (ms + 30_000) / 60_000)}m"
+            ms < 86_400_000 -> "${(ms + 1_800_000) / 3_600_000}h"
+            else -> "${(ms + 43_200_000) / 86_400_000}d"
+        }
+    }
+    if (w.issue == "no_cards") return "no cards"
+    return w.queuePosition?.let { "#$it" } ?: ""
+}
+
 @Composable
-private fun WordsBody(c: Controller, p: WordsPage, open: String?, toggle: (String) -> Unit) {
-    val sections = listOf(
-        Triple("Studying now", p.studying, "Cards started: each card's state and when it is next due."),
-        Triple("Up next", p.next, "Waiting for a new-card slot (${p.newLeft} left today, ${p.newPerDay} a day). The day is an estimate."),
-        Triple("Waiting for sentences", p.waiting, "No cards or no sentences yet."),
-        Triple("Problems", p.problems, "Suspended, or sentences failed / too few."),
-    )
+private fun WordsBody(c: Controller, p: WordsPage) {
+    val dark = isSystemInDarkTheme()
+    val counts = segmentCounts(p)
+    val searching = c.wordsQuery.isNotBlank()
+    val rows = filterRows(p, c.wordsSegment, c.wordsQuery)
+    val listState = rememberLazyListState()
     // Auto refresh while a run is running; this screen leaves the composition when the user goes elsewhere, which stops it.
     val running = p.sync?.running == true
     LaunchedEffect(running) { while (running) { delay(4000); c.loadWords() } }
-    LazyColumn(Modifier.fillMaxSize().testTag("words-list"), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        p.sync?.let { s -> item(key = "run") { RunPanel(c, s, p.now) } }
-        item { Text("${p.counts.learningInVocab} words are marked learning.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        for ((title, list, sub) in sections) {
-            item(key = "h-$title") {
-                Column(Modifier.padding(top = 8.dp).testTag("words-h-$title")) {
-                    Text("$title (${list.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (list.isEmpty()) Text("None.", style = MaterialTheme.typography.bodySmall)
+    val jump = c.wordsJump
+    LaunchedEffect(jump, rows.size) {
+        if (jump == null) return@LaunchedEffect
+        val i = rows.indexOfFirst { it.row.lemma == jump }
+        if (i >= 0) { listState.animateScrollToItem(i + 1); c.clearWordsJump() }
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag("words-list"), state = listState,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        item(key = "top") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${p.counts.learningInVocab} learning in your vocab · ${p.newLeft} new cards left today", Modifier.testTag("words-summary"),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                p.sync?.let { s -> RunPanel(c, s, p.now) }
+                WordsSummary(c, counts, dark)
+                WordsChips(c, counts, searching, dark)
+                OutlinedTextField(
+                    value = c.wordsQuery, onValueChange = { c.searchWords(it) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("words-search"),
+                    placeholder = { Text("Search a word, meaning or English") },
+                    trailingIcon = { if (c.wordsQuery.isNotEmpty()) TextButton({ c.searchWords("") }, Modifier.testTag("words-search-clear")) { Text("✕") } },
+                    shape = RoundedCornerShape(14.dp),
+                )
+                val seg = c.wordsSegment
+                Text(
+                    when { searching -> "${rows.size} ${if (rows.size == 1) "match" else "matches"} for “${c.wordsQuery.trim()}”"; seg != null -> "${rows.size} ${segmentLabel(seg).lowercase()}"; else -> "${rows.size} words" },
+                    Modifier.testTag("words-count"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (rows.isEmpty()) item(key = "empty") {
+            Text(if (searching) "No word matches “${c.wordsQuery.trim()}”. It may not be learning in your vocab yet." else "Nothing here.", Modifier.padding(8.dp).testTag("words-empty"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(rows, key = { it.row.lemma }) { e -> WordItem(c, p, e, p.now, e.row.lemma in c.wordsOpen, searching) { c.toggleWordOpen(e.row.lemma) } }
+    }
+}
+
+/** The donut (tap a slice to filter) with its legend (tap an entry to filter). */
+@Composable
+private fun WordsSummary(c: Controller, counts: Map<String, Int>, dark: Boolean) {
+    val total = counts.getValue("total")
+    val sel = c.wordsSegment.takeIf { c.wordsQuery.isBlank() }
+    val arcs = donutArcs(WORD_SEGMENTS.map { it.id to counts.getValue(it.id) })
+    val track = Pal.line
+    val ink = MaterialTheme.colorScheme.onSurface
+    val sub = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().cardLook(Pal, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(Modifier.size(124.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize().testTag("words-donut").pointerInput(arcs) {
+                detectTapGestures { pos ->
+                    val cx = size.width / 2f; val cy = size.height / 2f
+                    val dx = pos.x - cx; val dy = pos.y - cy
+                    val dist = Math.hypot(dx.toDouble(), dy.toDouble())
+                    if (dist < size.width * 0.5 * 0.42 || dist > size.width * 0.5 * 1.05) return@detectTapGestures
+                    arcAt(arcs, Math.atan2(dx.toDouble(), -dy.toDouble()))?.let { c.pickSegment(it) }
+                }
+            }) {
+                val stroke = 20.dp.toPx()
+                val d = size.minDimension - stroke
+                val tl = Offset(stroke / 2, stroke / 2)
+                if (arcs.isEmpty()) drawArc(track, 0f, 360f, false, tl, Size(d, d), style = Stroke(stroke))
+                for (a in arcs) {
+                    val gap = if (arcs.size > 1) 1.5f else 0f
+                    val start = -90f + Math.toDegrees(a.start).toFloat() + gap / 2
+                    val sweep = (Math.toDegrees(a.end - a.start).toFloat() - gap).coerceAtLeast(0.5f)
+                    val col = SegColors.of(a.seg, dark).copy(alpha = if (sel != null && sel != a.seg) 0.28f else 1f)
+                    drawArc(col, start, sweep, false, tl, Size(d, d), style = Stroke(stroke, cap = StrokeCap.Butt))
                 }
             }
-            items(list, key = { "$title-${it.lemma}" }) { w -> WordItem(c, w, p.now, open == w.lemma) { toggle(w.lemma) } }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("${sel?.let { counts.getValue(it) } ?: total}", Modifier.testTag("words-donut-total"), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = ink)
+                Text(sel?.let { segmentLabel(it).lowercase() } ?: "words", fontSize = 11.sp, color = sub)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (sg in WORD_SEGMENTS) {
+                val on = sel == sg.id
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) Pal.a2.copy(alpha = 0.22f) else Color.Transparent)
+                        .clickable { c.pickSegment(sg.id) }.padding(horizontal = 6.dp, vertical = 5.dp).testTag("words-legend-${sg.id}"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(SegColors.of(sg.id, dark)))
+                    Text(sg.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text("${counts.getValue(sg.id)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+/** Filter chips in one scrolling row: All plus a chip per segment ("Not new yet" = learning in the vocab but waiting for cards or sentences). */
+@Composable
+private fun WordsChips(c: Controller, counts: Map<String, Int>, searching: Boolean, dark: Boolean) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((id, label) in listOf("all" to "All") + WORD_SEGMENTS.map { it.id to it.label }) {
+            val on = !searching && (if (id == "all") c.wordsSegment == null else c.wordsSegment == id)
+            val shape = RoundedCornerShape(50)
+            Row(
+                Modifier.clip(shape).background(if (on) Pal.a2.copy(alpha = 0.25f) else Color.Transparent).border(1.dp, if (on) Pal.accentText else Pal.line, shape)
+                    .clickable { if (id == "all") c.pickSegment(null) else c.pickSegment(id) }.padding(horizontal = 12.dp, vertical = 6.dp).testTag("words-chip-$id"),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (id != "all") Box(Modifier.size(8.dp).clip(CircleShape).background(SegColors.of(id, dark)))
+                Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Text("${counts.getValue(if (id == "all") "total" else id)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -194,7 +319,16 @@ private fun RunPanel(c: Controller, s: SyncInfo, now: Long) {
 }
 
 @Composable
-private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, onTap: () -> Unit) {
+private fun CardBadge(card: WordCard, dark: Boolean) {
+    val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
+    val short = when (card.state) { 1 -> " Lrn"; 2 -> " Rev"; 3 -> " Rel"; else -> "" }
+    Text("${if (card.kind == "spelling") "S" else "L"}$short", Modifier.border(1.dp, col, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+        color = col, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+}
+
+@Composable
+private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expanded: Boolean, searching: Boolean, onTap: () -> Unit) {
+    val w = e.row
     val dark = isSystemInDarkTheme()
     val busy = c.wordBusy == w.lemma
     Card(
@@ -203,25 +337,39 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
         colors = CardDefaults.cardColors(containerColor = Pal.card),
         border = androidx.compose.foundation.BorderStroke(1.dp, Pal.line),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(w.base ?: w.lemma, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                if (w.english.isNotBlank()) Text(w.english, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(SegColors.of(e.segment, dark)))
+                Text(w.base ?: w.lemma, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                val en = if (w.base != null) "(${w.senseGloss ?: w.english})" else w.english
+                Text(en, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                for (card in w.cards) CardBadge(card, dark)
+                Text(shortWhere(w, now), Modifier.widthIn(min = 28.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
-            Text(sentenceText(w), style = MaterialTheme.typography.bodySmall)
-            if (w.base != null) Text("separate meaning: ${w.senseGloss ?: w.english}", Modifier.testTag("word-sense-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            for (card in w.cards) {
-                val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${kindLabel(card.kind)}:", style = MaterialTheme.typography.bodyMedium)
-                    Text(cardStateLabel(card.state), color = col, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("· ${dueText(card, now)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            w.gen?.let { g -> Text(genText(g), Modifier.testTag("word-gen-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = if (g.stage == "failed") MaterialTheme.colorScheme.error else Pal.accentText) }
-            queueText(w).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = CountColors.new(dark)) }
-            issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            if (searching) Text(whereText(e, now), Modifier.padding(start = 15.dp).testTag("word-where-${w.lemma}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (expanded) {
+                Column(Modifier.padding(start = 15.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (w.base != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("separate meaning of", Modifier.testTag("word-sense-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(w.base, Modifier.clickable { c.jumpToWord(w.base) }.testTag("word-base-link-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = Pal.accentText, fontWeight = FontWeight.Bold)
+                            Text(": ${w.senseGloss ?: w.english}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Text(sentenceText(w), style = MaterialTheme.typography.bodySmall)
+                    for (card in w.cards) {
+                        val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${kindLabel(card.kind)}:", style = MaterialTheme.typography.bodyMedium)
+                            Text(cardStateLabel(card.state), color = col, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                            Text("· ${dueText(card, now)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    w.gen?.let { g -> Text(genText(g), Modifier.testTag("word-gen-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = if (g.stage == "failed") MaterialTheme.colorScheme.error else Pal.accentText) }
+                    queueText(w).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = CountColors.new(dark)) }
+                    issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                    SensesBlock(c, p, w)
+                }
                 val suspended = w.state == "suspended"
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (w.inMalmun && !suspended) Button({ c.wordFront(w.lemma) }, Modifier.weight(1f).testTag("word-front"), enabled = !busy) { Text("Move to front") }
@@ -235,6 +383,25 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
                 }
                 if (offline) Text("Deleting needs a connection.", Modifier.testTag("word-delete-offline"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/** Small "Senses" block of a word's detail: sentences per sense of a spread word, or the separate meanings (variants) of a base word. */
+@Composable
+private fun SensesBlock(c: Controller, p: WordsPage, w: WordRow) {
+    val variants = if (w.base == null) (p.studying + p.next + p.waiting + p.problems).filter { it.base == w.lemma } else emptyList()
+    if (w.senses == null && variants.isEmpty()) return
+    Column(Modifier.testTag("word-senses"), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text("SENSES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        w.senses?.let { s ->
+            for (i in s.items) Text("${i.gloss}: ${i.n} ${if (i.n == 1) "sentence" else "sentences"}, ${i.audio} with audio", Modifier.testTag("word-sense-${i.gloss}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (s.unassigned.n > 0) Text("unassigned (older sentences): ${s.unassigned.n}, ${s.unassigned.audio} with audio", Modifier.testTag("word-sense-unassigned"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        for (v in variants) {
+            val gloss = v.senseGloss ?: v.english
+            val cards = v.cards.joinToString(", ") { "${if (it.kind == "spelling") "S" else "L"} ${cardStateLabel(it.state)}" }.ifEmpty { "no cards" }
+            Text("separate: $gloss · $cards · ${v.sentences.servable} sent.", Modifier.clickable { c.jumpToWord(v.lemma) }.testTag("word-sense-$gloss"), style = MaterialTheme.typography.bodySmall, color = Pal.accentText)
         }
     }
 }

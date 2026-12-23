@@ -104,3 +104,15 @@ object WordColors {
     fun unknown(dark: Boolean) = if (dark) Color(0xFFFFD65C) else Color(0xFF9A6B00)
     fun learning(dark: Boolean) = if (dark) Color(0xFF7EE2B8) else Color(0xFF0B7A55)
 }
+
+/** Colours of the Words page segments (donut slices, legend, chips, row dots); the same hues as the website. */
+object SegColors {
+    fun of(id: String, dark: Boolean): Color = when (id) {
+        "learning" -> CountColors.learning(dark)
+        "review" -> CountColors.review(dark)
+        "next" -> CountColors.new(dark)
+        "waiting" -> if (dark) Color(0xFFE6C670) else Color(0xFFC99A2E)
+        "problems" -> if (dark) Color(0xFFD79BC8) else Color(0xFF9A4F8C)
+        else -> if (dark) Color(0xFF7B808A) else Color(0xFF8B909A)
+    }
+}
