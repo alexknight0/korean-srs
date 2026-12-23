@@ -6,6 +6,7 @@
 //   node sync-learning.mjs [--max 20] [--dry-run]
 //
 // Newest marks first, at most --max new words a run (sentence generation costs a little). English prompt: the
+// note you gave the word in the vocab API (korean-dict asks for one when you add a word it doesn't have), else the
 // dictionary's meaning (tools/dict.mjs), else a short one from Gemini (phrases such as 자체 휴강). Hanja origin lines
 // as on the Anki cards when the word has one clear hanja spelling. Reads the vocab API through Malmun's Worker
 // (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it.
@@ -41,11 +42,16 @@ async function call(url, tok, init = {}) {
 console.log(new Date().toISOString(), 'sync-learning');
 const [snap, pool] = await Promise.all([call(`${BASE}/admin/vocab-snapshot`, token), call(`${BASE}/admin/pool`, token)]);
 const inMalmun = new Set(pool.words.map((w) => w.lemma));
-// When each word was marked (newest first); the snapshot alone has no times.
+// When each word was marked (newest first); the snapshot alone has no times. Also the user's own note on a word
+// (vocab API `note`, written by korean-dict's "Add word / phrase"): what it means, e.g. 텅장 "empty bank account, slang".
 const markedAt = new Map();
+const noteOf = new Map();
 for (let since = '', page = 0; page < 50; page++) {
   const d = await call(`${VOCAB}/words?lang=ko&since=${encodeURIComponent(since)}`, vtoken);
-  for (const w of d.words || []) markedAt.set(w.lemma, w.updated_at ?? 0);
+  for (const w of d.words || []) {
+    markedAt.set(w.lemma, w.updated_at ?? 0);
+    if (w.note) noteOf.set(w.lemma, w.note); else noteOf.delete(w.lemma);
+  }
   if (!d.more || !(d.words || []).length) break;
   since = d.cursor;
 }
@@ -57,8 +63,10 @@ const dict = openDict();
 const words = [];
 for (const lemma of todo) {
   if (words.length >= max) break;
-  let english = await dict.gloss(lemma);
-  let via = 'dictionary';
+  // Your own note first (you wrote it knowing what you meant: slang the dictionary lacks isn't a typo for a word it has),
+  // then the dictionary, then Gemini.
+  let english = noteOf.get(lemma) || await dict.gloss(lemma);
+  let via = noteOf.has(lemma) ? 'your note' : 'dictionary';
   if (!english) {
     english = opt['dry-run'] ? '' : await englishFor(lemma).catch((e) => { console.error(`  ${lemma}: Gemini ${e.message}`); return ''; });
     via = 'Gemini';
