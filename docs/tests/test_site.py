@@ -569,6 +569,14 @@ def test_words_page(browser, base, info, admin, errors):
                          fake_word("책상", "desk", [("spelling", 0, None), ("listening", 0, None)], servable=1, issue="few_sentences", pos=16, eta=3, eta_day="2026-12-27"),
                          fake_word("의자", "chair", [("spelling", 2, now + 86400e3), ("listening", 2, now + 86400e3)], state="suspended", reason="ignored", issue="suspended")]}
     cors = {"Access-Control-Allow-Origin": "*"}
+    run = {"id": "r1", "source": "cloud", "state": "running", "started_at": now - 95_000, "updated_at": now - 3000, "finished_at": None, "planned": 5, "done": 2,
+           "run_url": "https://github.com/alexknight0/korean-srs/actions/runs/1", "error": None}
+    fake["sync"] = {"run": run, "running": True, "can_dispatch": True}
+    gens = {"배": {"stage": "sentences", "n": 8, "total": 15, "reason": None}, "달": {"stage": "queued", "n": None, "total": None, "reason": None},
+            "별": {"stage": "failed", "n": None, "total": None, "reason": "Kiwi never reads the word"}, "삽": {"stage": "audio", "n": 12, "total": 15, "reason": None},
+            "파다": {"stage": "uploading", "n": None, "total": None, "reason": None}, "고르다": {"stage": "done", "n": None, "total": None, "reason": None}}
+    for g in ("studying", "next", "waiting", "problems"):
+        for w in fake[g]: w["gen"] = gens.get(w["lemma"])
     for label, vp, scheme in (("phone", {"width": 390, "height": 844}, "dark"), ("desktop", {"width": 1280, "height": 800}, "dark"), ("phone-light", {"width": 390, "height": 844}, "light")):
         ctx = new_context(browser, base, info, viewport=vp)
         page = ctx.new_page()
@@ -594,6 +602,16 @@ def test_words_page(browser, base, info, admin, errors):
               and "#14 · about Sun, 27 Dec" in page.inner_text('.word-row[data-lemma="배"]'), "up next rows show place and day")
         check("Not in Malmun yet" in page.inner_text('.word-row[data-lemma="달"]') and "Sentences failed" in page.inner_text('.word-row[data-lemma="별"]')
               and "Suspended (ignored)" in page.inner_text('.word-row[data-lemma="의자"]'), "waiting and problem rows show their issue")
+        panel = page.inner_text("#words-run")
+        check("Running" in panel and "Cloud" in panel and "2/5 words" in panel and page.get_attribute("#words-run .words-run-log", "href").endswith("/runs/1")
+              and page.get_attribute("#words-run .words-run-log", "rel") == "noopener", f"run panel shows state, source, progress and the log link: {panel!r}")
+        check(page.is_disabled("#words-run-now"), "Run now is disabled while a run is running")
+        stages = {l: page.inner_text(f'.word-row[data-lemma="{l}"] .word-gen') for l in gens}
+        check(stages == {"배": "Writing sentences 8/15", "달": "Queued", "별": "Failed: Kiwi never reads the word", "삽": "Making audio 12/15", "파다": "Uploading", "고르다": "Done"},
+              f"stage lines {stages}")
+        check(page.locator(".word-gen").count() == 6, "only words with a stage get a stage line")
+        if label == "phone":
+            page.screenshot(path=f"{shots}/words-run-web-dark.png")
         check(page.is_hidden('.word-row[data-lemma="고르다"] .word-actions'), "actions are hidden until a row is tapped")
         page.click('.word-row[data-lemma="고르다"] .word-main')
         check(page.is_visible('.word-row[data-lemma="고르다"] .word-front') and page.is_visible('.word-row[data-lemma="고르다"] .word-suspend'), "tapping an up-next row shows Move to front and Suspend")
@@ -618,6 +636,62 @@ def test_words_page(browser, base, info, admin, errors):
             check("last copy" in page.inner_text("#words-note") and page.locator(".word-row").count() == 9, "offline shows the last copy with a note")
             page.screenshot(path=f"{shots}/words-web-offline.png")
         ctx.close()
+    # polling while running, Run now when idle, old Worker without `sync`
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    calls = {"get": 0, "post": 0}
+    mode = {"running": True, "old": False, "status": 200}
+    def handle(r):
+        if r.request.method == "POST":
+            if not r.request.url.endswith("/sync/run"): return r.fallback()
+            calls["post"] += 1
+            return r.fulfill(status=mode["status"], content_type="application/json", body=json.dumps({"dispatched": True} if mode["status"] == 200 else {"error": "dispatch not configured"}), headers=cors)
+        if r.request.method == "OPTIONS":
+            return r.fulfill(status=204, headers={**cors, "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*"})
+        calls["get"] += 1
+        d = json.loads(json.dumps(fake))
+        if mode["old"]:
+            d.pop("sync")
+            for g in ("studying", "next", "waiting", "problems"):
+                for w in d[g]: w.pop("gen")
+        else:
+            d["sync"]["running"] = mode["running"]; d["sync"]["run"]["state"] = "running" if mode["running"] else "done"
+        r.fulfill(status=200, content_type="application/json", body=json.dumps(d), headers=cors)
+    page.route("**/sync/run", handle)
+    page.route("**/words", handle)
+    page.goto(base + "#words")
+    page.wait_for_selector("#words-run")
+    first = calls["get"]
+    page.wait_for_timeout(4800)
+    check(calls["get"] > first, f"the Words page re-fetches /words while a run is running ({first} -> {calls['get']})")
+    mode["running"] = False
+    page.wait_for_timeout(4800)
+    check("Done" in page.inner_text("#words-run-state") and page.is_enabled("#words-run-now"), "when the run finishes the panel says Done and Run now is enabled")
+    settled = calls["get"]
+    page.wait_for_timeout(4800)
+    check(calls["get"] == settled, "polling stops when no run is running")
+    mode["status"] = 503
+    page.click("#words-run-now")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Not set up yet')")
+    mode["status"] = 200
+    page.click("#words-run-now")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Started')")
+    check(calls["post"] == 2, f"Run now posts /sync/run when idle {calls}")
+    mode["running"] = True
+    page.click("#words-run-now")
+    page.wait_for_timeout(300)
+    page.evaluate("location.hash = '#home'")
+    page.wait_for_timeout(600)
+    n = calls["get"]
+    page.wait_for_timeout(4800)
+    check(calls["get"] == n, "polling stops when leaving the Words page")
+    mode["old"] = True
+    page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")
+    page.evaluate("location.hash = '#words'")
+    page.wait_for_selector(".word-row")
+    check(page.locator("#words-run").count() == 0 and page.locator(".word-gen").count() == 0 and page.locator(".word-row").count() == 9, "a Worker without sync shows the old page")
+    ctx.close()
     # offline with no saved copy
     ctx = new_context(browser, base, info)
     page = ctx.new_page()

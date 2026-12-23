@@ -63,6 +63,19 @@ header { display: flex; align-items: center; gap: 0.4rem; flex: none; padding: c
 .word-n { flex: none; font-size: 0.75rem; color: var(--muted); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0 0.4rem; }
 .word-cards { display: flex; flex-wrap: wrap; gap: 0.15rem 0.9rem; font-size: 0.85rem; }
 .word-card-chip b { color: var(--muted); }
+.words-run { margin: 0 0 0.8rem; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 0.8rem; background: linear-gradient(135deg, var(--accent-bg), var(--card)); }
+.words-run-top { display: flex; align-items: center; gap: 0.6rem; }
+.words-run-chip { padding: 0.1rem 0.6rem; border-radius: 1rem; font-size: 0.85rem; font-weight: 600; background: var(--soft); color: var(--fg); }
+.words-run[data-state="running"] .words-run-chip { background: var(--accent-bg); color: var(--accent); }
+.words-run[data-state="done"] .words-run-chip { color: var(--good); }
+.words-run[data-state="failed"] .words-run-chip { color: var(--danger); }
+.words-run-log { color: var(--accent); font-size: 0.9rem; }
+.words-run-now { margin-left: auto; background: linear-gradient(135deg, var(--a1), var(--a2)); color: #fff; border: 0; }
+.words-run-now:disabled { opacity: 0.45; }
+.words-run-info { margin: 0.4rem 0 0; font-size: 0.85rem; }
+.words-run-error { margin: 0.3rem 0 0; font-size: 0.85rem; color: var(--danger); }
+.word-gen { font-size: 0.8rem; color: var(--accent); }
+.word-gen[data-stage="failed"] { color: var(--danger); }
 .word-eta { font-size: 0.8rem; }
 .word-issue { font-size: 0.8rem; color: var(--warn); }
 .word-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0.5rem 0.75rem 0.65rem; border-top: 1px solid var(--line); }

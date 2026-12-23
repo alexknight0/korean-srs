@@ -897,9 +897,57 @@ function issueText(w) {
   }
 }
 
+/** "Writing sentences 8/15" and so on: the stage line of a word in the newest generation run (`gen` of GET /words). */
+function genText(g) {
+  const frac = g.n != null && g.total ? ` ${g.n}/${g.total}` : "";
+  switch (g.stage) {
+    case "queued": return "Queued";
+    case "sentences": return `Writing sentences${frac}`;
+    case "audio": return `Making audio${frac}`;
+    case "uploading": return "Uploading";
+    case "done": return "Done";
+    case "failed": return `Failed${g.reason ? `: ${g.reason}` : ""}`;
+    default: return g.stage;
+  }
+}
+
+function durationText(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+let wordsTimer = 0; // the auto refresh of the Words page while a run is running (one at a time)
+
 /** The Words page: every word the vocab API has as learning, in groups (GET /words). The last answer is kept for offline use. */
 async function renderWords() {
   const box = $("screen-words");
+  clearTimeout(wordsTimer);
+  /** The run panel: state, source, start, duration, done/planned, Log link, error, Run now. Absent when the Worker is older. */
+  const runPanel = (d) => {
+    const s = d.sync;
+    if (!s) return null;
+    const r = s.run;
+    const state = r ? r.state : null;
+    const end = r ? (state === "running" ? Date.now() : r.finished_at ?? r.updated_at) : 0;
+    const btn = el("button", { type: "button", id: "words-run-now", class: "words-run-now", text: "Run now", disabled: !!s.running, onclick: async () => {
+      btn.disabled = true;
+      try { await api.runSync(); toast("Started"); }
+      catch (e) {
+        if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+        toast(e.status === 503 ? "Not set up yet" : e.status === 409 ? "Already running" : e.kind === "network" ? "You need to be online to start a run." : e.message);
+      }
+      if (route() === "words") renderWords();
+    } });
+    return el("section", { class: "words-run", id: "words-run", "data-state": state || "none" },
+      el("div", { class: "words-run-top" },
+        el("span", { class: "words-run-chip", id: "words-run-state", text: !r ? "No runs yet" : state === "running" ? "Running" : state === "done" ? "Done" : "Failed" }),
+        r ? el("span", { class: "muted", text: r.source === "cloud" ? "Cloud" : "Mac" }) : null,
+        r?.run_url ? el("a", { class: "words-run-log", href: r.run_url, target: "_blank", rel: "noopener", text: "Log" }) : null,
+        btn),
+      r ? el("p", { class: "muted words-run-info", id: "words-run-info",
+        text: `Started ${new Date(r.started_at).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" })} · ${durationText(end - r.started_at)} · ${r.done}/${r.planned} words` }) : null,
+      state === "failed" && r.error ? el("p", { class: "words-run-error", id: "words-run-error", text: r.error }) : null);
+  };
   const draw = (d, note) => {
     const row = (w) => {
       const started = w.cards.some((c) => c.state !== 0);
@@ -921,6 +969,7 @@ async function renderWords() {
               el("span", { class: CARD_CLASS[c.state], text: CARD_STATES[c.state] }),
               c.due != null ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
           eta ? el("span", { class: "muted word-eta", text: eta }) : null,
+          w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
           issue ? el("span", { class: "word-issue", text: issue }) : null),
         el("div", { class: "word-actions", hidden: true },
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
@@ -934,6 +983,7 @@ async function renderWords() {
     box.replaceChildren(...[
       el("h2", { text: "Words" }),
       d ? el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${c.next} up next · ${c.waiting} waiting · ${c.problems} problems · ${d.new_left} new cards left today` }) : null,
+      d ? runPanel(d) : null,
       note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
       d && !any ? el("p", { class: "muted", text: "Nothing here." }) : null,
       ...(d ? WORD_GROUPS.filter(([k]) => d[k].length).map(([k, title]) =>
@@ -966,6 +1016,7 @@ async function renderWords() {
   }
   api.setPref("words", JSON.stringify(d));
   if (route() === "words") draw(d, null);
+  if (d.sync?.running && route() === "words" && !document.hidden) wordsTimer = setTimeout(() => { if (route() === "words" && !document.hidden) renderWords(); }, 4000);
 }
 
 // ------------------------------------------------------------------ stats
@@ -1128,6 +1179,7 @@ function showRoute() {
   for (const t of TABS) $(`screen-${t}`).hidden = t !== r;
   $("back").hidden = r === "home";
   document.body.dataset.route = r; // the home screen has its own big title, so the header one hides (CSS)
+  if (r !== "words") clearTimeout(wordsTimer);
   if (r !== "review") { stopAudio(); closePopup(); }
   if (r === "home") renderHome();
   else if (r === "review") { if (!R.loading) showCurrent(); } // (re)open the card on screen; a listening card plays once

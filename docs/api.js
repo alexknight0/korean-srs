@@ -68,6 +68,8 @@ export const putSettings = (settings) => request("/settings", { method: "PUT", b
 export const getStats = () => request("/stats");
 export const getOverview = () => request("/overview");
 export const getWords = () => request("/words");
+/** "Run now": asks the Worker to start the sentence/audio generation run. 409 already running, 503 not set up. */
+export const runSync = () => request("/sync/run", { method: "POST" });
 /** Moves a word to the front of the new-card queue. Resolves {lemma, priority}. */
 export const wordFront = (lemma) => request(`/words/${q(lemma)}/front`, { method: "POST" });
 export const createDevice = (label) => request("/devices", { method: "POST", body: { label } });
