@@ -48,10 +48,17 @@ class OfflineStore(private val dir: File) {
         read("chats.json")?.let { runCatching { MalmunJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(io.github.alexknight0.koreansrs.ChatConv.serializer()), it) }.getOrNull() }
             ?.map { it.copy(streaming = false) } ?: emptyList()
 
+    fun saveWords(w: io.github.alexknight0.koreansrs.model.WordsPage) =
+        atomicWrite("words.json", MalmunJson.encodeToString(io.github.alexknight0.koreansrs.model.WordsPage.serializer(), w))
+
+    fun loadWords(): io.github.alexknight0.koreansrs.model.WordsPage? =
+        read("words.json")?.let { runCatching { MalmunJson.decodeFromString(io.github.alexknight0.koreansrs.model.WordsPage.serializer(), it) }.getOrNull() }
+
     /** Unpair: forgets the token and everything queued. */
     fun clear() {
         File(dir, "state.json").delete()
         File(dir, "device.json").delete()
         File(dir, "chats.json").delete()
+        File(dir, "words.json").delete()
     }
 }

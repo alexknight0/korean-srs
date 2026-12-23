@@ -1,19 +1,19 @@
 {
-    "now": 1798019334514,
+    "now": 1798020078132,
     "day": "2026-12-23",
     "new_per_day": 3,
     "new_limit": 3,
     "new_left": 3,
     "counts": {
         "studying": 3,
-        "next": 0,
-        "waiting": 0,
-        "problems": 3,
-        "learning_in_vocab": 6
+        "next": 2,
+        "waiting": 2,
+        "problems": 2,
+        "learning_in_vocab": 8
     },
     "studying": [
         {
-            "lemma": "고르다",
+            "lemma": "\uace0\ub974\ub2e4",
             "english": "to choose, pick",
             "in_malmun": true,
             "vocab_status": "learning",
@@ -24,7 +24,7 @@
                 {
                     "kind": "spelling",
                     "state": 2,
-                    "due": 1798019993988,
+                    "due": 1798020682687,
                     "reps": 2,
                     "lapses": 0
                 },
@@ -48,7 +48,7 @@
             "eta_days": null
         },
         {
-            "lemma": "삽",
+            "lemma": "\uc0bd",
             "english": "shovel",
             "in_malmun": true,
             "vocab_status": "learning",
@@ -59,7 +59,7 @@
                 {
                     "kind": "spelling",
                     "state": 2,
-                    "due": 1798019993988,
+                    "due": 1798020682687,
                     "reps": 2,
                     "lapses": 0
                 },
@@ -83,7 +83,7 @@
             "eta_days": null
         },
         {
-            "lemma": "파다",
+            "lemma": "\ud30c\ub2e4",
             "english": "to dig",
             "in_malmun": true,
             "vocab_status": "learning",
@@ -94,7 +94,7 @@
                 {
                     "kind": "spelling",
                     "state": 2,
-                    "due": 1798019993988,
+                    "due": 1798020682687,
                     "reps": 2,
                     "lapses": 0
                 },
@@ -118,11 +118,9 @@
             "eta_days": null
         }
     ],
-    "next": [],
-    "waiting": [],
-    "problems": [
+    "next": [
         {
-            "lemma": "배",
+            "lemma": "\ubc30",
             "english": "pear",
             "in_malmun": true,
             "vocab_status": "learning",
@@ -146,19 +144,148 @@
                 }
             ],
             "sentences": {
-                "servable": 1,
-                "with_audio": 1,
+                "servable": 4,
+                "with_audio": 4,
                 "without_audio": 0,
                 "bad": 0
             },
-            "issue": "few_sentences",
+            "issue": null,
             "queue_position": 2,
             "eta_day": "2026-12-24",
             "eta_days": 1
         },
         {
-            "lemma": "사과",
+            "lemma": "\uc0ac\uacfc",
             "english": "apple",
+            "in_malmun": true,
+            "vocab_status": "learning",
+            "state": "new",
+            "reason": null,
+            "priority": 0,
+            "cards": [
+                {
+                    "kind": "spelling",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                },
+                {
+                    "kind": "listening",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                }
+            ],
+            "sentences": {
+                "servable": 4,
+                "with_audio": 4,
+                "without_audio": 0,
+                "bad": 0
+            },
+            "issue": null,
+            "queue_position": 3,
+            "eta_day": "2026-12-25",
+            "eta_days": 2
+        }
+    ],
+    "waiting": [
+        {
+            "lemma": "\ub2ec",
+            "english": "moon",
+            "in_malmun": true,
+            "vocab_status": "learning",
+            "state": "new",
+            "reason": null,
+            "priority": 0,
+            "cards": [
+                {
+                    "kind": "spelling",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                },
+                {
+                    "kind": "listening",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                }
+            ],
+            "sentences": {
+                "servable": 0,
+                "with_audio": 0,
+                "without_audio": 0,
+                "bad": 0
+            },
+            "issue": "no_sentences",
+            "queue_position": 1,
+            "eta_day": "2026-12-24",
+            "eta_days": 1
+        },
+        {
+            "lemma": "\uc720\ub839",
+            "english": "",
+            "in_malmun": false,
+            "vocab_status": "learning",
+            "state": null,
+            "reason": null,
+            "priority": 0,
+            "cards": [],
+            "sentences": {
+                "servable": 0,
+                "with_audio": 0,
+                "without_audio": 0,
+                "bad": 0
+            },
+            "issue": "no_cards",
+            "queue_position": null,
+            "eta_day": null,
+            "eta_days": null
+        }
+    ],
+    "problems": [
+        {
+            "lemma": "\ubcc4",
+            "english": "star",
+            "in_malmun": true,
+            "vocab_status": null,
+            "state": "suspended",
+            "reason": "ignored",
+            "priority": 0,
+            "cards": [
+                {
+                    "kind": "spelling",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                },
+                {
+                    "kind": "listening",
+                    "state": 0,
+                    "due": null,
+                    "reps": 0,
+                    "lapses": 0
+                }
+            ],
+            "sentences": {
+                "servable": 0,
+                "with_audio": 0,
+                "without_audio": 0,
+                "bad": 0
+            },
+            "issue": "suspended",
+            "queue_position": null,
+            "eta_day": null,
+            "eta_days": null
+        },
+        {
+            "lemma": "\uc120\ud0dd\ud558\ub2e4",
+            "english": "to choose (formal)",
             "in_malmun": true,
             "vocab_status": "learning",
             "state": "new",
@@ -190,41 +317,6 @@
             "queue_position": 4,
             "eta_day": "2026-12-25",
             "eta_days": 2
-        },
-        {
-            "lemma": "선택하다",
-            "english": "to choose (formal)",
-            "in_malmun": true,
-            "vocab_status": "learning",
-            "state": "new",
-            "reason": null,
-            "priority": 0,
-            "cards": [
-                {
-                    "kind": "spelling",
-                    "state": 0,
-                    "due": null,
-                    "reps": 0,
-                    "lapses": 0
-                },
-                {
-                    "kind": "listening",
-                    "state": 0,
-                    "due": null,
-                    "reps": 0,
-                    "lapses": 0
-                }
-            ],
-            "sentences": {
-                "servable": 1,
-                "with_audio": 1,
-                "without_audio": 0,
-                "bad": 0
-            },
-            "issue": "few_sentences",
-            "queue_position": 5,
-            "eta_day": "2026-12-26",
-            "eta_days": 3
         }
     ]
 }

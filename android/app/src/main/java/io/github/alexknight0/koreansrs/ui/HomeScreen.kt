@@ -90,6 +90,7 @@ fun HomeScreen(c: Controller) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ c.open(Screen.WORDS) }, Modifier.weight(1f).testTag("home-words")) { Text("Words") }
             OutlinedButton({ c.open(Screen.STATS) }, Modifier.weight(1f).testTag("home-stats")) { Text("Stats") }
             OutlinedButton({ c.open(Screen.SETTINGS) }, Modifier.weight(1f).testTag("home-settings")) { Text("Options") }
         }

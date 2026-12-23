@@ -27,7 +27,7 @@ fun MalmunRoot(c: Controller) {
     LaunchedEffect(toast) {
         if (toast != null) { snack.showSnackbar(toast); c.toast = null }
     }
-    BackHandler(enabled = c.screen == Screen.REVIEW || c.screen == Screen.STATS || c.screen == Screen.SETTINGS) { c.open(Screen.HOME) }
+    BackHandler(enabled = c.screen == Screen.REVIEW || c.screen == Screen.STATS || c.screen == Screen.WORDS || c.screen == Screen.SETTINGS) { c.open(Screen.HOME) }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding().semantics { testTagsAsResourceId = true },
         snackbarHost = { SnackbarHost(snack) },
@@ -38,6 +38,7 @@ fun MalmunRoot(c: Controller) {
                 Screen.HOME -> HomeScreen(c)
                 Screen.REVIEW -> ReviewScreen(c)
                 Screen.STATS -> StatsScreen(c)
+                Screen.WORDS -> WordsScreen(c)
                 Screen.SETTINGS -> SettingsScreen(c)
             }
         }

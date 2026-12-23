@@ -14,6 +14,7 @@ import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.SettingsResponse
 import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.model.WordsPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -47,6 +48,8 @@ interface MalmunApi {
     suspend fun putSettings(s: Settings): Settings
     suspend fun getStats(): Stats
     suspend fun getOverview(): Overview
+    suspend fun getWords(): WordsPage // the Words page: learning words in groups
+    suspend fun wordFront(lemma: String) // move to the front of the new-card queue
     suspend fun audio(path: String): ByteArray
 }
 
@@ -104,6 +107,8 @@ class HttpMalmunApi(
         MalmunJson.decodeFromString<SettingsResponse>(String(call("/settings", "PUT", MalmunJson.encodeToString(s)))).settings
     override suspend fun getStats(): Stats = get("/stats")
     override suspend fun getOverview(): Overview = get("/overview")
+    override suspend fun getWords(): WordsPage = get("/words")
+    override suspend fun wordFront(lemma: String) { call("/words/${q(lemma)}/front", "POST") }
     override suspend fun audio(path: String): ByteArray = call(path)
 
     companion object {

@@ -300,5 +300,59 @@ data class Overview(
     val known: Int = 0,
 )
 
+/** One card of a word on the Words page: [state] 0 new, 1 learning, 2 review, 3 relearning; [due] (ms) is null for a new card. */
+@Serializable
+data class WordCard(val kind: String = "", val state: Int = 0, val due: Long? = null, val reps: Int = 0, val lapses: Int = 0)
+
+@Serializable
+data class WordSentences(
+    val servable: Int = 0,
+    @SerialName("with_audio") val withAudio: Int = 0,
+    @SerialName("without_audio") val withoutAudio: Int = 0,
+    val bad: Int = 0,
+)
+
+/** One word of the Words page (GET /words). [issue] is null | suspended | no_cards | no_sentences | few_sentences | sentences_failed. */
+@Serializable
+data class WordRow(
+    val lemma: String,
+    val english: String = "",
+    @SerialName("in_malmun") val inMalmun: Boolean = false,
+    @SerialName("vocab_status") val vocabStatus: String = "",
+    val state: String? = null, // new | active | suspended | null (not in Malmun)
+    val reason: String? = null,
+    val priority: Int = 0,
+    val cards: List<WordCard> = emptyList(),
+    val sentences: WordSentences = WordSentences(),
+    val issue: String? = null,
+    @SerialName("queue_position") val queuePosition: Int? = null,
+    @SerialName("eta_day") val etaDay: String? = null,
+    @SerialName("eta_days") val etaDays: Int? = null,
+)
+
+@Serializable
+data class WordCounts(
+    val studying: Int = 0,
+    val next: Int = 0,
+    val waiting: Int = 0,
+    val problems: Int = 0,
+    @SerialName("learning_in_vocab") val learningInVocab: Int = 0,
+)
+
+/** The Words page: every learning word of the vocab API in one of four groups (GET /words). */
+@Serializable
+data class WordsPage(
+    val now: Long = 0,
+    val day: String = "",
+    @SerialName("new_per_day") val newPerDay: Int = 0,
+    @SerialName("new_limit") val newLimit: Int = 0,
+    @SerialName("new_left") val newLeft: Int = 0,
+    val counts: WordCounts = WordCounts(),
+    val studying: List<WordRow> = emptyList(),
+    val next: List<WordRow> = emptyList(),
+    val waiting: List<WordRow> = emptyList(),
+    val problems: List<WordRow> = emptyList(),
+)
+
 @Serializable
 data class ErrorBody(val error: String = "")

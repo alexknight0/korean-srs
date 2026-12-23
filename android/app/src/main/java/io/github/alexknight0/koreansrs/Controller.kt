@@ -18,6 +18,7 @@ import io.github.alexknight0.koreansrs.model.altIdsLackingWords
 import io.github.alexknight0.koreansrs.model.withAltWords
 import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.model.WordsPage
 import io.github.alexknight0.koreansrs.net.ApiError
 import io.github.alexknight0.koreansrs.net.AudioCache
 import io.github.alexknight0.koreansrs.net.audioPlan
@@ -51,7 +52,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Screen { PAIR, HOME, REVIEW, STATS, SETTINGS }
+enum class Screen { PAIR, HOME, REVIEW, STATS, SETTINGS, WORDS }
 enum class Phase { ASK, ANSWERED }
 
 /** What the review screen shows for the current card. */
@@ -175,6 +176,14 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     var pairing by mutableStateOf(false)
         private set
     var stats by mutableStateOf<Loaded<Stats>>(Loaded.Loading)
+        private set
+    /** The Words page; offline it keeps the last copy ([wordsNote] says so). The copy is also saved on the phone. */
+    var words by mutableStateOf<Loaded<WordsPage>>(store.loadWords()?.let { Loaded.Ok(it) } ?: Loaded.Loading)
+        private set
+    var wordsNote by mutableStateOf<String?>(store.loadWords()?.let { "Last saved copy." })
+        private set
+    /** The lemma whose action is running (its buttons wait). */
+    var wordBusy by mutableStateOf<String?>(null)
         private set
     var settings by mutableStateOf<Loaded<Settings>>(Loaded.Loading)
         private set
@@ -837,6 +846,50 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Fetches the Words page. Offline (or any failure) the last copy stays, with a note; with no copy it shows the message. */
+    fun loadWords() {
+        val a = api ?: return
+        scope.launch {
+            try {
+                val w = a.getWords()
+                words = Loaded.Ok(w); wordsNote = null
+                runCatching { withContext(Dispatchers.IO) { store.saveWords(w) } }
+            } catch (e: ApiError) {
+                if (e.isAuth) { authProblem(e); return@launch }
+                val copy = (words as? Loaded.Ok)?.value
+                if (copy != null) wordsNote = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. This is the last copy." else (e.message ?: "Failed.") + " This is the last copy."
+                else words = Loaded.Failed(failText(e, "The Words page needs a connection."))
+            }
+        }
+    }
+
+    /** Move a word to the front of the new-card queue (online only), then reload the page and the batch. */
+    fun wordFront(lemma: String) = wordAct(lemma) { it.wordFront(lemma) }
+
+    /** Suspend or unsuspend a word (online only), then reload the page and the batch. */
+    fun wordSuspend(lemma: String, suspend: Boolean) = wordAct(lemma) { it.wordAction(lemma, if (suspend) "suspend" else "unsuspend") }
+
+    private fun wordAct(lemma: String, call: suspend (MalmunApi) -> Unit) {
+        val a = api ?: return
+        if (wordBusy != null) return
+        wordBusy = lemma
+        scope.launch {
+            try {
+                call(a)
+            } catch (ex: ApiError) {
+                wordBusy = null
+                if (ex.isAuth) authProblem(ex) else say(if (ex.kind == ErrorKind.NETWORK) "You need to be online to change a word." else ex.message ?: "Failed.")
+                return@launch
+            }
+            wordBusy = null
+            loadWords()
+            // The study queue changed on the server: fetch it again, but only when nothing of ours is waiting to be sent
+            // (refill flushes first and leaves the queue alone if that fails or anything is still pending).
+            prefetched.clear()
+            refill(keepScreen = true)
+        }
+    }
+
     fun loadSettings() {
         val a = api ?: return
         settings = Loaded.Loading
@@ -866,7 +919,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun open(s: Screen) {
         if (s != Screen.REVIEW) { stopAudio(); undoBanner = null }
         screen = s
-        when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.SETTINGS -> loadSettings(); else -> {} }
+        when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.WORDS -> loadWords(); Screen.SETTINGS -> loadSettings(); else -> {} }
     }
 
     /** Sends what is pending, then fetches the home screen's counts. */

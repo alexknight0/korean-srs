@@ -7,6 +7,7 @@ import io.github.alexknight0.koreansrs.model.ReviewsResponse
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.SettingsResponse
 import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.model.WordsPage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -65,6 +66,23 @@ class ApiContractTest {
         assertEquals(null, st.retention.listening.rate)
         assertEquals("사과", st.mostAgain.single().lemma)
         assertEquals(1, st.mostAgain.single().listening)
+    }
+
+    @Test
+    fun parsesWords() {
+        val w = MalmunJson.decodeFromString<WordsPage>(resource("words.json"))
+        assertEquals(3, w.newPerDay)
+        assertEquals(3, w.counts.studying)
+        assertEquals(w.counts.studying, w.studying.size)
+        assertEquals(w.counts.problems, w.problems.size)
+        val first = w.studying.first()
+        assertEquals("고르다", first.lemma)
+        assertEquals(listOf("spelling", "listening"), first.cards.map { it.kind })
+        assertEquals(2, first.cards[0].state); assertNotNull(first.cards[0].due)
+        assertNull(first.cards[1].due)
+        assertEquals(3, first.sentences.servable)
+        assertNull(first.queuePosition)
+        assertTrue(w.problems.all { it.issue != null })
     }
 
     @Test
