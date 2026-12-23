@@ -1,17 +1,15 @@
 // Sentence writing with Gemini (structured JSON output through the Interactions API).
-// The key is read from ~/Documents/gemini-api-key.txt when first needed and never logged.
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+// The key comes from GEMINI_API_KEY, else ~/Documents/gemini-api-key.txt, when first needed, and is never logged.
 import { GoogleGenAI } from '@google/genai';
 import { logUsage } from './usage.mjs';
+import { geminiKey } from './env.mjs';
+import { isQuiet, errText } from './quiet.mjs';
 
 export const MODEL = 'gemini-3.1-flash-lite';
-const KEY_FILE = path.join(os.homedir(), 'Documents/gemini-api-key.txt');
 
 let client = null;
 function getClient() {
-  if (!client) client = new GoogleGenAI({ apiKey: fs.readFileSync(KEY_FILE, 'utf8').trim() });
+  if (!client) client = new GoogleGenAI({ apiKey: geminiKey() });
   return client;
 }
 
@@ -77,7 +75,7 @@ export async function generate(target, gloss, knownSample, n = 10, avoid = [], a
       break;
     } catch (err) {
       if (attempt >= 4 || err?.status) throw err; // (an HTTP error from Gemini is not a dropped connection)
-      console.error(`  Gemini ${err.cause?.code || err.message}, retrying`);
+      console.error(`  Gemini ${isQuiet() ? errText(err) : err.cause?.code || err.message}, retrying`);
       await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
     }
   }

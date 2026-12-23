@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { OUT_DIR, logUsage, noteCacheHit } from './usage.mjs';
+import { isQuiet, errText } from './quiet.mjs';
 
 export const DEFAULT_VOICE = 'Leda';
 const PROJECT = 'alex-tts-261208';
@@ -14,7 +15,8 @@ export const CACHE_DIR = path.join(OUT_DIR, 'tts-cache');
 
 let token = null;
 function accessToken() {
-  if (!token) token = execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim();
+  // On GitHub the workflow exports an access token (google-github-actions/auth); on the Mac gcloud's login is used.
+  if (!token) token = process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim() || execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim();
   return token;
 }
 
@@ -43,7 +45,7 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
       });
     } catch (err) { // dropped connection (ECONNRESET): try again
       if (attempt >= 9) throw err;
-      console.error(`  TTS ${err.cause?.code || err.message}, retrying in 5 s`);
+      console.error(`  TTS ${isQuiet() ? errText(err) : err.cause?.code || err.message}, retrying in 5 s`);
       await new Promise((r) => setTimeout(r, 5000));
       continue;
     }
@@ -56,7 +58,7 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
     }
     // 403 USER_PROJECT_DENIED comes and goes for a while after IAM changes, so retry it too.
     if (![403, 429, 500, 503].includes(res.status) || attempt >= 9) {
-      throw new Error(`TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      throw new Error(isQuiet() ? `TTS HTTP ${res.status}` : `TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
     }
     console.error(`  TTS HTTP ${res.status}, retrying in 15 s`);
     if (res.status === 403) token = null;

@@ -8,6 +8,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { say } from './quiet.mjs';
 
 export const KIWI_ROOT = process.env.KIWI_ROOT || path.join(os.homedir(), 'projects/netflix-dual-subs');
 
@@ -113,5 +114,5 @@ export async function checkSentence({ text, target, known, ignored = new Set(), 
 // `node kiwi-check.mjs 문장 ...` prints the lemma list of each text.
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
   const texts = process.argv.slice(2);
-  (await lemmasOfMany(texts)).forEach((l, i) => console.log(texts[i], '->', l.join(' ')));
+  (await lemmasOfMany(texts)).forEach((l, i) => say(texts[i], '->', l.join(' ')));
 }

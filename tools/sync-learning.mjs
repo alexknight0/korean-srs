@@ -10,27 +10,26 @@
 // dictionary's meaning (tools/dict.mjs), else a short one from Gemini (phrases such as 자체 휴강). Hanja origin lines
 // as on the Anki cards when the word has one clear hanja spelling. Reads the vocab API through Malmun's Worker
 // (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it.
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { openDict } from './dict.mjs';
 import { englishFor } from './gemini.mjs';
+import { workerToken, vocabToken } from './env.mjs';
+import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet.mjs';
+import { startRun, finishRun, currentRunId } from './progress.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
-const VOCAB = 'https://vocab-api.alexknight0.workers.dev';
-const home = os.homedir();
-const token = fs.readFileSync(process.env.KOREAN_SRS_TOKEN_FILE || path.join(home, '.config/korean-srs/api-token'), 'utf8').trim();
-const vtoken = fs.readFileSync(path.join(home, '.config/vocab-api/api-token'), 'utf8').trim();
+const VOCAB = process.env.VOCAB_API_URL || 'https://vocab-api.alexknight0.workers.dev';
 const { values: opt } = parseArgs({ options: { max: { type: 'string', default: '20' }, 'dry-run': { type: 'boolean', default: false } } });
 const max = Math.max(0, parseInt(opt.max, 10) || 0);
+const PER_WORD = 15;
 
 async function call(url, tok, init = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${tok}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
-      if (!res.ok) throw new Error(`${init.method || 'GET'} ${url} -> ${res.status} ${(await res.text()).slice(0, 200)}`);
+      if (!res.ok) throw httpError(`${init.method || 'GET'} ${new URL(url).pathname}`, res.status, await res.text());
       return res.json();
     } catch (err) {
       if (!err.cause || attempt >= 4) throw err; // (only dropped connections are retried)
@@ -39,7 +38,10 @@ async function call(url, tok, init = {}) {
   }
 }
 
-console.log(new Date().toISOString(), 'sync-learning');
+async function main() {
+const token = workerToken();
+const vtoken = vocabToken();
+info(new Date().toISOString(), 'sync-learning');
 const [snap, pool] = await Promise.all([call(`${BASE}/admin/vocab-snapshot`, token), call(`${BASE}/admin/pool`, token)]);
 const inMalmun = new Set(pool.words.map((w) => w.lemma));
 // When each word was marked (newest first); the snapshot alone has no times. Also the user's own note on a word
@@ -57,34 +59,52 @@ for (let since = '', page = 0; page < 50; page++) {
 }
 const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && l.length <= 100)
   .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0));
-console.log(`learning ${snap.learning.length}, not in Malmun ${todo.length}, taking up to ${max}`);
+// Learning words already in Malmun with fewer than PER_WORD unseen sentences (generate.mjs tops them up).
+const needSentences = pool.words.filter((w) => w.status === 'learning' && w.unseen < PER_WORD).length;
+info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, taking up to ${max}`);
+// Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
+if (!opt['dry-run'] && (max === 0 || !todo.length) && !needSentences) { info('no new words'); return; }
 
-const dict = openDict();
+if (!opt['dry-run']) await startRun({ planned: Math.min(todo.length, max) + needSentences });
+let dict = null;
 const words = [];
 for (const lemma of todo) {
   if (words.length >= max) break;
+  dict ??= openDict();
   // Your own note first (you wrote it knowing what you meant: slang the dictionary lacks isn't a typo for a word it has),
   // then the dictionary, then Gemini.
   let english = noteOf.get(lemma) || await dict.gloss(lemma);
   let via = noteOf.has(lemma) ? 'your note' : 'dictionary';
   if (!english) {
-    english = opt['dry-run'] ? '' : await englishFor(lemma).catch((e) => { console.error(`  ${lemma}: Gemini ${e.message}`); return ''; });
+    english = opt['dry-run'] ? '' : await englishFor(lemma).catch((e) => { sayErr(`  ${lemma}: Gemini ${e.message}`); if (isQuiet()) infoErr(`  Gemini ${errText(e)}`); return ''; });
     via = 'Gemini';
   }
-  if (!english && !opt['dry-run']) { console.log(`  skip ${lemma}: no English`); continue; }
+  if (!english && !opt['dry-run']) { say(`  skip ${lemma}: no English`); continue; }
   // (Only with a dictionary meaning: when it had none, its hanja would be another word's, e.g. 구라 "lie" is not 九羅.)
   const hs = via === 'dictionary' ? await dict.hanja(lemma) : [];
   const h = hs.length === 1 ? hs[0] : null; // several homonyms: the hanja may not be the meaning meant
   const origin = h ? h.ch.map(([c, r, m]) => `${r} (${c}): ${m.split(/[;,]/)[0].trim().replace(/^./, (x) => x.toUpperCase())}`).join('\n') : null;
   words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning' });
-  console.log(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
+  say(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
 }
-if (opt['dry-run']) { console.log(`dry run: ${words.length} would be added`); process.exit(0); }
+if (opt['dry-run']) { info(`dry run: ${words.length} would be added`); return; }
 if (words.length) {
   await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words }) });
-  console.log(`added ${words.length} to Malmun`);
-} else console.log('no new words');
+  info(`added ${words.length} to Malmun`);
+} else info('no new words');
 // Sentences for every learning word in Malmun that has fewer than 15 (new ones, and words that became learning when
 // their spelling card was first studied); words already full are skipped quickly.
-console.log('making sentences for learning words that need them');
-execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', '15'], { stdio: 'inherit' });
+info('making sentences for learning words that need them');
+const runId = currentRunId();
+execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD)],
+  { stdio: 'inherit', env: { ...process.env, ...(runId ? { MALMUN_RUN_ID: runId } : {}) } });
+}
+
+try {
+  await main();
+  await finishRun('done');
+} catch (err) {
+  if (isQuiet()) infoErr(`sync-learning failed: ${errText(err)}`); else console.error(err);
+  await finishRun('failed', { error: errText(err) });
+  process.exitCode = 1;
+}

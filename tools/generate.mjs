@@ -8,8 +8,6 @@
 // Reads the vocab API only through the Worker (GET /admin/vocab-snapshot); nothing here writes to the vocab API.
 // Idempotent: sentence ids come from lemma+text, and only words below the target are topped up.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany, mergePhrase } from './kiwi-check.mjs';
@@ -18,9 +16,11 @@ import { buildWords } from './segments.mjs';
 import { generate } from './gemini.mjs';
 import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
+import { workerToken } from './env.mjs';
+import { info, say, isQuiet, httpError, statusOf, errText } from './quiet.mjs';
+import { startRun, stage as reportStage, finishRun } from './progress.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
-const TOKEN_FILE = process.env.KOREAN_SRS_TOKEN_FILE || path.join(os.homedir(), '.config/korean-srs/api-token');
 const MAX_POOL = 20; // never keep more than this many unseen sentences for a word
 const MAX_ROUNDS = 4;
 
@@ -38,16 +38,16 @@ const { values: opt } = parseArgs({
 const perWord = Math.min(Math.max(parseInt(opt['per-word'], 10) || 12, 1), MAX_POOL);
 const voices = opt.voices.split(',').map((v) => v.trim()).filter(Boolean);
 
-const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+const token = workerToken();
 async function api(method, route, body, headers = {}) {
   // A dropped connection (ECONNRESET) on a long run is retried a few times instead of ending the run.
   let res;
   for (let attempt = 0; ; attempt++) {
     try { res = await fetch(BASE + route, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body }); break; }
-    catch (err) { if (attempt >= 4) throw err; console.error(`  ${method} ${route}: ${err.cause?.code || err.message}, retrying`); await new Promise((r) => setTimeout(r, 3000 * (attempt + 1))); }
+    catch (err) { if (attempt >= 4) throw err; console.error(`  ${method} ${route.split('?')[0]}: ${err.cause?.code || (isQuiet() ? err.name : err.message)}, retrying`); await new Promise((r) => setTimeout(r, 3000 * (attempt + 1))); }
   }
   const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status} ${text.slice(0, 200)}`);
+  if (!res.ok) throw httpError(`${method} ${route.split('?')[0]}`, res.status, text);
   return text ? JSON.parse(text) : null;
 }
 const getJson = (route) => api('GET', route);
@@ -60,7 +60,7 @@ const sentenceId = (lemma, ko) => 'g' + crypto.createHash('sha1').update(lemma +
 const [snapshot, pool] = await Promise.all([getJson('/admin/vocab-snapshot'), getJson('/admin/pool')]);
 const known = new Set(snapshot.known);
 const ignored = new Set(snapshot.ignored);
-console.log(`vocab: ${known.size} known (effective), ${snapshot.learning.length} learning, ${ignored.size} ignored; pool has ${pool.words.length} words`);
+info(`vocab: ${known.size} known (effective), ${snapshot.learning.length} learning, ${ignored.size} ignored; pool has ${pool.words.length} words`);
 
 let todo;
 if (opt.words) {
@@ -74,22 +74,40 @@ if (opt.words) {
 }
 if (opt['max-words']) todo = todo.slice(0, parseInt(opt['max-words'], 10));
 
+// Progress for the Words page (stages per word). A dry run reports nothing: it writes nothing anywhere.
+const report = !opt['dry-run'];
+const stage = (...a) => { if (report) reportStage(...a); };
+const needOf = (w) => Math.min(perWord, MAX_POOL) - w.unseen;
+const queue = todo.filter((w) => needOf(w) > 0);
+if (report && queue.length) {
+  await startRun({ planned: queue.length }); // (a no-op when sync-learning already made the run: MALMUN_RUN_ID)
+  for (const w of queue) stage(w.lemma, 'queued');
+}
+// Why a word failed, for the page: a short reason without vocabulary text.
+const failReason = (err) => `${/^TTS/.test(String(err?.message)) ? 'TTS' : 'Gemini'} error ${statusOf(err) ?? 'unknown'}`;
+
 let dict = null;
 const summary = [];
+let wordNo = 0;
+let uploadedTotal = 0;
 for (const w of todo) {
-  const need = Math.min(perWord, MAX_POOL) - w.unseen;
-  console.log(`\n=== ${w.lemma} (${w.english}) status=${w.status} unseen=${w.unseen} valid=${w.valid} -> need ${Math.max(need, 0)}`);
+  const need = needOf(w);
+  say(`\n=== ${w.lemma} (${w.english}) status=${w.status} unseen=${w.unseen} valid=${w.valid} -> need ${Math.max(need, 0)}`);
   if (need <= 0) { summary.push({ lemma: w.lemma, added: 0, skipped: true }); continue; }
+  wordNo++;
+  try {
+  stage(w.lemma, 'sentences', 0, need);
 
   // A phrase (자체 휴강): Kiwi's reading of its parts, merged back into the phrase in every sentence below.
   const parts = /\s/.test(w.lemma) ? (await lemmasOfMany([w.lemma]))[0] : null;
-  if (parts) console.log(`   phrase parts (Kiwi): ${parts.join(' + ')}`);
+  if (parts) say(`   phrase parts (Kiwi): ${parts.join(' + ')}`);
   const knownSample = shuffle([...known].filter((l) => l !== w.lemma && !/\s/.test(l))).slice(0, Math.min(parseInt(opt['known-sample'], 10) || 3000, 3000));
   const accepted = []; // { ko, en, lemmas, extra, verdict }
   const seenKo = new Set();
   let feedback = [];
   let lockedExtra = null;
   let everFoundTarget = false;
+  let kiwiGaveUp = false;
 
   for (let round = 1; round <= MAX_ROUNDS && accepted.length < need; round++) {
     const ask = Math.min(need - accepted.length + 3, MAX_POOL);
@@ -99,7 +117,7 @@ for (const w of todo) {
     const cuts = cands.map((c) => cutForm(c.ko, c.form, w.lemma));
     const cutLists = await lemmasOfMany(cuts.map((t) => t ?? ''));
     const disallowedNow = new Set();
-    console.log(`-- round ${round}: asked ${ask}, got ${cands.length}`);
+    info(`-- round ${round}: asked ${ask}, got ${cands.length}`);
     cands.forEach((c, i) => {
       const key = normKo(c.ko);
       let verdict;
@@ -117,16 +135,22 @@ for (const w of todo) {
       } else if (verdict.ok) verdict = { ...verdict, ok: false, reason: 'valid but surplus (pool is full)' };
       if (verdict.lemmas.includes(w.lemma) || verdict.viaForm) everFoundTarget = true;
       verdict.disallowed.forEach((d) => disallowedNow.add(d));
-      console.log(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${c.extra ? ` [extra ${c.extra}]` : ''}${verdict.viaForm ? ` [target form ${c.form}]` : ''}`);
-      console.log(`         lemmas: ${verdict.lemmas.join(' ')}${verdict.ok ? '' : `  <- ${verdict.reason}`}`);
+      say(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${c.extra ? ` [extra ${c.extra}]` : ''}${verdict.viaForm ? ` [target form ${c.form}]` : ''}`);
+      say(`         lemmas: ${verdict.lemmas.join(' ')}${verdict.ok ? '' : `  <- ${verdict.reason}`}`);
     });
     feedback = [...disallowedNow];
+    stage(w.lemma, 'sentences', accepted.length, need);
+    if (isQuiet()) info(`word ${wordNo}/${queue.length}: sentences ${accepted.length}/${need}`);
     if (round === 1 && !everFoundTarget && cands.length >= 3) {
-      console.log(`!! Kiwi never reads ${w.lemma} as a lemma of these sentences; giving up on this word`);
+      say(`!! Kiwi never reads ${w.lemma} as a lemma of these sentences; giving up on this word`);
+      if (isQuiet()) info('!! Kiwi never reads the target word; giving up on this word');
+      stage(w.lemma, 'failed', null, null, 'Kiwi never reads the word');
+      kiwiGaveUp = true;
       break;
     }
   }
-  console.log(`=> ${w.lemma}: ${accepted.length}/${need} accepted`);
+  say(`=> ${w.lemma}: ${accepted.length}/${need} accepted`);
+  if (!accepted.length && !kiwiGaveUp) stage(w.lemma, 'failed', null, null, 'no accepted sentences');
 
   // Word spans, glosses and hanja for the popup on the listening card.
   if (accepted.length) {
@@ -134,9 +158,9 @@ for (const w of todo) {
     const segLists = await segmentsOfMany(accepted.map((a) => a.ko));
     for (const [i, a] of accepted.entries()) {
       a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: w.lemma, form: a.form, targetEnglish: w.english, dict, parts })).words;
-      console.log(`   words: ${a.ko}`);
-      console.log(`     segs  ${a.words.segs.map(([x, y, l]) => `${a.ko.slice(x, y)}→${l}`).join('  ')}`);
-      for (const [l, g] of Object.entries(a.words.glosses)) console.log(`     ${l}: ${g.en || '(no gloss)'}${g.hanja ? `  [${g.hanja.map((h) => h.sp).join(' / ')}]` : ''}`);
+      say(`   words: ${a.ko}`);
+      say(`     segs  ${a.words.segs.map(([x, y, l]) => `${a.ko.slice(x, y)}→${l}`).join('  ')}`);
+      for (const [l, g] of Object.entries(a.words.glosses)) say(`     ${l}: ${g.en || '(no gloss)'}${g.hanja ? `  [${g.hanja.map((h) => h.sp).join(' / ')}]` : ''}`);
     }
   }
 
@@ -144,16 +168,27 @@ for (const w of todo) {
     const rows = [];
     for (const [i, a] of accepted.entries()) {
       const voice = voices[i % voices.length];
+      stage(w.lemma, 'audio', i, accepted.length);
       rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
     }
+    stage(w.lemma, 'uploading');
     await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
     for (const r of rows) await api('PUT', `/admin/audio/${encodeURIComponent(r.id)}`, r.audio, { 'Content-Type': 'audio/mpeg' });
-    console.log(`   uploaded ${rows.length} sentences with audio`);
+    info(`   uploaded ${rows.length} sentences with audio`);
+    uploadedTotal += rows.length;
+    stage(w.lemma, 'done', rows.length, rows.length);
   }
   summary.push({ lemma: w.lemma, added: accepted.length, wanted: need });
+  } catch (err) {
+    stage(w.lemma, 'failed', null, null, failReason(err));
+    await finishRun('failed', { error: failReason(err) });
+    throw isQuiet() ? new Error(errText(err)) : err; // (an SDK error message may quote the prompt: public log)
+  }
 }
 
-console.log('\n=== summary');
-for (const s of summary) console.log(`${s.lemma}\t${s.skipped ? 'already full' : `${s.added}/${s.wanted}${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' uploaded'}`}`);
-console.log('this run :', JSON.stringify(runTotals()));
-console.log('all runs :', JSON.stringify(allTimeTotals()));
+info('\n=== summary');
+if (isQuiet()) info(`${summary.filter((s) => !s.skipped).length} words worked on, ${summary.filter((s) => s.skipped).length} already full, ${uploadedTotal} sentences uploaded`);
+else for (const s of summary) console.log(`${s.lemma}\t${s.skipped ? 'already full' : `${s.added}/${s.wanted}${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' uploaded'}`}`);
+info('this run :', JSON.stringify(runTotals()));
+info('all runs :', JSON.stringify(allTimeTotals()));
+await finishRun('done');
