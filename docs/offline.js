@@ -80,7 +80,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now().to
 export function answer(card, rating, extra = {}, now = Date.now()) {
   const ev = { id: uuid(), cardId: card.id, rating, at: now, ...extra };
   S.events.push(ev);
-  S.history.push({ eventId: ev.id, card: structuredClone(card) });
+  S.history.push({ eventId: ev.id, card: structuredClone(card), ms: ev.ms });
   if (S.history.length > MAX_HISTORY) S.history.shift();
   S.queue = S.queue.filter((c) => c.id !== card.id);
   const p = card.preview?.[rating === 3 ? "good" : "again"];

@@ -5,6 +5,7 @@ import { VERSION } from "./version.js";
 import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
+import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
 import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
@@ -142,6 +143,7 @@ function showCurrent() {
   if (R.card) R.emptyChecked = false;
   else if (!R.emptyChecked && !R.loading) { onRefresh(); return; } // queue ran dry: ask the server once for what is due now
   R.phase = "ask";
+  R.shownAt = performance.now(); // answer time starts when the card is shown
   R.typed = "";
   R.correct = false;
   R.played = false;
@@ -736,13 +738,18 @@ function canRateNow() {
 function rate(rating) {
   const card = R.card;
   if (!card || !canRateNow()) return;
-  off.answer(card, rating, card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId });
+  const redo = R.redoMs?.cardId === card.id ? R.redoMs.ms : null; // after an undo the answer keeps its first time
+  R.redoMs = null;
+  const ms = redo ?? Math.min(60000, Math.max(0, Math.round(performance.now() - (R.shownAt ?? performance.now()))));
+  off.answer(card, rating, { ...(card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId }), ms });
   showCurrent();
   syncNow();
 }
 
 function onUndo() {
+  const last = off.S.history.at(-1);
   if (!off.undo()) return;
+  R.redoMs = last?.ms !== undefined ? { cardId: last.card.id, ms: last.ms } : null; // the redo answer keeps this time
   showCurrent();
   toast("Undid the last answer");
   syncNow();
@@ -1020,24 +1027,251 @@ async function renderWords() {
 }
 
 // ------------------------------------------------------------------ stats
+// Anki-style statistics. The Worker sends each section per kind; ST.filter (both / spelling / listening) is applied
+// here (docs/stats.js), so the chips, ranges and toggles redraw from the last answer without asking the server again.
+const ST = { filter: "both", range: "1m", mode: "count", data: null };
+const SVGNS = "http://www.w3.org/2000/svg";
+let svgId = 0;
+function svg(tag, attrs = {}, ...kids) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+  for (const c of kids.flat()) if (c) n.append(c);
+  return n;
+}
+const TYPE_NAMES = { learning: "Learning", young: "Young", mature: "Mature", relearning: "Relearning" };
+const COUNT_NAMES = { new: "New", learning: "Learning", relearning: "Relearning", young: "Young", mature: "Mature", suspended: "Suspended" };
+const cVar = (name) => (name === "new" ? "--c-new" : name === "suspended" ? "--c-susp" : `--t-${name}`);
+
+/** Vertical stacked bars. cols = [{ segs: [v, ...], title, label? }]; segKeys name the colour of each segment. */
+function barsChart(cols, segKeys, { height = 120, ticks = null, hi = null, labels = [] } = {}) {
+  const W = 340, L = 30, B = 16, T = 6, H = height;
+  const totals = cols.map((c) => c.segs.reduce((a, b) => a + b, 0));
+  const sc = ticks ?? barScale(Math.max(0, ...totals));
+  const n = cols.length, slot = (W - L) / Math.max(1, n), bw = Math.max(1, slot * (n > 100 ? 0.9 : 0.72));
+  const y = (v) => T + (H - T - B) * (1 - v / sc.max);
+  const ids = segKeys.map((k) => `g${++svgId}`);
+  const defs = svg("defs", {}, segKeys.map((k, i) => svg("linearGradient", { id: ids[i], x1: 0, y1: 0, x2: 0, y2: 1 },
+    svg("stop", { offset: "0%", style: `stop-color:var(${cVar(k)});stop-opacity:1` }), svg("stop", { offset: "100%", style: `stop-color:var(${cVar(k)});stop-opacity:.6` }))));
+  const out = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "st-chart", role: "img" }, defs);
+  for (const t of sc.ticks) {
+    out.append(svg("line", { x1: L, x2: W, y1: y(t), y2: y(t), class: "st-grid" }));
+    const tx = svg("text", { x: L - 4, y: y(t) + 3, class: "st-tick", "text-anchor": "end" }); tx.textContent = String(Math.round(t * 10) / 10); out.append(tx);
+  }
+  cols.forEach((c, i) => {
+    let acc = 0;
+    const x = L + i * slot + (slot - bw) / 2;
+    const g = svg("g", { class: i === hi ? "st-hi" : "" });
+    const tt = svg("title"); tt.textContent = c.title ?? ""; g.append(tt);
+    c.segs.forEach((v, j) => {
+      if (v <= 0) return;
+      g.append(svg("rect", { x, width: bw, y: y(acc + v), height: Math.max(0.5, y(acc) - y(acc + v)), fill: `url(#${ids[j]})`, rx: Math.min(2, bw / 3) }));
+      acc += v;
+    });
+    out.append(g);
+  });
+  for (const [i, text] of labels) {
+    const tx = svg("text", { x: L + i * slot + slot / 2, y: H - 3, class: "st-tick", "text-anchor": i === 0 ? "start" : i >= n - 1 ? "end" : "middle" }); tx.textContent = text; out.append(tx);
+  }
+  return out;
+}
+
+/** Calendar heatmap: columns are weeks (Sunday first), rows weekdays, the last 53 weeks ending today. */
+function heatmap(days, endDay) {
+  const by = new Map(days.map((d) => [d.day, d.reviews]));
+  const wd = (day) => new Date(`${day}T00:00:00Z`).getUTCDay();
+  const weeks = 53, cell = 10, gap = 2, step = cell + gap, left = 0;
+  const start = addDays(endDay, -(weeks - 1) * 7 - wd(endDay));
+  const max = Math.max(0, ...[...by.values()]);
+  const out = svg("svg", { viewBox: `0 0 ${weeks * step} ${7 * step + 12}`, class: "st-chart st-heat", role: "img", id: "st-heat" });
+  let lastMonth = "";
+  for (let w = 0; w < weeks; w++) {
+    for (let d = 0; d < 7; d++) {
+      const day = addDays(start, w * 7 + d);
+      if (day > endDay) continue;
+      const n = by.get(day) ?? 0;
+      const r = svg("rect", { x: left + w * step, y: d * step + 12, width: cell, height: cell, rx: 2.5, class: `st-h${heatLevel(n, max)}` });
+      const tt = svg("title"); tt.textContent = `${day}: ${n} review${n === 1 ? "" : "s"}`; r.append(tt);
+      out.append(r);
+      if (d === 0 && day.slice(5, 7) !== lastMonth && day.slice(8) <= "07") {
+        lastMonth = day.slice(5, 7);
+        const t = svg("text", { x: w * step, y: 8, class: "st-tick" }); t.textContent = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+lastMonth - 1]; out.append(t);
+      }
+    }
+  }
+  return out;
+}
+
+function donut(parts) {
+  const total = parts.reduce((a, p) => a + p.n, 0);
+  const R = 42, C = 2 * Math.PI * R;
+  const out = svg("svg", { viewBox: "0 0 120 120", class: "st-donut", role: "img" });
+  out.append(svg("circle", { cx: 60, cy: 60, r: R, fill: "none", class: "st-donut-bg", "stroke-width": 16 }));
+  let off = 0;
+  if (total) for (const p of parts) {
+    if (!p.n) continue;
+    const len = (p.n / total) * C;
+    out.append(svg("circle", { cx: 60, cy: 60, r: R, fill: "none", "stroke-width": 16, style: `stroke:var(${cVar(p.key)})`, "stroke-dasharray": `${Math.max(0, len - 1)} ${C - Math.max(0, len - 1)}`, "stroke-dashoffset": -off, transform: "rotate(-90 60 60)" }));
+    off += len;
+  }
+  const t = svg("text", { x: 60, y: 64, "text-anchor": "middle", class: "st-donut-n" }); t.textContent = String(total); out.append(t);
+  return out;
+}
+
+function legend(items) {
+  return el("div", { class: "st-legend" }, items.map(([key, text]) => el("span", {}, el("i", { style: `background:var(${cVar(key)})` }), text)));
+}
+
+function chipRow(options, current, onPick, id) {
+  return el("div", { class: "st-chips", id }, options.map(([val, label, disabled]) => {
+    const b = el("button", { class: "st-chip", type: "button", "data-val": val, "aria-pressed": String(val === current), text: label });
+    if (disabled) b.disabled = true;
+    b.addEventListener("click", () => onPick(val));
+    return b;
+  }));
+}
+
 async function renderStats() {
   const box = $("screen-stats");
-  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  if (!ST.data) box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
   let s;
   try { s = await api.getStats(); } catch (e) { return screenError(box, e); }
-  const max = Math.max(1, ...s.reviews_per_day.map((d) => d.reviews));
+  ST.data = s;
+  if (route() === "stats") drawStats(box, s);
+}
+
+function drawStats(box, s) {
+  const top = box.scrollTop;
+  const f = ST.filter;
+  const daily = s.daily ?? [];
+  const todayKey = s.today?.day ?? daily.at(-1)?.day ?? new Date().toISOString().slice(0, 10);
+  const redraw = () => drawStats(box, s);
   const tile = (label, value) => el("div", { class: "tile" }, el("b", { text: String(value) }), label);
-  box.replaceChildren(
-    el("h2", { text: "Stats" }),
-    el("div", { class: "tiles", id: "tiles" }, tile("Due now", s.due.now), tile("Due today", s.due.today), tile("Known words", s.known), tile("Learning words", s.learning),
-      tile("Words in Malmun", s.totals.words), tile("Need sentences", s.needs_sentences)),
+  const section = (title, id, ...kids) => el("section", { class: "st-sec", id }, el("h3", { text: title }), ...kids);
+  const sinceNote = timeNote(s.time_recorded_since, s.tz);
+
+  // Reviews per day (30 days). The ids tiles / bars / bars-axis / retention / most-again / pool are the long-standing hooks.
+  const last30 = daily.length ? lastDays(daily, todayKey, 30, f) : null;
+  const perDay = last30 ? last30.map((d) => ({ day: d.day, reviews: d.reviews, again: d.again })) : s.reviews_per_day;
+  const max = Math.max(1, ...perDay.map((d) => d.reviews));
+  const parts = [el("h2", { text: "Stats" }),
+    chipRow([["both", "Both"], ["spelling", "Spelling"], ["listening", "Listening"]], f, (v) => { ST.filter = v; redraw(); }, "st-filter")];
+
+  parts.push(el("div", { class: "tiles", id: "tiles" }, tile("Due now", s.due.now), tile("Due today", s.due.today), tile("Known words", s.known), tile("Learning words", s.learning),
+    tile("Words in Malmun", s.totals.words), tile("Need sentences", s.needs_sentences)));
+
+  if (s.today) {
+    const t = addCounts(Object.fromEntries(KINDS.map((k) => [k, s.today[k]])), f);
+    const timeTxt = t.timed ? fmtDuration(t.ms) : "–";
+    parts.push(section("Today", "st-today",
+      el("div", { class: "tiles" },
+        tile("Reviews", t.reviews ?? 0), tile("Cards", t.cards ?? 0), tile("Again", t.again ?? 0 ? `${t.again} (${fmtPct(t.again, t.reviews)})` : 0), tile(t.timed ? `Time · ${fmtDuration(t.ms / t.timed)}/card` : "Time (not recorded)", timeTxt)),
+      el("div", { class: "muted st-sub" }, ["learning", "young", "mature", "relearning"].map((k) => `${TYPE_NAMES[k]} ${t[k] ?? 0}`).join(" · "))));
+  }
+
+  if (s.future_due) {
+    const arr = futureRange(s.future_due, ST.range, f);
+    const total = arr.reduce((a, b) => a + b, 0), tomorrow = arr[1] ?? 0;
+    parts.push(section("Future due", "st-future",
+      chipRow([["1m", "1 month"], ["3m", "3 months"], ["1y", "1 year"]], ST.range, (v) => { ST.range = v; redraw(); }, "st-range"),
+      barsChart(arr.map((n, i) => ({ segs: [n], title: `${i === 0 ? "Overdue + today" : `In ${i} day${i === 1 ? "" : "s"}`}: ${n}` })), ["young"],
+        { labels: [[0, "today"], [arr.length - 1, `+${arr.length - 1}d`]] }),
+      el("div", { class: "muted st-sub", id: "st-future-sum", text: `Due now or today ${arr[0]} · tomorrow ${tomorrow} · ${total} in the next ${arr.length} days` })));
+  }
+
+  if (daily.length) {
+    const year = lastDays(daily, todayKey, 365, f);
+    const studied = year.filter((d) => d.reviews > 0).length;
+    let streak = 0;
+    for (let i = year.length - 1; i >= 0 && (year[i].reviews > 0 || (i === year.length - 1)); i--) if (year[i].reviews > 0) streak++;
+    parts.push(section("Calendar", "st-calendar", el("div", { class: "st-heatwrap" }, heatmap(year, todayKey)),
+      el("div", { class: "muted st-sub", text: `${studied} days studied in the last year · streak ${streak} day${streak === 1 ? "" : "s"}` }),
+      el("div", { class: "st-heat-legend muted" }, "Less", [0, 1, 2, 3, 4].map((l) => el("i", { class: `st-h${l}` })), "More")));
+
+    // Reviews by card type (count or time)
+    const timeOk = timeAvailable(s.time_recorded_since);
+    const mode = timeOk ? ST.mode : "count";
+    const keys = ["learning", "young", "mature", "relearning"];
+    const cols = last30.map((d) => {
+      const share = (t) => d.types[t][0] + d.types[t][1];
+      const segs = mode === "count" ? keys.map(share) : keys.map((t) => (d.reviews ? (d.ms / 60000) * (share(t) / d.reviews) : 0));
+      return { segs, title: `${d.day}: ${d.reviews} reviews${d.timed ? `, ${fmtDuration(d.ms)}` : ""}` };
+    });
+    const totalRev = last30.reduce((a, d) => a + d.reviews, 0), totalMs = last30.reduce((a, d) => a + d.ms, 0), timed = last30.reduce((a, d) => a + d.timed, 0);
+    const days = last30.filter((d) => d.reviews > 0).length;
+    const firstShown = Date.parse(`${last30[0].day}T00:00:00Z`);
+    const partial = timeOk && mode === "time" && s.time_recorded_since > firstShown + 86400000;
+    parts.push(section("Reviews", "st-reviews",
+      chipRow([["count", "Count"], ["time", "Time", !timeOk]], mode, (v) => { ST.mode = v; redraw(); }, "st-mode"),
+      barsChart(cols, keys, { labels: [[0, last30[0].day.slice(5)], [29, "today"]] }),
+      legend(keys.map((k) => [k, TYPE_NAMES[k]])),
+      el("div", { class: "muted st-sub", id: "st-reviews-sum", text: mode === "count"
+        ? `${totalRev} reviews in 30 days · ${days} days studied · ${days ? Math.round(totalRev / days) : 0} per studied day`
+        : `${fmtDuration(totalMs)} in 30 days · ${timed ? fmtDuration(totalMs / timed) : "0s"} per card` }),
+      !timeOk || partial ? el("div", { class: "muted st-sub", id: "st-time-note", text: sinceNote }) : null));
+  }
+
+  if (s.card_counts) {
+    const c = addCounts(s.card_counts, f);
+    const names = ["new", "learning", "relearning", "young", "mature", "suspended"];
+    const total = names.reduce((a, k) => a + (c[k] ?? 0), 0);
+    parts.push(section("Card counts", "st-counts",
+      el("div", { class: "st-donut-row" }, donut(names.map((k) => ({ key: k, n: c[k] ?? 0 }))),
+        el("ul", { class: "st-numbers" }, names.map((k) => el("li", {}, el("i", { style: `background:var(${cVar(k)})` }), el("span", { text: COUNT_NAMES[k] }), el("b", { text: String(c[k] ?? 0) }))))),
+      el("div", { class: "muted st-sub", text: `${total} cards` })));
+  }
+
+  const hist = (title, id, edges, vals, labelOf, key, note) => section(title, id,
+    barsChart(vals.map((n, i) => ({ segs: [n], title: `${labelOf[i]}: ${n} card${n === 1 ? "" : "s"}` })), [key],
+      { labels: [[0, labelOf[0]], [Math.floor(vals.length / 2), labelOf[Math.floor(vals.length / 2)]], [vals.length - 1, labelOf[vals.length - 1]]] }), note ? el("div", { class: "muted st-sub", text: note }) : null);
+  if (s.intervals) {
+    const vals = binsFor(s.intervals, f), lab = binLabels(s.intervals.edges, "d");
+    parts.push(hist("Intervals", "st-intervals", s.intervals.edges, vals, lab, "mature", "Review cards by days until they are due again"));
+  }
+  if (s.memory) {
+    const m = s.memory, a = avgMemory(m.avg, f);
+    const dl = m.difficulty.edges.map(String);
+    const rl = m.retrievability.edges.slice(0, -1).map((e, i) => `${e}-${m.retrievability.edges[i + 1]}%`);
+    parts.push(section("Card memory", "st-memory",
+      a ? el("div", { class: "tiles", id: "st-avg" }, tile("Average difficulty", a.difficulty.toFixed(1)), tile("Average stability", `${a.stability.toFixed(1)} d`), tile("Average retrievability", `${Math.round(a.retrievability)}%`)) : el("p", { class: "muted", text: "No cards with memory data yet." }),
+      el("h4", { text: "Difficulty" }), barsChart(binsFor(m.difficulty, f).map((n, i) => ({ segs: [n], title: `Difficulty ${dl[i]}: ${n}` })), ["relearning"], { height: 100, labels: [[0, "easy"], [9, "hard"]] }),
+      el("h4", { text: "Stability" }), barsChart(binsFor(m.stability, f).map((n, i) => ({ segs: [n], title: `${binLabels(m.stability.edges, "d")[i]}: ${n}` })), ["mature"], { height: 100, labels: [[0, "1d"], [15, "1y+"]] }),
+      el("h4", { text: "Retrievability" }), barsChart(binsFor(m.retrievability, f).map((n, i) => ({ segs: [n], title: `${rl[i]}: ${n}` })), ["young"], { height: 100, labels: [[0, "0%"], [9, "100%"]] })));
+  }
+  if (s.hourly) {
+    const h = hourlyFor(s.hourly, f);
+    parts.push(section("Hourly breakdown", "st-hourly",
+      barsChart(h.reviews.map((n, i) => ({ segs: [h.good[i] ?? 0, n - (h.good[i] ?? 0)], title: `${String(i).padStart(2, "0")}:00: ${n} reviews, ${n - (h.good[i] ?? 0)} Again` })), ["young", "relearning"],
+        { labels: [[0, "0h"], [6, "6h"], [12, "12h"], [18, "18h"], [23, "23h"]] }),
+      legend([["young", "Good"], ["relearning", "Again"]])));
+  }
+  if (daily.length) {
+    const sums = Object.fromEntries(Object.keys(TYPE_NAMES).map((t) => [t, [0, 0]]));
+    for (const d of daily) { const t = dayTotals(d, f); for (const k in sums) { sums[k][0] += t.types[k][0]; sums[k][1] += t.types[k][1]; } }
+    const row = (k) => { const [g, a] = sums[k]; return el("tr", {}, el("td", { text: TYPE_NAMES[k] }), el("td", { text: String(a) }), el("td", { text: String(g) }), el("td", { text: fmtPct(g, g + a) })); };
+    parts.push(section("Answer buttons", "st-buttons",
+      el("table", { class: "st-table" }, el("tr", {}, ["Card type", "Again", "Good", "Correct"].map((h) => el("th", { text: h }))), Object.keys(TYPE_NAMES).map(row)),
+      el("div", { class: "muted st-sub", text: "All time" })));
+    const added = last30.map((d) => ({ segs: [d.added], title: `${d.day}: ${d.added} new` }));
+    parts.push(section("Added", "st-added", barsChart(added, ["learning"], { labels: [[0, last30[0].day.slice(5)], [29, "today"]] }),
+      el("div", { class: "muted st-sub", text: `New cards started per day · ${last30.reduce((a, d) => a + d.added, 0)} in 30 days` })));
+  }
+  if (s.true_retention) {
+    const wins = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last week"], ["month", "Last month"], ["year", "Last year"], ["all", "All time"]];
+    const cell = (p) => el("td", { text: p[0] + p[1] ? `${fmtPct(p[0], p[0] + p[1])} (${p[0]}/${p[0] + p[1]})` : "–" });
+    parts.push(section("True retention", "st-retention",
+      el("table", { class: "st-table" }, el("tr", {}, ["", "Young", "Mature", "Total"].map((h) => el("th", { text: h }))),
+        wins.map(([w, label]) => { const r = trueRetention(s.true_retention, w, f); return el("tr", {}, el("td", { text: label }), cell(r.young), cell(r.mature), cell(r.all)); })),
+      el("div", { class: "muted st-sub", text: "Share of review answers that were Good (learning cards left out)" })));
+  }
+
+  parts.push(
     el("h3", { text: "Reviews per day (30 days)" }),
-    el("div", { class: "bars", id: "bars" }, s.reviews_per_day.map((d, i) => {
+    el("div", { class: "bars", id: "bars" }, perDay.map((d, i) => {
       const again = d.reviews ? Math.round((d.again / d.reviews) * 100) : 0; // the red part of a bar is the Again share
-      return el("div", { class: i === s.reviews_per_day.length - 1 ? "today" : "", title: `${d.day}: ${d.reviews} reviews, ${d.again} Again`,
+      return el("div", { class: i === perDay.length - 1 ? "today" : "", title: `${d.day}: ${d.reviews} reviews, ${d.again} Again`,
         style: `height:${Math.max(1, (d.reviews / max) * 100)}%;--again-share:${again}%` });
     })),
-    el("div", { class: "bars-axis muted", id: "bars-axis" }, el("span", { text: s.reviews_per_day[0].day.slice(5) }), el("span", { text: `most ${Math.max(...s.reviews_per_day.map((d) => d.reviews))} a day · red = Again` }), el("span", { text: "today" })),
+    el("div", { class: "bars-axis muted", id: "bars-axis" }, el("span", { text: perDay[0].day.slice(5) }), el("span", { text: `most ${Math.max(...perDay.map((d) => d.reviews))} a day · red = Again` }), el("span", { text: "today" })),
     el("h3", { text: "Retention (Good on review cards, 30 days)" }),
     el("div", { class: "tiles", id: "retention" }, ["spelling", "listening"].map((k) => {
       const r = s.retention[k];
@@ -1054,6 +1288,8 @@ async function renderStats() {
       ? el("ul", { class: "list", id: "pool" }, s.sentence_pool.map((p) => el("li", {}, el("span", { text: p.lemma }), el("span", { class: "muted", text: `${p.sentences}` }))))
       : el("p", { class: "muted", text: "No learning words have sentences yet." }),
   );
+  box.replaceChildren(...parts);
+  box.scrollTop = top;
 }
 
 function screenError(box, e) {

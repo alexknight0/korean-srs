@@ -263,6 +263,8 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     settle(page)
     due = {c["id"] for c in batch()["cards"] if c["kind"] == "spelling" and not c["isNew"]}
     check({KO[w] + ":spelling" for w in answered} <= due, f"after undoing and syncing, the server has the three review cards due again {sorted(due)}")
+    answered_evs = [e for p in posts for e in p["events"] if e.get("kind", "review") == "review"]
+    check(len(answered_evs) >= 3 and all(isinstance(e.get("ms"), int) and 0 <= e["ms"] <= 60000 for e in answered_evs), f"answered events carry ms {[e.get('ms') for e in answered_evs]}")
     kinds = [e.get("kind", "review") for p in posts for e in p["events"]]
     check(kinds.count("undo") == 3 and kinds.count("review") == 3, f"undo events were sent to the server {kinds}")
 
@@ -430,6 +432,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
           "most-Again list shows the words in order with their counts")
     page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/stats-web-data.png"), full_page=True)
     page.unroute("**/stats")
+    test_stats_sections(page, base, real)
 
     # ---------------------------------------------------------------- settings persist
     page.goto(base + "#settings")
@@ -543,6 +546,97 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
     bad = [e for e in errors if "Failed to load resource" not in e and "net::ERR" not in e]
     check(not bad, f"no page errors {bad[:3]}")
+
+
+def fake_stats(real, since):
+    """A full /stats body with a year of reviews, built for the layout and filter checks (never sent anywhere)."""
+    import datetime
+    today = datetime.date.fromisoformat(real["today"]["day"])
+    def kind(i, mul):
+        n = (i * 7 + mul) % 19
+        g = lambda x: [max(0, x - (1 if x % 4 == 0 else 0)), 1 if x % 4 == 0 else 0]
+        return {"learning": g(n // 4), "young": g(n // 2), "mature": g(n // 4), "relearning": g(n // 8),
+                "ms": n * 6000 if since else 0, "timed": n if since else 0, "added": 2 if i % 5 == 0 else 0}
+    daily = [{"day": (today - datetime.timedelta(days=i)).isoformat(), "spelling": kind(i, 3), "listening": kind(i, 8)} for i in range(330, -1, -1) if i % 9 != 4]
+    zero = {"young": [0, 0], "mature": [0, 0]}
+    win = {"young": [30, 4], "mature": [22, 2]}
+    ed = [1, 2, 3, 4, 5, 6, 7, 8, 11, 15, 22, 31, 61, 91, 181, 366]
+    hist = lambda n, seed: [(i * seed + 3) % 17 for i in range(n)]
+    both = lambda f: {"spelling": f(1), "listening": f(2)}
+    fut = lambda m: [((i * 5 + m) % 13) + (30 if i == 0 else 0) for i in range(366)]
+    return dict(real, tz="Australia/Brisbane", day_start_hour=4, time_recorded_since=since,
+        today={"day": today.isoformat(), **both(lambda m: {"cards": 9 * m, "reviews": 12 * m, "again": 2 * m, "ms": 90000 * m if since else 0, "timed": 12 * m if since else 0, "learning": 5 * m, "young": 4 * m, "mature": 2 * m, "relearning": m})},
+        daily=daily, true_retention={k: {w: win if w != "today" else zero for w in ("today", "yesterday", "week", "month", "year", "all")} for k in ("spelling", "listening")},
+        future_due={"days": 366, **both(fut)},
+        card_counts=both(lambda m: {"new": 12 * m, "learning": 3 * m, "relearning": m, "young": 20 * m, "mature": 9 * m, "suspended": m}),
+        intervals={"edges": ed, **both(lambda m: hist(16, m + 2))},
+        memory={"difficulty": {"edges": list(range(1, 11)), **both(lambda m: hist(10, m + 4))}, "stability": {"edges": ed, **both(lambda m: hist(16, m + 5))},
+                "retrievability": {"edges": list(range(0, 101, 10)), **both(lambda m: hist(10, m + 6))},
+                "avg": both(lambda m: {"n": 30 * m, "difficulty": 4.5 + m, "stability": 12.3 * m, "retrievability": 88.0 - m})},
+        hourly=both(lambda m: {"reviews": [(h * m) % 11 + (8 if 7 <= h <= 22 else 0) for h in range(24)], "good": [((h * m) % 11 + (8 if 7 <= h <= 22 else 0)) * 4 // 5 for h in range(24)]}),
+        agg={"cached": True})
+
+
+def test_stats_sections(page, base, real):
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    fake = fake_stats(real, since=int(time.time() * 1000) - 20 * 86400000)
+    page.route("**/stats", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers={"Access-Control-Allow-Origin": "*"}))
+    n_calls = []
+    page.on("request", lambda r: n_calls.append(1) if r.url.endswith("/stats") else None)
+    page.goto(base + "#home"); page.goto(base + "#stats")
+    page.wait_for_selector("#st-calendar svg")
+    for sec in ("today", "future", "calendar", "reviews", "counts", "intervals", "memory", "hourly", "buttons", "added", "retention"):
+        check(page.locator(f"#st-{sec}").count() == 1, f"stats section {sec} renders")
+    check(page.locator("#tiles .tile").count() == 6 and page.locator("#bars div").count() == 30 and page.locator("#retention .tile").count() >= 2
+          and page.locator("#most-again").count() + page.locator("#screen-stats p.muted").count() >= 1, "old stats ids are still there")
+    check(page.locator("#st-heat rect").count() > 300, f"heatmap has day cells ({page.locator('#st-heat rect').count()})")
+    check(page.locator("#st-donut, .st-donut").count() == 1 and "Mature" in page.inner_text("#st-counts"), "card counts donut and numbers")
+    body = page.inner_text("#screen-stats")
+    check("null" not in body and "undefined" not in body and "NaN" not in body, "stats screen shows no null/undefined/NaN")
+    # filter: Both adds the kinds, Spelling shows only its own
+    both_new = page.inner_text("#st-counts .st-numbers li:first-child")
+    page.click('#st-filter [data-val="spelling"]')
+    sp_new = page.inner_text("#st-counts .st-numbers li:first-child")
+    check(both_new.split()[-1] == "36" and sp_new.split()[-1] == "12", f"filter switches card counts both={both_new!r} spelling={sp_new!r}")
+    check(len(n_calls) == 1, f"changing the filter does not refetch ({len(n_calls)} calls)")
+    check(page.get_attribute('#st-filter [data-val="spelling"]', "aria-pressed") == "true", "filter chip shows it is selected")
+    page.click('#st-filter [data-val="both"]')
+    # range chips change the Future due bars
+    f1 = page.locator("#st-future svg rect").count()
+    page.click('#st-range [data-val="1y"]')
+    f2 = page.locator("#st-future svg rect").count()
+    check(f2 > f1 * 3, f"future due range 1y draws more bars than 1m ({f1} -> {f2})")
+    check(page.get_attribute('#st-range [data-val="1y"]', "aria-pressed") == "true", "range chip selected")
+    # count / time toggle
+    check("reviews in 30 days" in page.inner_text("#st-reviews-sum"), "reviews summary in count mode")
+    page.click('#st-mode [data-val="time"]')
+    check(" per card" in page.inner_text("#st-reviews-sum"), "time mode shows time per card")
+    page.click('#st-mode [data-val="count"]')
+    # shots at phone width, dark and light
+    for scheme in ("dark", "light"):
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_timeout(150)
+        page.screenshot(path=f"{shots}/stats-web-{scheme}-top.png")
+        page.set_viewport_size({"width": 420, "height": 4200})  # the page scrolls inside, so a tall viewport shows everything
+        page.wait_for_timeout(150)
+        page.screenshot(path=f"{shots}/stats-web-{scheme}-full.png")
+        page.set_viewport_size({"width": 420, "height": 800})
+    sw = page.evaluate("[document.querySelector('#screen-stats').scrollWidth, document.querySelector('#screen-stats').clientWidth]")
+    check(sw[0] <= sw[1] + 1, f"stats screen does not scroll sideways {sw}")
+    # time not recorded: before any, and recorded only recently
+    for since, expect in ((None, "Not recorded yet"), (int(time.time() * 1000) - 3 * 86400000, "Not recorded before")):
+        fk = fake_stats(real, since=since)
+        page.unroute("**/stats")
+        page.route("**/stats", (lambda body: lambda r: r.fulfill(status=200, content_type="application/json", body=body, headers={"Access-Control-Allow-Origin": "*"}))(json.dumps(fk)))
+        page.goto(base + "#home"); page.goto(base + "#stats")
+        page.wait_for_selector("#st-reviews")
+        if since is None:
+            check(page.is_disabled('#st-mode [data-val="time"]'), "time toggle is disabled when time was never recorded")
+        else:
+            page.click('#st-mode [data-val="time"]')
+        check(expect in page.inner_text("#st-reviews"), f"reviews shows {expect!r}")
+    page.emulate_media(color_scheme="no-preference")
+    page.unroute("**/stats")
 
 
 def fake_word(lemma, english, cards=(), servable=3, issue=None, pos=None, eta=None, eta_day=None, state="active", reason=None):
