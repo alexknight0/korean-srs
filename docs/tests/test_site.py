@@ -517,6 +517,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
+    test_design_shots(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -734,8 +735,8 @@ def test_word_popup(browser, base, info, admin, errors):
     classes = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.dataset.lemma + ':' + e.className)")
     check(classes == ["책:w w-known", "고르다:w w-learning", "달:w w-probable", "별:w w-unknown", "의자:w w-ignored"], f"popup: spans carry their state class {classes}")
     colours = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => getComputedStyle(e).color)")
-    check(colours[3] == "rgb(255, 214, 92)" and colours[1] == "rgb(126, 226, 184)" and colours[0] != colours[3] and colours[0] == colours[2], f"popup: unknown yellow, learning green, known/probable plain {colours}")
-    check(page.eval_on_selector('#ans-ko .w[data-lemma="고르다"]', "e => getComputedStyle(e).textDecorationLine + getComputedStyle(e).textDecorationStyle") == "underlinedotted", "popup: learning words have a dotted underline")
+    check(colours[3] == "rgb(183, 121, 31)" and colours[1] == "rgba(0, 0, 0, 0)" and colours[0] != colours[3] and colours[0] == colours[2], f"popup: unknown amber, learning target gradient text (transparent), known/probable plain {colours}")
+    check(page.eval_on_selector('#ans-ko .w[data-lemma="고르다"]', "e => getComputedStyle(e).borderBottomStyle + getComputedStyle(e).borderBottomWidth") in ("solid2.5px", "solid2px"), "popup: the target word has the gradient text and a solid underline")
 
     b0 = word_box(page, "의자")
     page.mouse.move((b0["l"] + b0["r"]) / 2, (b0["t"] + b0["b"]) / 2)
@@ -892,6 +893,7 @@ def test_word_popup(browser, base, info, admin, errors):
         page.wait_for_selector("#word-card", state="detached")
     # a short window: the card stays BELOW the word (never over the sentence) and scrolls
     page.set_viewport_size({"width": 390, "height": 480})
+    page.eval_on_selector('#ans-ko .w[data-lemma="별"]', "e => e.scrollIntoView({block: 'start'})")  # the answer cards are taller than a short window, so the card area scrolls
     b = word_box(page, "별")
     page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
@@ -1145,6 +1147,61 @@ def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
     page.wait_for_selector("#chat .chat-md")
     check(page.locator("#chat .chat-model").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
     ctx.close()
+
+
+def test_design_shots(browser, base, info, admin, errors):
+    """Calm-with-gradients design: screenshots in light and dark (~/.tmp/malmun-shots/design-web-*.png) plus a few style checks."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    admin("/admin/sentences", "POST", {"sentences": [{"id": "designchat", "lemma": "고르다", "ko": POPUP_KO, "en": "popup sentence", "lemmas": ["책", "고르다", "달", "별", "의자"], "voice": "Leda"}]})
+    for scheme in ("light", "dark"):
+        vp = {"width": 390, "height": 844}
+        # home + spelling + stats + words (real fixture data)
+        ctx = new_context(browser, base, info, viewport=vp)
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        page.goto(base + "#home")
+        page.wait_for_selector("#home-modes .mode-row")
+        page.wait_for_function("!document.getElementById('screen-home').textContent.includes('Loading')", timeout=15000)
+        check(page.locator("#today-card").count() == 1 and page.locator(".mr-icon").count() == 3 and page.locator(".home-today .chip").count() == 3, f"design ({scheme}): home has the today card, icon tiles and three numbers")
+        bg = page.evaluate("getComputedStyle(document.documentElement).backgroundImage")
+        check("linear-gradient" in bg, f"design ({scheme}): the page background is a gradient")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-home.png")
+        page.click('#home-modes [data-mode="spelling"]')
+        page.wait_for_selector("#typed", timeout=20000)
+        page.screenshot(path=f"{shots}/design-web-{scheme}-spelling.png")
+        page.fill("#typed", "ㅁㅁㅁ")
+        page.click("#check")
+        page.wait_for_selector("#answer-panel")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-spelling-answer.png")
+        page.goto(base + "#stats")
+        page.wait_for_selector("#tiles")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-stats.png")
+        page.goto(base + "#words")
+        page.wait_for_selector("#screen-words h3", timeout=15000)
+        page.screenshot(path=f"{shots}/design-web-{scheme}-words.png")
+        ctx.close()
+        # listening question / answer / popup / chat
+        ctx = popup_context(browser, base, info, viewport=vp, sid="designchat")
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_selector("#show", timeout=20000)
+        check(page.locator(".play").count() == 1, f"design ({scheme}): listening question has the gradient Play tile")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-listening.png")
+        page.click("#show")
+        page.wait_for_selector("#ans-ko .w")
+        check(page.locator("#ans-ko .w[data-target]").count() == 1, f"design ({scheme}): the target word is marked in the sentence")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-answer.png")
+        b = word_box(page, "책")
+        page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+        page.wait_for_selector("#word-card .wc-ask")
+        page.screenshot(path=f"{shots}/design-web-{scheme}-word-popup.png")
+        page.click("#word-card .wc-ask")
+        page.wait_for_selector("#chat .chat-md")
+        page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+        page.screenshot(path=f"{shots}/design-web-{scheme}-chat.png")
+        ctx.close()
 
 
 def second_card_differs(page, first):

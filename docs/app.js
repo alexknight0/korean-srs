@@ -302,8 +302,8 @@ function renderListening(card, area, dock) {
     area.append(el("div", { class: "muted", text: "Listen, then show the answer." }));
     dock.append(el("button", { id: "show", type: "button", class: "primary", onclick: showAnswer, text: "Show answer" }));
   } else {
-    area.append(koBig(p), el("div", { class: "en-line", id: "ans-en", text: p.en }),
-      el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
+    area.append(el("div", { class: "ans-card" }, el("div", { class: "lbl", text: "KOREAN" }), koBig(p), el("div", { class: "lbl", text: "ENGLISH" }), el("div", { class: "en-line", id: "ans-en", text: p.en })),
+      el("div", { class: "word-box" }, el("div", { class: "lbl", text: "WORD" }), el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` })));
     if (p.sentenceId) area.append(el("button", { type: "button", id: "ask-sentence", class: "ask-sentence", onclick: () => openChat(null), text: "✦ Ask about the whole sentence" }));
     if (p.origin) area.append(originView(p.origin));
     dock.append(el("button", { id: "hide", type: "button", class: "hide-btn", title: "Hide the sentence again (key h)", onclick: hideAnswer, text: "Hide sentence" }), ratingRow(card, null));
@@ -326,7 +326,7 @@ function koBig(p) {
     if (a < at) continue; // overlapping span: ignore
     if (a > at) box.append(p.ko.slice(at, a));
     const w = p.words[lemma];
-    box.append(el("span", { class: w ? `w w-${w.state}` : "", "data-lemma": w ? lemma : null, "data-start": w ? a : null, "data-end": w ? b : null, text: p.ko.slice(a, b) }));
+    box.append(el("span", { class: w ? `w w-${w.state}` : "", "data-lemma": w ? lemma : null, "data-target": w && lemma === p.lemma ? "" : null, "data-start": w ? a : null, "data-end": w ? b : null, text: p.ko.slice(a, b) }));
     at = b;
   }
   if (at < p.ko.length) box.append(p.ko.slice(at));
@@ -792,6 +792,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------ home
+const MODE_ICON = { all: "✦", spelling: "가", listening: "♪" };
 const MODE_INFO = [
   ["all", "Mixed", "Spelling and listening cards together"],
   ["spelling", "Spelling", "See the English, type the Korean"],
@@ -806,11 +807,23 @@ async function renderHome() {
   const draw = (ov, note) => {
     const m = ov?.modes;
     const n = (x) => (m ? String(x) : "–");
+    const done = ov?.reviews_done_today ?? 0;
+    const total = done + (ov?.remaining_today ?? 0);
+    const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const rate = ov?.retention_30d?.rate;
+    const streak = ov?.streak_days;
+    const chip = (value, label, id) => el("div", { class: "chip", id }, el("b", { text: value }), el("span", { text: label }));
     box.replaceChildren(
       el("div", { class: "home" },
+        el("div", { class: "home-title" }, el("b", { text: "Malmun" }), el("span", { class: "ko", text: "말문" }),
+          streak ? el("span", { class: "streak", id: "home-streak", text: `${streak}-day streak` }) : null),
+        ov ? el("div", { class: "today-card", id: "today-card" },
+          el("div", { class: "tc-top" }, el("span", {}, el("b", { text: String(done) }), ` of ${total} done today`), el("span", { text: total > done ? `~${ov.minutes_left ?? 0} min left` : "all done" })),
+          el("div", { class: "tc-track" }, el("i", { style: `width:${pct}%` }))) : null,
         el("div", { class: "home-modes", id: "home-modes" }, MODE_INFO.map(([key, title, sub]) => {
           const c = m?.[key] ?? {};
           return el("button", { type: "button", class: "mode-row" + (off.mode() === key ? " last" : ""), "data-mode": key, onclick: () => startMode(key) },
+            el("span", { class: `mr-icon mr-icon-${key}`, "aria-hidden": "true", text: MODE_ICON[key] }),
             el("span", { class: "mr-text" }, el("span", { class: "mr-title", text: title }), el("span", { class: "mr-sub", text: sub })),
             el("span", { class: "mr-counts" },
               el("b", { class: "c-new", title: "New", text: n(c.new ?? 0) }),
@@ -820,9 +833,9 @@ async function renderHome() {
         el("div", { class: "home-legend muted" }, el("span", { class: "c-new", text: "New" }), " · ", el("span", { class: "c-learn", text: "Learning" }), " · ", el("span", { class: "c-review", text: "Review" })),
         note ? el("p", { class: "muted", text: note }) : null,
         ov ? el("div", { class: "home-today" },
-          el("div", {}, el("b", { text: String(ov.words_reviewed_today ?? 0) }), el("span", { text: "reviewed today" })),
-          el("div", {}, el("b", { text: String(ov.known ?? 0) }), el("span", { text: "known words" })),
-          el("div", {}, el("b", { text: `${ov.introduced_today ?? 0}/${ov.new_limit ?? 0}` }), el("span", { text: "new today" }))) : null,
+          chip(String(ov.known ?? 0), "known words"),
+          chip(`${ov.introduced_today ?? 0}/${ov.new_limit ?? 0}`, "new today"),
+          chip(rate == null ? "–" : `${Math.round(rate * 100)}%`, "retention")) : null,
         el("div", { class: "home-links" },
           el("a", { href: "#words", class: "btn", text: "Words" }),
           el("a", { href: "#stats", class: "btn", text: "Stats" }),
@@ -1114,6 +1127,7 @@ function showRoute() {
   const r = route();
   for (const t of TABS) $(`screen-${t}`).hidden = t !== r;
   $("back").hidden = r === "home";
+  document.body.dataset.route = r; // the home screen has its own big title, so the header one hides (CSS)
   if (r !== "review") { stopAudio(); closePopup(); }
   if (r === "home") renderHome();
   else if (r === "review") { if (!R.loading) showCurrent(); } // (re)open the card on screen; a listening card plays once
