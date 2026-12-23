@@ -7,7 +7,7 @@ import { getSettings, putSettings } from "./settings.js";
 import { checkShape, checkWords } from "./sentences.js";
 import {
   addExtraNew, buildBatch, markBad, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
-  overview,
+  overview, sentenceWords,
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
@@ -41,7 +41,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["POST", /^\/chat$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["POST", /^\/chat$/], ["POST", /^\/sentences\/words$/],
 ];
 
 function requireToken(identity) {
@@ -79,6 +79,13 @@ async function route(request, env, url, cors, identity) {
     const n = body.n ?? settings.extra_new_step;
     if (!Number.isInteger(n) || n < 1 || n > 200) throw new HttpError(400, "n must be a whole number from 1 to 200");
     return json(await addExtraNew(db, n, settings), 200, cors);
+  }
+
+  if (pathname === "/sentences/words" && method === "POST") {
+    const body = await readJson(request);
+    const ids = body.ids;
+    if (!Array.isArray(ids) || ids.length > 300 || ids.some((i) => typeof i !== "string" || i.length > 100)) throw new HttpError(400, "ids must be a list of up to 300 sentence ids");
+    return json({ sentences: await sentenceWords(env, ids) }, 200, cors);
   }
 
   let m;

@@ -1,7 +1,8 @@
 // nextSentence (offline.js): a listening card that comes back plays the word's next sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextSentence } from '../offline.js';
+import { nextSentence, fillAltWords, S } from '../offline.js';
+import { setTokenSource } from '../api.js';
 
 test('a returning listening card rotates through its sentences', () => {
   const p = (id) => ({ sentenceId: id, audioUrl: `/audio/${id}`, ko: id });
@@ -14,4 +15,26 @@ test('a returning listening card rotates through its sentences', () => {
   assert.equal(nextSentence(spelling), spelling);
   const lone = { id: '나:listening', kind: 'listening', prompt: p('s9') };
   assert.equal(nextSentence(lone), lone, 'no alts: the same sentence');
+});
+
+test('fillAltWords gives the other sentences their word data, leaves the first one and keeps going offline', async () => {
+  const p = (id, extra = {}) => ({ sentenceId: id, audioUrl: `/audio/${id}`, ko: id, ...extra });
+  const first = p('s1', { segs: [[0, 2, 'x']], words: { x: { en: 'ex', state: 'known' } } });
+  Object.assign(S, { queue: [{ id: '가:listening', kind: 'listening', prompt: { ...first, alts: [p('s2'), p('s3')] } },
+    { id: '나:spelling', kind: 'spelling', prompt: { ko: '나' } }], history: [] });
+  const asked = [];
+  setTokenSource(async () => 't');
+  globalThis.fetch = async (url, init) => {
+    asked.push(JSON.parse(init.body).ids);
+    return { ok: true, status: 200, json: async () => ({ sentences: { s2: { segs: [[0, 1, 'y']], words: { y: { en: 'why', state: 'learning' } } } } }) };
+  };
+  await fillAltWords();
+  assert.deepEqual(asked, [['s2', 's3']]);
+  const c = S.queue[0];
+  assert.equal(c.prompt.segs[0][2], 'x');
+  assert.equal(c.prompt.alts[0].words.y.state, 'learning');
+  assert.equal(c.prompt.alts[1].segs, undefined, 'a sentence without word data stays as it was');
+  globalThis.fetch = async () => { throw new TypeError('offline'); };
+  await fillAltWords(); // does not throw, changes nothing
+  assert.equal(c.prompt.alts[0].words.y.en, 'why');
 });

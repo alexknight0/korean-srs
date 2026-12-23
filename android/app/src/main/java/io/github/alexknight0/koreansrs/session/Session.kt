@@ -6,8 +6,11 @@ import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Event
 import io.github.alexknight0.koreansrs.model.Op
+import io.github.alexknight0.koreansrs.model.Prompt
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
+import io.github.alexknight0.koreansrs.model.SentenceWords
 import io.github.alexknight0.koreansrs.model.ServerCard
+import io.github.alexknight0.koreansrs.model.withAltWords
 import io.github.alexknight0.koreansrs.model.Settings
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -122,6 +125,13 @@ class Session(
         state = state.copy(ops = state.ops.filterNot { it.type == "state" && it.lemma == lemma } + Op("state", lemma = lemma, status = status))
     }
 
+    /** Puts word data fetched in the background into the alts of the queued and undo-history cards; pending word changes win over it. */
+    fun fillAltWords(found: Map<String, SentenceWords>) {
+        if (found.isEmpty()) return
+        state = state.copy(queue = state.queue.map { it.withAltWords(found) }, history = state.history.map { it.copy(card = it.card.withAltWords(found)) })
+        for (op in state.ops) if (op.type == "state" && op.lemma != null && op.status != null) setWordState(op.lemma, op.status)
+    }
+
     /** A word change is still waiting to be sent. */
     fun hasPendingState(lemma: String) = state.ops.any { it.type == "state" && it.lemma == lemma }
 
@@ -178,8 +188,9 @@ class Session(
     companion object {
         /** [c] with the state of [lemma] replaced in its prompt (unchanged if the card does not show that word). */
         fun withWordState(c: Card, lemma: String, newState: String): Card {
-            val w = c.prompt.words[lemma] ?: return c
-            return c.copy(prompt = c.prompt.copy(words = c.prompt.words + (lemma to w.copy(state = newState))))
+            fun Prompt.set(): Prompt = words[lemma]?.let { copy(words = words + (lemma to it.copy(state = newState))) } ?: this
+            val p = c.prompt.set().let { it.copy(alts = it.alts.map { a -> a.set() }) }
+            return if (p == c.prompt) c else c.copy(prompt = p)
         }
 
         const val LEARN_AHEAD = 20 * 60_000L // same window as the server's learning cards

@@ -56,7 +56,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
 }
 ```
 * `state`: 0 new, 1 learning, 2 review, 3 relearning (ts-fsrs). `due` is null for a new card. `origin` is the word's origin/etymology text or null.
-* A listening `prompt` also has `alts`: the word's other servable sentences (up to 20, unseen first), each a full listening prompt without `alts`; a card that comes back in the same session (Again, a learning step) plays the next one, and its review event names that sentence.
+* A listening `prompt` also has `alts`: the word's other servable sentences (up to 20, unseen first), each a listening prompt without `alts` and without `segs`/`words` (those come from `POST /sentences/words`, fetched in the background after a batch arrives; the card's own first sentence has them in the batch); a card that comes back in the same session (Again, a learning step) plays the next one, and its review event names that sentence.
 * `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
 * `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.
@@ -65,6 +65,9 @@ cards without a servable sentence are skipped (counted in `needs_sentences`).
   `prompt.segs` = `[[a, b, "lemma"], ...]` (UTF-16 offsets into `prompt.ko`, `b` exclusive, the span includes particle/ending;
   gaps are plain text) and `prompt.words` = `{ lemma: { "en": "tree" (may be ""), "hanja": [{ "sp": "選擇", "ch": [["選","선","choose"], ...] }] ([] when none), "meanings": [{ "g": "tree", "p": "n.", "d": ["definition", ...], "h": "木" }] (optional, up to 8; p, d, h optional),
   "state": "known|probable|learning|unknown|ignored" } }`. Spelling prompts never carry them. Adds roughly 550 bytes per listening card.
+
+### `POST /sentences/words` (device)
+Body `{ "ids": ["sa1", ...] }` (a list of up to 300 sentence ids, else 400). Answers `{ "sentences": { "<id>": { "segs": [...], "words": {...} } } }`: the same `segs` and `words` a batch prompt carries (states are the current ones from the vocab cache). Sentences that do not exist or have no word data are left out. Clients send the `alts` ids of their cards (100 per call) after each batch.
 
 ### `POST /sync/reviews` (device)
 Body: `{ "device": "pixel-1", "events": [ ... ] }` (1-200 events; `device` is ignored for device tokens, which use their own id).

@@ -158,6 +158,26 @@ data class Card(
     val isListening get() = kind == "listening"
 }
 
+/** Word data of one sentence from POST /sentences/words (the batch only has it for each card's first sentence). */
+@Serializable
+data class SentenceWords(val segs: List<Seg> = emptyList(), val words: Map<String, WordInfo> = emptyMap())
+
+@Serializable
+data class SentenceWordsResponse(val sentences: Map<String, SentenceWords> = emptyMap())
+
+/** Ids of the sentences in [Prompt.alts] of these cards that still have no word data. */
+fun List<Card>.altIdsLackingWords(): List<String> =
+    filter { it.kind == "listening" }.flatMap { c -> c.prompt.alts.filter { it.segs.isEmpty() }.mapNotNull { it.sentenceId } }.distinct()
+
+/** The card with [found] word data put into the alts that lack it (the first sentence and sentences not in [found] stay as they are). */
+fun Card.withAltWords(found: Map<String, SentenceWords>): Card {
+    if (kind != "listening" || prompt.alts.none { it.segs.isEmpty() && it.sentenceId in found }) return this
+    return copy(prompt = prompt.copy(alts = prompt.alts.map { a ->
+        val w = if (a.segs.isEmpty()) found[a.sentenceId] else null
+        if (w == null) a else a.copy(segs = w.segs, words = w.words)
+    }))
+}
+
 @Serializable
 data class Batch(
     val now: Long,

@@ -57,6 +57,8 @@ export const extraNew = (n) => request("/cards/extra-new", { method: "POST", bod
 export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });
 /** Sets a word to known | learning | unknown in the vocab API (through the Worker). Resolves {lemma, status, applied, state, delay}. */
 export const setWordState = (lemma, status) => request(`/words/${q(lemma)}/state`, { method: "POST", body: { status } });
+/** Word data (segs + words) of sentences, `{ [id]: {segs, words} }`: the batch only has it for each card's first sentence. */
+export const getSentenceWords = (ids) => request("/sentences/words", { method: "POST", body: { ids } }).then((r) => r.sentences);
 export const markBad = (id) => request(`/sentences/${q(id)}/bad`, { method: "POST" });
 export const getSettings = () => request("/settings");
 export const putSettings = (settings) => request("/settings", { method: "PUT", body: settings });

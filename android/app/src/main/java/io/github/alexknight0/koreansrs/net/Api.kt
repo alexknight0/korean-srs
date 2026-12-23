@@ -8,6 +8,8 @@ import io.github.alexknight0.koreansrs.model.MalmunJson
 import io.github.alexknight0.koreansrs.model.Overview
 import io.github.alexknight0.koreansrs.model.ReviewsRequest
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
+import io.github.alexknight0.koreansrs.model.SentenceWords
+import io.github.alexknight0.koreansrs.model.SentenceWordsResponse
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.SettingsResponse
 import io.github.alexknight0.koreansrs.model.StateResult
@@ -39,6 +41,7 @@ interface MalmunApi {
     suspend fun extraNew(n: Int? = null): ExtraNewResponse
     suspend fun wordAction(lemma: String, action: String) // action: suspend | known | unsuspend
     suspend fun setWordState(lemma: String, status: String): StateResult // status: known | learning | unknown
+    suspend fun getSentenceWords(ids: List<String>): Map<String, SentenceWords> // word data of those sentences (missing ones have none)
     suspend fun markBad(sentenceId: String)
     suspend fun getSettings(): Settings
     suspend fun putSettings(s: Settings): Settings
@@ -46,6 +49,9 @@ interface MalmunApi {
     suspend fun getOverview(): Overview
     suspend fun audio(path: String): ByteArray
 }
+
+@kotlinx.serialization.Serializable
+private data class SentenceIdsRequest(val ids: List<String>)
 
 class HttpMalmunApi(
     private val base: String,
@@ -90,6 +96,8 @@ class HttpMalmunApi(
     override suspend fun wordAction(lemma: String, action: String) { call("/words/${q(lemma)}/$action", "POST") }
     override suspend fun setWordState(lemma: String, status: String): StateResult =
         MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/state", "POST", """{"status":"$status"}""")))
+    override suspend fun getSentenceWords(ids: List<String>): Map<String, SentenceWords> =
+        MalmunJson.decodeFromString<SentenceWordsResponse>(String(call("/sentences/words", "POST", MalmunJson.encodeToString(SentenceIdsRequest(ids))))).sentences
     override suspend fun markBad(sentenceId: String) { call("/sentences/${q(sentenceId)}/bad", "POST") }
     override suspend fun getSettings(): Settings = get<SettingsResponse>("/settings").settings
     override suspend fun putSettings(s: Settings): Settings =

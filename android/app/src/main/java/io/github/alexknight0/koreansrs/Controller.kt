@@ -12,7 +12,10 @@ import androidx.compose.runtime.setValue
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Overview
+import io.github.alexknight0.koreansrs.model.SentenceWords
 import io.github.alexknight0.koreansrs.model.Settings
+import io.github.alexknight0.koreansrs.model.altIdsLackingWords
+import io.github.alexknight0.koreansrs.model.withAltWords
 import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.net.ApiError
@@ -254,7 +257,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             for (m in listOf("all", "spelling", "listening")) {
                 if (m == session.mode) continue // that one is the session's own queue
                 try {
-                    val b = a.getBatch(30, m.takeIf { it != "all" })
+                    val b0 = a.getBatch(30, m.takeIf { it != "all" })
+                    val found = altWords(b0.cards)
+                    val b = b0.copy(cards = b0.cards.map { it.withAltWords(found) })
                     prefetched[m] = b to System.currentTimeMillis()
                     downloadAudio(b.cards)
                 } catch (e: ApiError) { if (e.isAuth) authProblem(e); return@launch }
@@ -283,6 +288,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             if (keepScreen) rev.card?.let { session.keepFront(it); changed() }
             if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
             prefetch()
+            fillAltWords()
         } else {
             rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
             if (r.error != null && r.error.kind != ErrorKind.NETWORK) say(r.error.message ?: "Sync failed.")
@@ -723,6 +729,29 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         prefetchJob = scope.launch {
             withContext(Dispatchers.IO) { audioCache.trim(wantedAudio()) }
             downloadAudio(session.state.queue)
+        }
+    }
+
+    /** Word data of the alt sentences of [cards] (the batch carries it only for each card's first sentence), 100 sentences
+     *  per call. Whatever could not be fetched (offline) is left out: those sentences have no word popup until the next batch. */
+    private suspend fun altWords(cards: List<Card>): Map<String, SentenceWords> {
+        val a = api ?: return emptyMap()
+        val found = mutableMapOf<String, SentenceWords>()
+        try { for (ids in cards.altIdsLackingWords().chunked(100)) found += a.getSentenceWords(ids) } catch (e: ApiError) { if (e.isAuth) authProblem(e) }
+        return found
+    }
+
+    private var altWordsJob: Job? = null
+
+    /** In the background: word data for the alt sentences of the queued cards, then into the queue and the card on screen. */
+    private fun fillAltWords() {
+        altWordsJob?.cancel()
+        altWordsJob = scope.launch {
+            val found = altWords(session.state.queue + session.state.history.map { it.card })
+            if (found.isEmpty()) return@launch
+            session.fillAltWords(found)
+            rev.card?.let { rev = rev.copy(card = it.withAltWords(found)) }
+            changed()
         }
     }
 

@@ -57,6 +57,8 @@ class FakeApi : MalmunApi {
         wordStates.add("$status:$lemma")
         return io.github.alexknight0.koreansrs.model.StateResult(lemma, status, true, status)
     }
+    var sentenceWords = mapOf<String, io.github.alexknight0.koreansrs.model.SentenceWords>()
+    override suspend fun getSentenceWords(ids: List<String>) = sentenceWords.filterKeys { it in ids }
     override suspend fun markBad(sentenceId: String) { if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown"); ops.add("bad:$sentenceId") }
     override suspend fun getSettings() = Settings()
     override suspend fun putSettings(s: Settings) = s

@@ -300,9 +300,10 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     } else {
       const full = texts.get(pickedFor.get(c.id));
       if (!full) continue;
-      const sentence = (t) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...wordsPrompt(t.words, vocab) });
-      const alts = (altsFor.get(c.id) ?? []).map((id) => texts.get(id)).filter(Boolean).map(sentence);
-      out.push({ ...base, prompt: { ...sentence(full), alts } });
+      const sentence = (t, withWords) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...(withWords ? wordsPrompt(t.words, vocab) : {}) });
+      // The alts come without segs/words (they made the batch 3x slower); clients fetch those with POST /sentences/words.
+      const alts = (altsFor.get(c.id) ?? []).map((id) => texts.get(id)).filter(Boolean).map((t) => sentence(t, false));
+      out.push({ ...base, prompt: { ...sentence(full, true), alts } });
     }
   }
   return {
@@ -313,6 +314,18 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
       needs_sentences: qd.needsSentences.length,
     },
   };
+}
+
+/** `{ [sentenceId]: { segs, words } }` for the given sentences (word data as in a batch prompt; sentences with none are left out). */
+export async function sentenceWords(env, ids) {
+  await refreshCache(env);
+  const [vocab, rs] = await Promise.all([
+    loadVocab(env.DB),
+    rowsOf(q(env.DB, "SELECT id, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify(ids))),
+  ]);
+  const out = {};
+  for (const r of rs) { const w = wordsPrompt(r.words, vocab); if (w.segs) out[r.id] = w; }
+  return out;
 }
 
 export async function addExtraNew(db, n, settings, now = Date.now()) {

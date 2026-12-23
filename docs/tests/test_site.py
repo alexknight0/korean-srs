@@ -208,6 +208,12 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
         page.wait_for_timeout(600)
         d = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, c: document.getElementById('screen-" + tab + "').scrollWidth, cw: document.getElementById('screen-" + tab + "').clientWidth})")
         check(d["sw"] <= d["iw"] and d["c"] <= d["cw"], f"phone layout: {tab} page has no sideways overflow")
+    # The batch only gives each listening card's first sentence its word data; the alts get it from POST /sentences/words afterwards.
+    alts_js = "() => (JSON.parse(localStorage.getItem('korean-srs:state')).queue || []).filter((c) => c.kind === 'listening').flatMap((c) => c.prompt.alts || [])"
+    has_words = "(a) => !!a.segs === (a.sentenceId === 'sg2' || a.sentenceId === 'ss1')"
+    page.wait_for_function(f"() => ({alts_js})().every({has_words})", timeout=20000)
+    alts = page.evaluate(alts_js)
+    check(len(alts) > 3 and page.evaluate(f"() => ({alts_js})().every({has_words})"), f"alt sentences get their word data in the background (only those that have any) {[a['sentenceId'] for a in alts if a.get('segs')]}")
     keys = page.evaluate("Object.keys(localStorage)")
     check(all(k.startswith("korean-srs:") or k.startswith("fake:") for k in keys), f"only korean-srs: localStorage keys {keys}")
     check(page.get_attribute("#version", "data-state") in ("ok", "stale", "unknown", "checking"), "version light present")

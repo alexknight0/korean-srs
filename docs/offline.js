@@ -134,8 +134,10 @@ export function wordAction(lemma, type) {
 /** After a word's state changed: every saved card (queue and undo history) whose sentence has that lemma shows the new state. */
 export function setWordState(lemma, state) {
   for (const c of [...S.queue, ...S.history.map((h) => h.card)]) {
-    const w = c.prompt?.words?.[lemma];
-    if (w) w.state = state;
+    for (const p of [c.prompt, ...(c.prompt?.alts ?? [])]) {
+      const w = p?.words?.[lemma];
+      if (w) w.state = state;
+    }
   }
   save();
 }
@@ -201,10 +203,26 @@ export async function refill(limit = 30) {
     S.queue = b.cards;
     save();
     prefetchAudio().catch(() => {});
+    fillAltWords().catch(() => {});
     return { ok: true };
   } catch (e) {
     if (e instanceof api.ApiError && (e.kind === "unauthorized" || e.kind === "forbidden")) throw e;
     return { ok: false, error: e };
+  }
+}
+
+/** The batch gives only each listening card's first sentence its word data (segs/words, for the tap popup); the
+ *  other sentences (prompt.alts) get theirs here, in the background, so a card that comes back has its popup too.
+ *  Offline or on error nothing changes: those sentences just have no popup until the next batch. */
+export async function fillAltWords() {
+  const lacking = (p) => p && p.sentenceId && !p.segs;
+  const cards = () => [...S.queue, ...S.history.map((h) => h.card)].filter((c) => c.kind === "listening");
+  const ids = [...new Set(cards().flatMap((c) => (c.prompt.alts ?? []).filter(lacking).map((a) => a.sentenceId)))];
+  for (let i = 0; i < ids.length; i += 100) {
+    let got;
+    try { got = await api.getSentenceWords(ids.slice(i, i + 100)); } catch { return; }
+    for (const c of cards()) for (const a of c.prompt.alts ?? []) if (lacking(a) && got[a.sentenceId]) Object.assign(a, got[a.sentenceId]);
+    save();
   }
 }
 

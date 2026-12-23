@@ -347,6 +347,9 @@ async function main() {
     check("a listening card carries the word's other sentences (alts), each a full prompt, none the main one",
       lc && lc.prompt.alts.every((a) => a.sentenceId && a.audioUrl && a.ko && a.sentenceId !== lc.prompt.sentenceId && !("alts" in a))
       && new Set(lc.prompt.alts.map((a) => a.sentenceId)).size === lc.prompt.alts.length, JSON.stringify(b.data.cards.map((c) => [c.id, c.prompt.sentenceId, c.prompt.alts?.length])));
+    check("alts carry no segs/words (they come from POST /sentences/words)", lc.prompt.alts.every((a) => !("segs" in a) && !("words" in a)));
+    check("POST /sentences/words rejects a bad body and works for a device token", (await A.call("POST", "/sentences/words", { body: { ids: "x" } })).status === 400
+      && (await A.call("POST", "/sentences/words", { token: dev1.token, body: { ids: ["sg2"] } })).status === 200);
   }
   await introduce("파다", { listening: true });
   for (const k of ["책", "집", "물"]) await introduceKnown(k);
@@ -546,6 +549,11 @@ async function main() {
   r = await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: sn1Words }] } });
   check("admin sentence-words stores words", r.status === 200 && r.data.updated === 1, JSON.stringify(r.data));
   check("a sentence with words is no longer listed as missing", !(await A.call("GET", "/admin/sentences?missing=words")).data.sentences.some((x) => x.id === "sn1"));
+  const sw = await A.call("POST", "/sentences/words", { body: { ids: ["sn1", "sa1", "nope"] } });
+  check("POST /sentences/words gives segs + words for sentences that have them, nothing for the rest",
+    sw.status === 200 && Array.isArray(sw.data.sentences.sn1?.segs) && sw.data.sentences.sn1.words["사과"] && !("sa1" in sw.data.sentences) && !("nope" in sw.data.sentences), JSON.stringify(sw.data));
+  const same = (await A.call("GET", "/sync/batch?limit=200")).data.cards.filter((c) => c.prompt.segs && sw.data.sentences[c.prompt.sentenceId]);
+  check("its word data equals what a batch prompt carries", same.length > 0 && same.every((c) => JSON.stringify(sw.data.sentences[c.prompt.sentenceId]) === JSON.stringify({ segs: c.prompt.segs, words: c.prompt.words })), String(same.length));
   r = await A.call("GET", "/admin/sentences?missing=all&limit=2");
   const page2 = await A.call("GET", `/admin/sentences?missing=all&limit=2&after=${r.data.sentences[1].id}`);
   check("missing=all pages through every sentence by id", r.data.sentences.length === 2 && page2.data.sentences.length > 0 && page2.data.sentences[0].id > r.data.sentences[1].id && r.data.sentences.some((x) => x.id === "sn1") === ("sn1" <= r.data.sentences[1].id));
