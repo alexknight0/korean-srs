@@ -232,3 +232,83 @@ test("wordsPrompt adds segs and per-word state, and nothing for sentences withou
   assert.deepEqual(wordsPrompt("not json", vocab), {});
   assert.equal(wordsPrompt(raw, new Map()).words["책"].state, "unknown");
 });
+
+// ---------- Words page grouping ----------
+import { groupWords, FEW_SENTENCES } from "../src/words.js";
+
+const wd = (lemma, extra = {}) => ({ lemma, english: `${lemma}-en`, state: "new", reason: null, priority: 0, created_at: 1, ...extra });
+const cd = (lemma, spelling, listening, due = T0 + DAY) => [
+  { lemma, kind: "spelling", state: spelling, due, reps: 1, lapses: 0 }, { lemma, kind: "listening", state: listening, due, reps: 0, lapses: 0 },
+];
+const sn = (servable, extra = {}) => ({ servable, with_audio: servable, without_audio: 0, bad: 0, ...extra });
+const gw = (o) => groupWords({ learning: new Set(), words: [], cards: [], sentences: new Map(), now: T0, settings: S, newLeft: 10, ...o });
+
+test("words: each grouping rule, first match wins", () => {
+  const g = gw({
+    learning: new Set(["sus", "none", "study", "studyNo", "studyFew", "studyFail", "fail", "nosent", "few", "next"]),
+    words: [wd("sus", { state: "suspended", reason: "known" }), wd("study", { state: "active" }), wd("studyNo", { state: "active" }), wd("studyFew", { state: "active" }),
+      wd("studyFail", { state: "active" }), wd("fail"), wd("nosent"), wd("few"), wd("next"), wd("other", { state: "suspended" })],
+    cards: ["sus", "study", "studyNo", "studyFew", "studyFail"].flatMap((l) => cd(l, 2, 0)).concat(["fail", "nosent", "few", "next", "other"].flatMap((l) => cd(l, 0, 0))),
+    sentences: new Map([["study", sn(5)], ["studyFew", sn(FEW_SENTENCES - 1)], ["studyFail", sn(0, { bad: 2 })], ["fail", sn(0, { without_audio: 1 })], ["few", sn(1)], ["next", sn(FEW_SENTENCES)], ["sus", sn(9)]]),
+  });
+  const find = (l) => ["studying", "next", "waiting", "problems"].map((k) => g[k].find((x) => x.lemma === l)).find(Boolean);
+  const where = (l) => ["studying", "next", "waiting", "problems"].find((k) => g[k].some((x) => x.lemma === l));
+  assert.deepEqual([where("sus"), find("sus").issue], ["problems", "suspended"]);
+  assert.deepEqual([where("none"), find("none").issue, find("none").in_malmun, find("none").cards], ["waiting", "no_cards", false, []]);
+  assert.deepEqual([where("study"), find("study").issue], ["studying", null]);
+  assert.deepEqual([where("studyNo"), find("studyNo").issue], ["studying", "no_sentences"]);
+  assert.deepEqual([where("studyFew"), find("studyFew").issue], ["studying", "few_sentences"]);
+  assert.deepEqual([where("studyFail"), find("studyFail").issue], ["studying", "sentences_failed"]);
+  assert.deepEqual([where("fail"), find("fail").issue], ["problems", "sentences_failed"]);
+  assert.deepEqual([where("nosent"), find("nosent").issue], ["waiting", "no_sentences"]);
+  assert.deepEqual([where("few"), find("few").issue], ["problems", "few_sentences"]);
+  assert.deepEqual([where("next"), find("next").issue], ["next", null]);
+  assert.equal(where("other"), "problems"); // suspended Malmun words are listed even when the vocab API does not say learning
+  assert.deepEqual(g.counts, { studying: 4, next: 1, waiting: 2, problems: 4, learning_in_vocab: 10 });
+  assert.ok(find("nosent").queue_position >= 1 && find("fail").queue_position >= 1 && find("few").queue_position >= 1);
+  assert.equal(find("study").queue_position, null);
+  assert.equal(find("study").cards[0].kind, "spelling");
+  assert.equal(find("next").cards[0].due, null);
+});
+
+test("words: sorting", () => {
+  const g = gw({
+    learning: new Set(["b", "a", "c", "p1", "p2", "p3"]),
+    words: [wd("a", { state: "active" }), wd("b", { state: "active" }), wd("c", { state: "active" }), wd("p1", { state: "suspended" }), wd("p2"), wd("p3")],
+    cards: [...cd("a", 2, 2, T0 + 3 * DAY), ...cd("b", 2, 2, T0 + DAY), ...cd("c", 1, 0, T0 + DAY), ...cd("p1", 2, 2), ...cd("p2", 0, 0), ...cd("p3", 0, 0)],
+    sentences: new Map([["a", sn(5)], ["b", sn(5)], ["c", sn(5)], ["p2", sn(1)], ["p3", sn(0, { bad: 1 })]]),
+  });
+  assert.deepEqual(g.studying.map((x) => x.lemma), ["b", "c", "a"]); // earliest due first, ties by lemma
+  assert.deepEqual(g.problems.map((x) => x.lemma), ["p1", "p3", "p2"]); // suspended, sentences_failed, few_sentences
+});
+
+test("words: queue position follows priority, creation time, lemma; moved words come first", () => {
+  const words = [wd("x", { created_at: 1 }), wd("y", { created_at: 2 }), wd("z", { created_at: 2 }), wd("m", { created_at: 9, priority: 2 }), wd("n", { created_at: 9, priority: 1 })];
+  const g = gw({ learning: new Set(words.map((w) => w.lemma)), words, cards: words.flatMap((w) => cd(w.lemma, 0, 0)), sentences: new Map(words.map((w) => [w.lemma, sn(4)])) });
+  assert.deepEqual(g.next.map((x) => [x.lemma, x.queue_position]), [["m", 1], ["n", 2], ["x", 3], ["y", 4], ["z", 5]]);
+});
+
+test("words: eta counts cards ahead (2 per word, started words' cards first) against what is left today", () => {
+  const words = ["a", "b", "c", "d", "e", "f"].map((l, i) => wd(l, { created_at: i }));
+  const run = (newLeft, extra = {}) => gw({ learning: new Set(words.map((w) => w.lemma)), words, cards: words.flatMap((w) => cd(w.lemma, 0, 0)), sentences: new Map(words.map((w) => [w.lemma, sn(4)])), newLeft, ...extra });
+  let g = run(4); // a: 0 ahead, b: 2, c: 4 (== newLeft -> tomorrow), d: 6, e: 8 (4 + 4 -> day 2 with 10 a day? 1 + floor(4/10) = 1)
+  assert.deepEqual(g.next.map((x) => x.eta_days), [0, 0, 1, 1, 1, 1]);
+  assert.equal(g.next[2].eta_day, dayKey(T0 + DAY, S));
+  g = run(0);
+  assert.deepEqual(g.next.map((x) => x.eta_days), [1, 1, 1, 1, 1, 1].map((x, i) => (i * 2 >= 10 ? 2 : x)));
+  g = run(4, { settings: { ...S, new_per_day: 0 } });
+  assert.ok(g.next.every((x) => x.eta_days === null && x.eta_day === null && x.queue_position >= 1));
+  // a started word with one card still new is served first and takes a slot
+  const w2 = [wd("s", { state: "active", created_at: 0 }), wd("t", { created_at: 1 })];
+  g = gw({ learning: new Set(["s", "t"]), words: w2, cards: [...cd("s", 2, 0), ...cd("t", 0, 0)], sentences: new Map([["s", sn(4)], ["t", sn(4)]]), newLeft: 1 });
+  assert.equal(g.next[0].lemma, "t");
+  assert.equal(g.next[0].eta_days, 1); // 1 card ahead (s's listening), newLeft 1 -> tomorrow
+});
+
+test("words: a word without servable sentences takes only one slot ahead of the others", () => {
+  const words = [wd("a", { created_at: 1 }), wd("b", { created_at: 2 }), wd("c", { created_at: 3 })];
+  const g = gw({ learning: new Set(["a", "b", "c"]), words, cards: words.flatMap((w) => cd(w.lemma, 0, 0)), sentences: new Map([["b", sn(4)], ["c", sn(4)]]), newLeft: 3 });
+  const c = [...g.next, ...g.waiting].find((x) => x.lemma === "c");
+  assert.equal(c.queue_position, 3);
+  assert.equal(c.eta_days, 1); // ahead: a (1 card) + b (2) = 3 == newLeft
+});

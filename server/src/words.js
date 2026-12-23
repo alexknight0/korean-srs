@@ -1,0 +1,85 @@
+// The Words page: which learning words are being studied, queued, waiting for sentences or have problems.
+// Pure logic (no D1), so it can be unit tested.
+
+import { dayKey } from "./queue.js";
+
+/** A word with fewer servable sentences than this is flagged. */
+export const FEW_SENTENCES = 3;
+const DAY = 86_400_000;
+const NO_SENTENCES = { servable: 0, with_audio: 0, without_audio: 0, bad: 0 };
+const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sentences", "no_cards"];
+
+/** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, state, reason,
+ *  priority, created_at); cards: rows of `cards` (lemma, kind, state, due, reps, lapses); sentences: Map lemma ->
+ *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today.
+ *  Returns { counts, studying, next, waiting, problems }. */
+export function groupWords({ learning, words, cards, sentences, now, settings, newLeft }) {
+  const wordBy = new Map(words.map((w) => [w.lemma, w]));
+  const cardsBy = new Map();
+  for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
+  const sentOf = (lemma) => sentences.get(lemma) ?? NO_SENTENCES;
+  const introduced = (lemma) => (cardsBy.get(lemma) ?? []).some((c) => c.state !== 0);
+
+  // Queue order of the words still to start (same order as the study queue: priority, creation time, lemma).
+  const waitingToStart = words.filter((w) => w.state !== "suspended" && (cardsBy.get(w.lemma) ?? []).length && !introduced(w.lemma))
+    .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at || (a.lemma < b.lemma ? -1 : 1));
+  // Cards of words already half started are served before any new word.
+  let cardsAhead = 0;
+  for (const w of words) {
+    if (w.state === "suspended" || !introduced(w.lemma)) continue;
+    cardsAhead += (cardsBy.get(w.lemma) ?? []).filter((c) => c.state === 0).length;
+  }
+  const place = new Map();
+  waitingToStart.forEach((w, i) => {
+    let eta_days = null;
+    if (settings.new_per_day > 0) eta_days = cardsAhead < newLeft ? 0 : 1 + Math.floor((cardsAhead - newLeft) / settings.new_per_day);
+    place.set(w.lemma, {
+      queue_position: i + 1, eta_days,
+      eta_day: eta_days === null ? null : dayKey(now + eta_days * DAY, settings),
+    });
+    cardsAhead += sentOf(w.lemma).servable > 0 ? 2 : 1; // spelling now, listening opens after (needs a sentence)
+  });
+
+  const listed = new Set(learning);
+  for (const w of words) if (w.state === "suspended") listed.add(w.lemma);
+
+  const out = { studying: [], next: [], waiting: [], problems: [] };
+  for (const lemma of listed) {
+    const w = wordBy.get(lemma);
+    const cs = (cardsBy.get(lemma) ?? []).map((c) => ({
+      kind: c.kind, state: c.state, due: c.state === 0 ? null : c.due, reps: c.reps, lapses: c.lapses,
+    })).sort((a, b) => (a.kind < b.kind ? 1 : -1)); // spelling first
+    const s = sentOf(lemma);
+    const anyRows = s.with_audio + s.without_audio + s.bad > 0;
+    const row = {
+      lemma, english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
+      state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
+      cards: cs, sentences: { ...s }, issue: null,
+      queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),
+    };
+    let group;
+    if (w?.state === "suspended") { group = "problems"; row.issue = "suspended"; }
+    else if (!w) { group = "waiting"; row.issue = "no_cards"; }
+    else if (introduced(lemma)) {
+      group = "studying";
+      if (s.servable === 0) row.issue = anyRows ? "sentences_failed" : "no_sentences";
+      else if (s.servable < FEW_SENTENCES) row.issue = "few_sentences";
+    } else if (s.servable === 0) {
+      if (anyRows) { group = "problems"; row.issue = "sentences_failed"; } else { group = "waiting"; row.issue = "no_sentences"; }
+    } else if (s.servable < FEW_SENTENCES) { group = "problems"; row.issue = "few_sentences"; }
+    else group = "next";
+    out[group].push(row);
+  }
+
+  const dueOf = (r) => Math.min(...r.cards.filter((c) => c.state !== 0).map((c) => c.due));
+  const byLemma = (a, b) => (a.lemma < b.lemma ? -1 : a.lemma > b.lemma ? 1 : 0);
+  const byPos = (a, b) => (a.queue_position ?? Infinity) - (b.queue_position ?? Infinity) || byLemma(a, b);
+  out.studying.sort((a, b) => dueOf(a) - dueOf(b) || byLemma(a, b));
+  out.next.sort(byPos);
+  out.waiting.sort(byPos);
+  out.problems.sort((a, b) => ISSUE_ORDER.indexOf(a.issue) - ISSUE_ORDER.indexOf(b.issue) || byLemma(a, b));
+  return {
+    counts: { studying: out.studying.length, next: out.next.length, waiting: out.waiting.length, problems: out.problems.length, learning_in_vocab: learning.size },
+    ...out,
+  };
+}

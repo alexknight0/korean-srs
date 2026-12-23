@@ -6,6 +6,7 @@ import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
+import { groupWords } from "./words.js";
 import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -223,7 +224,7 @@ async function queueContext(env, settings, now) {
   const [vocab, rows, today] = await Promise.all([
     loadVocab(db),
     rowsOf(db.prepare(`SELECT c.*, w.state AS word_state, w.english, w.origin, w.created_at AS word_created
-      FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.created_at, w.lemma`)),
+      FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.priority DESC, w.created_at, w.lemma`)),
     todayState(db, settings, now),
   ]);
   const statuses = statusesOf(vocab);
@@ -368,6 +369,51 @@ export async function unsuspendWord(env, lemma) {
   await enqueueStatus(env, lemma, "learning", "unsuspend", { force: true });
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
   return { lemma, state: started ? "active" : "new", status: "learning", was: w.state };
+}
+
+/** Move a word to the front of the new-card queue: a priority above every other word's. */
+export async function moveToFront(db, lemma) {
+  const r = await q(db, "UPDATE words SET priority = (SELECT COALESCE(MAX(priority), 0) + 1 FROM words) WHERE lemma = ?1", lemma).run();
+  if (!r.meta.changes) throw new HttpError(404, "no such word");
+  const w = await q(db, "SELECT priority FROM words WHERE lemma = ?1", lemma).first();
+  return { lemma, priority: w.priority };
+}
+
+// ---------- words page ----------
+
+/** GET /words: every learning word grouped by where it is (studying, up next, waiting for sentences, problems). Read only. */
+export async function wordsPage(env, settings) {
+  const db = env.DB;
+  const now = Date.now();
+  await refreshCache(env);
+  const [vocab, words, cards, today] = await Promise.all([
+    loadVocab(db),
+    rowsOf(db.prepare("SELECT lemma, english, state, reason, priority, created_at FROM words")),
+    rowsOf(db.prepare("SELECT lemma, kind, state, due, reps, lapses, first_review_at FROM cards")),
+    todayState(db, settings, now),
+  ]);
+  const learning = new Set([...vocab].filter(([, r]) => r.status === "learning").map(([l]) => l));
+  const listed = [...new Set([...learning, ...words.filter((w) => w.state === "suspended").map((w) => w.lemma)])];
+  const known = knownSetFrom(statusesOf(vocab));
+  const [sentencesBy, counts] = await Promise.all([
+    loadSentences(db, listed),
+    listed.length ? rowsOf(q(db, `SELECT lemma, status, (audio_key IS NOT NULL) AS has_audio, COUNT(*) AS n FROM sentences
+      WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma, status, has_audio`, JSON.stringify(listed))) : [],
+  ]);
+  const sentences = new Map();
+  const get = (l) => sentences.get(l) ?? sentences.set(l, { servable: 0, with_audio: 0, without_audio: 0, bad: 0 }).get(l);
+  for (const r of counts) {
+    if (r.status === "bad") get(r.lemma).bad += r.n;
+    else if (r.has_audio) get(r.lemma).with_audio += r.n;
+    else get(r.lemma).without_audio += r.n;
+  }
+  for (const [l, list] of sentencesBy) get(l).servable = list.filter((s) => validateForServe(s, known)).length;
+  const limit = settings.new_per_day + today.extra;
+  const suspended = new Set(words.filter((w) => w.state === "suspended").map((w) => w.lemma));
+  const used = cards.filter((c) => !suspended.has(c.lemma) && c.first_review_at !== null && dayKey(c.first_review_at, settings) === today.day).length;
+  const newLeft = Math.max(0, limit - used);
+  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft });
+  return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, ...g };
 }
 
 // ---------- stats ----------

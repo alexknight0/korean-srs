@@ -694,6 +694,90 @@ async function main() {
     /authorization/i.test(r.headers.get("access-control-allow-headers")) && /POST/.test(r.headers.get("access-control-allow-methods")), `${r.status}`);
   check("chat: another email's Firebase token is 403", (await chat(first, { token: firebaseToken({ email: "x@example.com" }), headers: site })).status === 403);
 
+  // ---------- words page: GET /words, POST /words/:lemma/front ----------
+  // New lemmas only; the fake vocab API only.
+  const wmk = (lemma, english) => ({ lemma, english, origin: `${lemma} origin`, deck: "test" });
+  r = await A.call("POST", "/admin/words", { body: { words: ["학습중", "다음가", "다음나", "대기없음", "실패중", "하나만", "정지됨"].map((l) => wmk(l, `${l} en`)) } });
+  check("words page: seed words", r.status === 200 && r.data.words === 7, JSON.stringify(r.data));
+  let wsn = 0;
+  const wsent = (lemma, n, lemmas = [lemma, "나"]) => Array.from({ length: n }, () => sent(`wp${++wsn}`, lemma, lemmas));
+  const wss = [...wsent("학습중", 3), ...wsent("다음가", 3), ...wsent("다음나", 3), ...wsent("하나만", 1), ...wsent("정지됨", 3), ...wsent("실패중", 1, ["실패중", "미지"])];
+  r = await A.call("POST", "/admin/sentences", { body: { sentences: wss } });
+  check("words page: seed sentences", r.status === 200 && r.data.stored === wss.length, JSON.stringify(r.data));
+  for (const s of wss) await A.call("PUT", `/admin/audio/${s.id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+  // 대기없음 has no sentence at all; 카드없음 is learning in the vocab API but not in Malmun.
+  for (const l of ["학습중", "다음가", "다음나", "대기없음", "실패중", "하나만", "정지됨", "카드없음"]) A.vocab.set(l, "learning");
+  await A.call("POST", "/admin/vocab-refresh");
+  await introduce("학습중");
+  const groupOf = (d, l) => ["studying", "next", "waiting", "problems"].find((g) => d[g].some((x) => x.lemma === l));
+  const rowOf = (d, l) => d[groupOf(d, l)]?.find((x) => x.lemma === l);
+
+  r = await A.call("GET", "/words");
+  let wp = r.data;
+  check("words page: GET /words is 200 with the listed fields", r.status === 200 && typeof wp.now === "number" && typeof wp.day === "string" && wp.new_per_day === 10
+    && wp.new_limit >= 10 && typeof wp.new_left === "number" && Array.isArray(wp.studying) && Array.isArray(wp.next) && Array.isArray(wp.waiting) && Array.isArray(wp.problems), JSON.stringify(wp).slice(0, 300));
+  check("words page: an introduced word is studying with both cards, state and due",
+    groupOf(wp, "학습중") === "studying" && rowOf(wp, "학습중").cards.length === 2 && rowOf(wp, "학습중").cards[0].kind === "spelling"
+    && rowOf(wp, "학습중").cards.every((c) => c.state === 2 && c.due > 0 && c.reps >= 2) && rowOf(wp, "학습중").sentences.servable === 3 && rowOf(wp, "학습중").issue === null
+    && rowOf(wp, "학습중").english === "학습중 en" && rowOf(wp, "학습중").vocab_status === "learning" && rowOf(wp, "학습중").queue_position === null, JSON.stringify(rowOf(wp, "학습중")));
+  check("words page: not-introduced words with sentences are up next, in queue order, with positions",
+    groupOf(wp, "다음가") === "next" && groupOf(wp, "다음나") === "next" && rowOf(wp, "다음가").cards.every((c) => c.state === 0 && c.due === null)
+    && rowOf(wp, "다음가").queue_position < rowOf(wp, "다음나").queue_position && wp.next.indexOf(rowOf(wp, "다음가")) < wp.next.indexOf(rowOf(wp, "다음나")), JSON.stringify([rowOf(wp, "다음가"), rowOf(wp, "다음나")]));
+  check("words page: a learning word that is not in Malmun is waiting (no_cards)", groupOf(wp, "카드없음") === "waiting" && rowOf(wp, "카드없음").issue === "no_cards"
+    && rowOf(wp, "카드없음").in_malmun === false && rowOf(wp, "카드없음").cards.length === 0 && rowOf(wp, "카드없음").queue_position === null);
+  check("words page: cards but no sentence is waiting (no_sentences) and still has a queue position",
+    groupOf(wp, "대기없음") === "waiting" && rowOf(wp, "대기없음").issue === "no_sentences" && rowOf(wp, "대기없음").queue_position >= 1 && rowOf(wp, "대기없음").eta_days >= 0);
+  check("words page: only an invalid sentence is a problem (sentences_failed)", groupOf(wp, "실패중") === "problems" && rowOf(wp, "실패중").issue === "sentences_failed"
+    && rowOf(wp, "실패중").sentences.servable === 0 && rowOf(wp, "실패중").sentences.with_audio === 1);
+  check("words page: one servable sentence is a problem (few_sentences)", groupOf(wp, "하나만") === "problems" && rowOf(wp, "하나만").issue === "few_sentences" && rowOf(wp, "하나만").sentences.servable === 1);
+  check("words page: counts match the lists", wp.counts.studying === wp.studying.length && wp.counts.next === wp.next.length && wp.counts.waiting === wp.waiting.length
+    && wp.counts.problems === wp.problems.length && wp.counts.learning_in_vocab >= 8, JSON.stringify(wp.counts));
+  const lastNext = [...wp.next, ...wp.waiting].filter((x) => x.queue_position).sort((a, b) => b.queue_position - a.queue_position)[0];
+  check("words page: a word far back in the queue comes up on a later day (eta_days >= 1, eta_day is a date)",
+    lastNext.eta_days >= 1 && /^\d{4}-\d\d-\d\d$/.test(lastNext.eta_day) && lastNext.eta_day > wp.day, JSON.stringify([lastNext, wp.new_left]));
+
+  r = await A.call("POST", "/words/%EC%A0%95%EC%A7%80%EB%90%A8/suspend");
+  check("words page: suspend answers", r.status === 200 && r.data.state === "suspended", JSON.stringify(r.data));
+  wp = (await A.call("GET", "/words")).data;
+  check("words page: a suspended word is a problem (suspended) with its reason", groupOf(wp, "정지됨") === "problems" && rowOf(wp, "정지됨").issue === "suspended"
+    && rowOf(wp, "정지됨").state === "suspended" && rowOf(wp, "정지됨").reason === "ignored" && rowOf(wp, "정지됨").queue_position === null);
+  r = await A.call("POST", "/words/%EC%A0%95%EC%A7%80%EB%90%A8/unsuspend");
+  wp = (await A.call("GET", "/words")).data;
+  check("words page: unsuspend brings it back to up next", r.status === 200 && groupOf(wp, "정지됨") === "next" && rowOf(wp, "정지됨").queue_position >= 1, JSON.stringify(rowOf(wp, "정지됨")));
+
+  // eta 0 while the day's limit is large; then move to front under that limit so the batch is not cut off by the daily limit.
+  r = await A.call("PUT", "/settings", { body: { new_per_day: 200 } });
+  wp = (await A.call("GET", "/words")).data;
+  check("words page: eta_days is 0 for words that fit into today's new cards", r.status === 200 && wp.new_per_day === 200 && wp.new_left > 100
+    && [...wp.next, ...wp.waiting].filter((x) => x.queue_position).every((x) => x.eta_days === 0 && x.eta_day === wp.day), JSON.stringify(wp.new_left));
+  const maxPriority = Math.max(...[...wp.next, ...wp.waiting, ...wp.problems].map((x) => x.priority));
+  r = await A.call("POST", `/words/${encodeURIComponent("다음나")}/front`);
+  check("front: answers with a priority above every other word's", r.status === 200 && r.data.lemma === "다음나" && r.data.priority === maxPriority + 1, JSON.stringify([r.data, maxPriority]));
+  wp = (await A.call("GET", "/words")).data;
+  check("front: the word is queue position 1 and ahead of the word that was ahead of it", rowOf(wp, "다음나").queue_position === 1 && rowOf(wp, "다음나").priority === maxPriority + 1
+    && rowOf(wp, "다음가").queue_position > 1, JSON.stringify([rowOf(wp, "다음나"), rowOf(wp, "다음가")]));
+  const newSpelling = async (token) => (await A.call("GET", "/sync/batch?limit=200", { token })).data.cards.filter((c) => c.isNew && c.kind === "spelling").map((c) => c.lemma);
+  let order = await newSpelling();
+  check("front: the next batch introduces the moved word before the other new words ",
+    order.indexOf("다음나") >= 0 && order[0] === "다음나" && order.indexOf("다음나") < order.indexOf("다음가"), order.slice(0, 8).join());
+  r = await A.call("POST", `/words/${encodeURIComponent("다음가")}/front`);
+  wp = (await A.call("GET", "/words")).data;
+  order = await newSpelling();
+  check("front: a second moved word goes ahead of the first", r.data.priority === maxPriority + 2 && rowOf(wp, "다음가").queue_position === 1 && rowOf(wp, "다음나").queue_position === 2
+    && order.indexOf("다음가") < order.indexOf("다음나"), JSON.stringify([r.data, order.slice(0, 5)]));
+  check("front: an unknown word is 404", (await A.call("POST", `/words/${encodeURIComponent("없는말")}/front`)).status === 404);
+  r = await A.call("POST", `/words/${encodeURIComponent("카드없음")}/front`);
+  check("front: a vocab-only word (not in Malmun) is 404", r.status === 404, JSON.stringify(r.data));
+  check("words page: a device token may call both routes, other routes are still 403",
+    (await A.call("GET", "/words", { token: dev1.token })).status === 200 && (await A.call("POST", `/words/${encodeURIComponent("다음나")}/front`, { token: dev1.token })).status === 200
+    && (await A.call("POST", `/words/${encodeURIComponent("다음나")}/front`, { token: null })).status === 401
+    && (await A.call("DELETE", `/words/${encodeURIComponent("다음나")}/front`, { token: dev1.token })).status === 403
+    && (await A.call("GET", "/words/x/front", { token: dev1.token })).status === 403);
+  check("words page: the Firebase token (website) may call both routes", (await A.call("GET", "/words", { token: firebaseToken() })).status === 200
+    && (await A.call("POST", `/words/${encodeURIComponent("다음나")}/front`, { token: firebaseToken() })).status === 200);
+  await A.call("PUT", "/settings", { body: { new_per_day: 10 } });
+  check("words page: GET /words writes nothing to the fake vocab API", A.vocab.puts().every((c) => !decodeURIComponent(c.path).includes("카드없음")));
+
   // ---------- real vocab API is never contacted ----------
   check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }

@@ -6,7 +6,7 @@ import { HttpError, corsHeaders, decodeLemma, json, readJson } from "./http.js";
 import { getSettings, putSettings } from "./settings.js";
 import { checkShape, checkWords } from "./sentences.js";
 import {
-  addExtraNew, buildBatch, markBad, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
+  addExtraNew, buildBatch, markBad, moveToFront, wordsPage, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
   overview, sentenceWords,
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
@@ -41,7 +41,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["POST", /^\/chat$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sentences\/words$/],
 ];
 
 function requireToken(identity) {
@@ -88,9 +88,15 @@ async function route(request, env, url, cors, identity) {
     return json({ sentences: await sentenceWords(env, ids) }, 200, cors);
   }
 
+  if (pathname === "/words" && method === "GET") return json(await wordsPage(env, await getSettings(db)), 200, cors);
+
   let m;
   if ((m = pathname.match(/^\/sentences\/([^/]+)\/bad$/)) && method === "POST") {
     return json(await markBad(db, decodeURIComponent(m[1])), 200, cors);
+  }
+
+  if ((m = pathname.match(/^\/words\/([^/]+)\/front$/)) && method === "POST") {
+    return json(await moveToFront(db, decodeLemma(m[1])), 200, cors);
   }
 
   if ((m = pathname.match(/^\/words\/([^/]+)\/(suspend|unsuspend|known)$/)) && method === "POST") {

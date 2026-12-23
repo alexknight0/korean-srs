@@ -31,7 +31,7 @@ A device token is made by `POST /devices` from the website, shown once, stored h
 The cards to study now, in order: learning (due within 20 min, learn-ahead), review (due before the app day ends),
 then new cards up to the day's limit. `limit` 1-200 (default 30). Words whose spelling card was reviewed today have
 their listening card buried; a new word starts with spelling, listening opens once spelling is introduced; listening
-cards without a servable sentence are skipped (counted in `needs_sentences`).
+cards without a servable sentence are skipped (counted in `needs_sentences`). New cards: words already started first, then by `words.priority` (highest first, set by `POST /words/:lemma/front`), then creation time, then lemma.
 
 ```json
 {
@@ -109,6 +109,35 @@ both cards without adding any review events; `unsuspend` makes the word study-ab
 ```json
 { "lemma": "파다", "state": "suspended", "reason": "ignored", "status": "ignored" }
 { "lemma": "파다", "state": "active", "status": "learning", "was": "suspended" }
+```
+
+### `GET /words` (device)
+The Words page: every word the vocab API has as `learning` (the Worker's `vocab_cache`) plus every suspended Malmun word, each in exactly one group. Read only (no outbox flush, no writes). D1 reads: the vocab cache, `words`, `cards`, the listed words' sentences (one query for the servable ones, one grouped count), today's reviews.
+```json
+{ "now": 1797872968140, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
+  "counts": { "studying": 12, "next": 30, "waiting": 5, "problems": 2, "learning_in_vocab": 49 },
+  "studying": [Word], "next": [Word], "waiting": [Word], "problems": [Word] }
+```
+`Word`:
+```json
+{ "lemma": "삽", "english": "shovel", "in_malmun": true, "vocab_status": "learning",
+  "state": "new", "reason": null, "priority": 0,
+  "cards": [ { "kind": "spelling", "state": 2, "due": 1797900000000, "reps": 5, "lapses": 1 },
+             { "kind": "listening", "state": 0, "due": null, "reps": 0, "lapses": 0 } ],
+  "sentences": { "servable": 14, "with_audio": 15, "without_audio": 0, "bad": 1 },
+  "issue": null, "queue_position": null, "eta_day": null, "eta_days": null }
+```
+* `cards` is `[]` and `english` `""`, `state`/`reason` null when the word is not in Malmun. Card `state` is 0 new, 1 learning, 2 review, 3 relearning (introduced = not 0); `due` (ms) is null for state 0. `state` of the word is `new|active|suspended`.
+* `sentences.servable` = active sentences with audio that pass the serve-time check (what makes a listening card servable); `with_audio` = active with audio; `without_audio` = active without; `bad` = marked bad.
+* `issue`: `null | "suspended" | "no_cards" | "no_sentences" | "few_sentences" | "sentences_failed"`. Fewer than 3 servable sentences is "few".
+* Groups, first match wins: (1) suspended word: `problems`/`suspended`; (2) not in Malmun: `waiting`/`no_cards` (needs `malmun-sync`); (3) any card introduced: `studying` (issue is only a badge: `no_sentences` or `sentences_failed` at 0 servable, `few_sentences` below 3); (4) not introduced, 0 servable: `problems`/`sentences_failed` when any sentence row exists, else `waiting`/`no_sentences`; (5) not introduced, 1-2 servable: `problems`/`few_sentences`; (6) otherwise `next`.
+* Order: `studying` by earliest due of its introduced cards; `next` and `waiting` by `queue_position`; `problems` by issue, then lemma.
+* `queue_position` (1-based) is the word's place among all non-suspended Malmun words with no introduced card, ordered like the study queue (`priority` desc, creation time, lemma); null for other words. `eta_days` (0 = today) and `eta_day` (app day) are an estimate: new cards ahead (cards still new of started words, then 2 per word ahead, 1 if it has no servable sentence) against `new_left`, then `new_per_day` per day; null when `new_per_day` is 0.
+
+### `POST /words/:lemma/front` (device)
+`:lemma` is URL-encoded. No body. Moves a Malmun word to the front of the new-card queue: its `words.priority` becomes one above the highest priority of any word, so the next `GET /sync/batch` introduces it before the other not-yet-started words (words already half started still come first). Allowed for any Malmun word; no visible effect on a started or suspended word. 404 `no such word` when it is not in Malmun. One small D1 write.
+```json
+{ "lemma": "삽", "priority": 3 }
 ```
 
 ### `POST /words/:lemma/state` (device)
