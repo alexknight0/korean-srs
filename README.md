@@ -122,8 +122,12 @@ https://korean-srs.alexknight0.workers.dev.
   steps, and Google sign-in cannot be tested on an emulator. Instead the signed-in website (Settings, Devices) makes
   a random 32-byte token `mlm_...`, shown once as a `korean-srs://pair?...` link, stored hashed in D1, revocable,
   and valid only for the study routes.
-* **Kiwi runs only on the Mac** (in `tools/`): the 93 MB model cannot run in a free Worker (size and CPU limits).
-  So each sentence is stored with its Kiwi lemma list, and **serve-time revalidation** checks that stored list
+* **Kiwi runs in `tools/`, not in the Worker** (the 93 MB model cannot run in a free Worker: size and CPU limits).
+  Sentence generation runs in the cloud on GitHub Actions (`.github/workflows/malmun-sync.yml`: every 2 hours, on
+  demand, or when a new learning word appears if `GITHUB_DISPATCH_TOKEN` is set), or on the Mac with `malmun-sync`.
+  Both report progress to the Worker, so the Words page shows the run and each word's stage. The repo and its
+  Actions logs are public, so in CI the tools print only counts, never words or sentences.
+  Each sentence is stored with its Kiwi lemma list, and **serve-time revalidation** checks that stored list
   against the current vocab cache (a word Alex stops knowing removes its sentences from rotation).
 * **Worker to vocab-api through a service binding**: a Worker cannot fetch another Worker of the same account over
   the public workers.dev URL (404).
