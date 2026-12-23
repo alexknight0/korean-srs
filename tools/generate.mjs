@@ -72,7 +72,10 @@ if (opt.words) {
   console.error('give --words a,b or --all-learning');
   process.exit(2);
 }
-if (opt['max-words']) todo = todo.slice(0, parseInt(opt['max-words'], 10));
+if (opt['max-words']) { // (words that already have enough sentences don't count towards the limit)
+  let left = parseInt(opt['max-words'], 10);
+  todo = todo.filter((w) => Math.min(perWord, MAX_POOL) - w.unseen <= 0 || left-- > 0);
+}
 
 // Progress for the Words page (stages per word). A dry run reports nothing: it writes nothing anywhere.
 const report = !opt['dry-run'];

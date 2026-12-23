@@ -1,0 +1,122 @@
+# Makes Malmun's sentences and audio in the cloud for words marked "learning" in the vocab API.
+# The repo and these logs are PUBLIC: tools/ prints only counts here (quiet mode), never words or sentences.
+name: malmun-sync
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      max:
+        description: 'Most new words to add this run'
+        default: '20'
+      dry_run:
+        description: 'Dry run (writes nothing)'
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [new-learning-words]
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+
+concurrency:
+  group: malmun-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MAX: ${{ github.event.inputs.max || '20' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+      KOREAN_SRS_TOKEN: ${{ secrets.MALMUN_API_TOKEN }}
+      VOCAB_API_TOKEN: ${{ secrets.VOCAB_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: korean-srs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: korean-srs/tools/package-lock.json
+
+      - name: Install tools
+        working-directory: korean-srs/tools
+        run: npm ci
+
+      - name: Check for work
+        id: check
+        working-directory: korean-srs/tools
+        run: node sync-learning.mjs --check --max "$MAX"
+
+      - name: Run needed (work, or a dry run to test the pipeline)
+        id: need
+        run: |
+          if [ "${{ steps.check.outputs.work }}" = yes ] || [ "$DRY_RUN" = true ]; then echo "go=yes" >> "$GITHUB_OUTPUT"; else echo "go=no" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.need.outputs.go == 'yes'
+        with:
+          repository: alexknight0/netflix-dual-subs
+          ssh-key: ${{ secrets.KIWI_DEPLOY_KEY }}
+          path: netflix-dual-subs
+
+      - name: Cache Kiwi model
+        if: steps.need.outputs.go == 'yes'
+        uses: actions/cache@v4
+        with:
+          path: netflix-dual-subs/vendor/kiwi-model
+          key: kiwi-model-${{ hashFiles('netflix-dual-subs/scripts/fetch-kiwi-model.sh', 'netflix-dual-subs/vendor/kiwi/VERSION') }}
+
+      - name: Fetch Kiwi model
+        if: steps.need.outputs.go == 'yes'
+        working-directory: netflix-dual-subs
+        run: bash scripts/fetch-kiwi-model.sh
+
+      - name: Install ffmpeg if missing
+        if: steps.need.outputs.go == 'yes'
+        run: ffmpeg -version >/dev/null 2>&1 || sudo apt-get install -y ffmpeg
+
+      - name: Google auth
+        id: auth
+        if: steps.need.outputs.go == 'yes'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - name: Make sentences and audio
+        if: steps.need.outputs.go == 'yes'
+        working-directory: korean-srs/tools
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          KIWI_ROOT: ${{ github.workspace }}/netflix-dual-subs
+        run: |
+          set -o pipefail
+          DRY=""
+          if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; fi
+          node sync-learning.mjs --max "$MAX" $DRY 2>&1 | tee ../../sync.log
+
+      - name: Report failure in an issue
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const label = 'malmun-sync-failed';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            let tail = '(no log)';
+            try { tail = fs.readFileSync('sync.log', 'utf8').trim().split('\n').slice(-30).join('\n'); } catch (e) {}
+            const body = `Run failed: ${runUrl}\n\n\`\`\`\n${tail}\n\`\`\``;
+            try { await github.rest.issues.createLabel({ ...context.repo, name: label, color: 'd73a4a' }); } catch (e) {}
+            const open = await github.rest.issues.listForRepo({ ...context.repo, labels: label, state: 'open' });
+            if (open.data.length) await github.rest.issues.createComment({ ...context.repo, issue_number: open.data[0].number, body });
+            else await github.rest.issues.create({ ...context.repo, title: 'malmun-sync failed', labels: [label], body });

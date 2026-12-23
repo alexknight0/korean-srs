@@ -3,13 +3,16 @@
 // into Malmun, then makes their sentences and audio. Alex runs it by hand with `malmun-sync` (tools/malmun-sync,
 // linked into ~/.local/bin; logs in ~/Library/Logs/malmun-sync/); safe to run any time.
 //
-//   node sync-learning.mjs [--max 20] [--dry-run]
+//   node sync-learning.mjs [--max 20] [--dry-run] [--check]
+// --check only says whether there is work (a new learning word, or a learning word below 15 sentences): it prints
+// work=yes|no and appends it to $GITHUB_OUTPUT; the cloud workflow uses it to stop early and cheaply.
 //
 // Newest marks first, at most --max new words a run (sentence generation costs a little). English prompt: the
 // note you gave the word in the vocab API (korean-dict asks for one when you add a word it doesn't have), else the
 // dictionary's meaning (tools/dict.mjs), else a short one from Gemini (phrases such as 자체 휴강). Hanja origin lines
 // as on the Anki cards when the word has one clear hanja spelling. Reads the vocab API through Malmun's Worker
 // (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it.
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
@@ -21,7 +24,7 @@ import { startRun, finishRun, currentRunId } from './progress.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const VOCAB = process.env.VOCAB_API_URL || 'https://vocab-api.alexknight0.workers.dev';
-const { values: opt } = parseArgs({ options: { max: { type: 'string', default: '20' }, 'dry-run': { type: 'boolean', default: false } } });
+const { values: opt } = parseArgs({ options: { max: { type: 'string', default: '20' }, 'dry-run': { type: 'boolean', default: false }, check: { type: 'boolean', default: false } } });
 const max = Math.max(0, parseInt(opt.max, 10) || 0);
 const PER_WORD = 15;
 
@@ -43,6 +46,14 @@ const token = workerToken();
 const vtoken = vocabToken();
 info(new Date().toISOString(), 'sync-learning');
 const [snap, pool] = await Promise.all([call(`${BASE}/admin/vocab-snapshot`, token), call(`${BASE}/admin/pool`, token)]);
+if (opt.check) {
+  const inM = new Set(pool.words.map((w) => w.lemma));
+  const newWords = snap.learning.some((l) => !inM.has(l) && !l.includes(':') && l.length <= 100);
+  const work = max > 0 && (newWords || pool.words.some((w) => w.status === 'learning' && w.unseen < PER_WORD)) ? 'yes' : 'no';
+  info(`work=${work}`);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `work=${work}\n`);
+  return;
+}
 const inMalmun = new Set(pool.words.map((w) => w.lemma));
 // When each word was marked (newest first); the snapshot alone has no times. Also the user's own note on a word
 // (vocab API `note`, written by korean-dict's "Add word / phrase"): what it means, e.g. 텅장 "empty bank account, slang".
@@ -96,7 +107,7 @@ if (words.length) {
 // their spelling card was first studied); words already full are skipped quickly.
 info('making sentences for learning words that need them');
 const runId = currentRunId();
-execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD)],
+execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD), '--max-words', String(max)],
   { stdio: 'inherit', env: { ...process.env, ...(runId ? { MALMUN_RUN_ID: runId } : {}) } });
 }
 
