@@ -30,6 +30,7 @@ class Palette(
     val sheet: Color,
     /** Accent for text and links (the slate is too dark for text on the dark theme). */
     val accentText: Color,
+    /** Hanja characters in origins (green since 2026-12-23; named gold from the first design). */
     val gold: Color,
     val againBrush: Brush, val againText: Color, val goodBrush: Brush, val goodText: Color,
     val showBrush: Brush, val showText: Color,
@@ -40,14 +41,14 @@ class Palette(
 
 private val LightPalette = Palette(
     false, Color(0xFFF7F6F3), Color(0xFFECEFF3), Color(0xD1FFFFFF), Color(0x1F3C465A), Color(0xFF20242B), Color(0xFF686E79),
-    Color(0xFF4D6D8F), Color(0xFF3F8A8C), Color(0xFFE8EDF2), Color(0xFFFBFBFA), Color(0xFF3F6A8A), Color(0xFF9A7B3A),
+    Color(0xFF4D6D8F), Color(0xFF3F8A8C), Color(0xFFE8EDF2), Color(0xFFFBFBFA), Color(0xFF3F6A8A), Color(0xFF2F7A5A),
     Brush.linearGradient(listOf(Color(0xFFF7E3DF), Color(0xFFEFD0CA))), Color(0xFF963B34),
     Brush.linearGradient(listOf(Color(0xFFE1F0E5), Color(0xFFCBE5D3))), Color(0xFF2C6B3E),
     Brush.linearGradient(listOf(Color(0xFF2A3038), Color(0xFF1B1F25))), Color(0xFFF2F3F5),
 )
 private val DarkPalette = Palette(
     true, Color(0xFF171A20), Color(0xFF101216), Color(0x0BFFFFFF), Color(0x14FFFFFF), Color(0xFFEBECEF), Color(0xFF9DA2AD),
-    Color(0xFF3B5877), Color(0xFF2F6F70), Color(0x0FFFFFFF), Color(0xFF1E2229), Color(0xFF8FB7CF), Color(0xFFD9BF85),
+    Color(0xFF3B5877), Color(0xFF2F6F70), Color(0x0FFFFFFF), Color(0xFF1E2229), Color(0xFF8FB7CF), Color(0xFF8FD1B2),
     Brush.linearGradient(listOf(Color(0xFF432A29), Color(0xFF331F1F))), Color(0xFFF2B6AF),
     Brush.linearGradient(listOf(Color(0xFF24392B), Color(0xFF1A2B20))), Color(0xFFA9DCB6),
     Brush.linearGradient(listOf(Color(0xFFEEF0F3), Color(0xFFD9DEE4))), Color(0xFF16191E),
