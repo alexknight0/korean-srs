@@ -312,3 +312,83 @@ test("words: a word without servable sentences takes only one slot ahead of the 
   assert.equal(c.queue_position, 3);
   assert.equal(c.eta_days, 1); // ahead: a (1 card) + b (2) = 3 == newLeft
 });
+
+// ---------- sync runs and dispatch ----------
+import { runView, isRunning, STALE_MS } from "../src/syncruns.js";
+import { maybeDispatch, AUTO_THROTTLE_MS } from "../src/dispatch.js";
+
+test("runView: a running run with no update for 20 minutes is reported as failed and not running", () => {
+  const row = { id: "r", source: "cloud", state: "running", started_at: 0, updated_at: 1000, finished_at: null, planned: 3, done: 1, run_url: null, error: null };
+  assert.equal(runView(row, 1000 + STALE_MS).state, "running");
+  assert.equal(isRunning(row, 1000 + STALE_MS), true);
+  const stale = runView(row, 1001 + STALE_MS);
+  assert.equal(stale.state, "failed");
+  assert.match(stale.error, /no progress/);
+  assert.equal(isRunning(row, 1001 + STALE_MS), false);
+  assert.equal(runView(null, 5), null);
+  assert.equal(isRunning({ ...row, state: "done" }, 1000), false);
+});
+
+test("groupWords adds gen from the newest run's stages, null otherwise", () => {
+  const base = { learning: new Set(["삽", "숯"]), words: [], cards: [], sentences: new Map(), now: 0, settings: { new_per_day: 10, day_start_hour: 4, timezone: "UTC" }, newLeft: 5 };
+  const g = groupWords({ ...base, gen: new Map([["삽", { stage: "audio", n: 3, total: 15, reason: null }]]) });
+  const rows = Object.fromEntries(g.waiting.map((r) => [r.lemma, r]));
+  assert.deepEqual(rows["삽"].gen, { stage: "audio", n: 3, total: 15, reason: null });
+  assert.equal(rows["숯"].gen, null);
+  assert.equal(groupWords(base).waiting[0].gen, null);
+});
+
+// A tiny D1 stand-in: answers by SQL text.
+function fakeDb({ run = null, meta = {} } = {}) {
+  const writes = [];
+  return {
+    writes,
+    prepare(sql) {
+      let args = [];
+      const stmt = {
+        bind(...a) { args = a; return stmt; },
+        async first() {
+          if (/FROM sync_runs/.test(sql)) return run;
+          if (/FROM meta/.test(sql)) return meta[args[0]] === undefined ? null : { value: meta[args[0]] };
+          return null;
+        },
+        async run() { if (/INTO meta/.test(sql)) writes.push([args[0], args[1]]); return {}; },
+      };
+      return stmt;
+    },
+  };
+}
+const runningRow = (now) => ({ id: "r", source: "cloud", state: "running", started_at: now, updated_at: now, finished_at: null, planned: 1, done: 0, run_url: null, error: null });
+
+test("maybeDispatch: missing secret, running run, throttle, force, GitHub refusal, success", async () => {
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  let status = 204;
+  globalThis.fetch = async (url, init) => { sent.push({ url, init }); return new Response(null, { status }); };
+  try {
+    const env = (db, extra = {}) => ({ DB: db, GITHUB_DISPATCH_TOKEN: "tok", ...extra });
+    assert.deepEqual(await maybeDispatch({ DB: fakeDb() }), { dispatched: false, reason: "not configured" });
+    assert.equal(sent.length, 0);
+    assert.equal((await maybeDispatch(env(fakeDb({ run: runningRow(Date.now()) })), { force: true })).reason, "already running");
+    assert.equal(sent.length, 0);
+    // a stale running row does not block
+    assert.equal((await maybeDispatch(env(fakeDb({ run: runningRow(Date.now() - STALE_MS - 5000) })), { force: true })).dispatched, true);
+    sent.length = 0;
+    const recent = fakeDb({ meta: { sync_dispatch_at: String(Date.now() - AUTO_THROTTLE_MS + 60_000) } });
+    assert.equal((await maybeDispatch(env(recent))).reason, "throttled");
+    assert.equal(sent.length, 0);
+    assert.equal((await maybeDispatch(env(recent), { force: true })).dispatched, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, "https://api.github.com/repos/alexknight0/korean-srs/dispatches");
+    assert.equal(sent[0].init.headers.Authorization, "Bearer tok");
+    assert.deepEqual(JSON.parse(sent[0].init.body), { event_type: "new-learning-words" });
+    assert.equal(recent.writes.at(-1)[0], "sync_dispatch_at");
+    const old = fakeDb({ meta: { sync_dispatch_at: String(Date.now() - AUTO_THROTTLE_MS - 1000) } });
+    assert.equal((await maybeDispatch(env(old, { GITHUB_API: "http://gh.test" }))).dispatched, true);
+    assert.equal(sent.at(-1).url, "http://gh.test/repos/alexknight0/korean-srs/dispatches");
+    status = 403;
+    const refused = fakeDb();
+    assert.deepEqual(await maybeDispatch(env(refused), { force: true }), { dispatched: false, reason: "github refused", status: 403 });
+    assert.equal(refused.writes.length, 0);
+  } finally { globalThis.fetch = realFetch; }
+});

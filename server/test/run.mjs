@@ -117,10 +117,24 @@ gem.port = await freePort();
 gem.server.listen(gem.port, "127.0.0.1");
 const sse = (text) => text.split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)));
 
+// ---------- fake GitHub (repository_dispatch) ----------
+const gh = { calls: [], mode: "ok" }; // mode: ok | refuse
+gh.server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    gh.calls.push({ method: req.method, path: req.url, auth: req.headers.authorization, body: body ? JSON.parse(body) : null });
+    res.statusCode = gh.mode === "refuse" ? 403 : 204;
+    res.end();
+  });
+});
+gh.port = await freePort();
+gh.server.listen(gh.port, "127.0.0.1");
+
 // ---------- Worker instances ----------
 const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
 const procs = [];
-async function startInstance(name, write) {
+async function startInstance(name, write, extraVars = []) {
   const vocab = makeVocab();
   vocab.port = await freePort();
   vocab.server.listen(vocab.port, "127.0.0.1");
@@ -130,7 +144,8 @@ async function startInstance(name, write) {
   const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", dir, "--test-scheduled",
     "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", `VOCAB_API_TOKEN:${VOCAB_TOKEN}`,
     "--var", `VOCAB_API:http://127.0.0.1:${vocab.port}`, "--var", `VOCAB_WRITE:${write}`, "--var", "VOCAB_VIA:fetch",
-    "--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${gem.port}`],
+    "--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${gem.port}`,
+    ...extraVars.flatMap((v) => ["--var", v])],
   { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let log = "";
   dev.stdout.on("data", (d) => (log += d));
@@ -160,6 +175,7 @@ function cleanup() {
   for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
   jwks.close();
   gem.server.close();
+  gh.server.close();
   rmSync(state, { recursive: true, force: true });
 }
 
@@ -171,6 +187,7 @@ const und = (cardId, at, undoes) => ({ id: eid(), cardId, kind: "undo", undoes, 
 async function main() {
   const A = await startInstance("A", "on");
   const B = await startInstance("B", "off");
+  const C = await startInstance("C", "on", [`GITHUB_API:http://127.0.0.1:${gh.port}`, "GITHUB_DISPATCH_TOKEN:fake-dispatch-token"]);
   const now = Date.now();
 
   // ---------- access ----------
@@ -790,8 +807,99 @@ async function main() {
   await A.call("PUT", "/settings", { body: { new_per_day: 10 } });
   check("words page: GET /words writes nothing to the fake vocab API", A.vocab.puts().every((c) => !decodeURIComponent(c.path).includes("카드없음")));
 
+  // ---------- cloud sentence runs: progress tables, GET /words sync, POST /sync/run, dispatch ----------
+  // Instance C has the dispatch secret (pointing at a fake GitHub), A and B do not.
+  const syncRun = (inst, body) => inst.call("POST", "/admin/sync/runs", { body });
+  for (const l of ["삽날", "새말"]) C.vocab.set(l, "learning");
+  const cdev = (await C.call("POST", "/devices", { token: firebaseToken(), body: { label: "phone" } })).data;
+  const wpC = async (token) => (await C.call("GET", "/words", { token })).data;
+  let cw = await wpC();
+  check("sync: GET /words has an empty sync block before any run", cw.sync && cw.sync.run === null && cw.sync.running === false && cw.sync.can_dispatch === true, JSON.stringify(cw.sync));
+  check("sync: every row has gen null before any run", [...cw.waiting, ...cw.studying, ...cw.next, ...cw.problems].every((r) => r.gen === null));
+  const bw = (await B.call("GET", "/words")).data;
+  check("sync: without the dispatch secret can_dispatch is false", bw.sync.can_dispatch === false && bw.sync.run === null);
+
+  // auto dispatch: a learning word with no Malmun row, set from the app, dispatches once per 30 minutes
+  r = await C.call("POST", `/words/${encodeURIComponent("신규하나")}/state`, { token: cdev.token, body: { status: "learning" } });
+  check("auto dispatch: a new learning word starts the workflow", r.status === 200 && gh.calls.length === 1
+    && gh.calls[0].path === "/repos/alexknight0/korean-srs/dispatches" && gh.calls[0].body.event_type === "new-learning-words"
+    && gh.calls[0].auth === "Bearer fake-dispatch-token", JSON.stringify([r.status, gh.calls]));
+  await C.call("POST", `/words/${encodeURIComponent("신규둘")}/state`, { token: cdev.token, body: { status: "learning" } });
+  check("auto dispatch: a second new word within 30 minutes does not dispatch again", gh.calls.length === 1, String(gh.calls.length));
+  await C.call("POST", `/words/${encodeURIComponent("신규셋")}/state`, { token: cdev.token, body: { status: "known" } });
+  check("auto dispatch: setting a word to known never dispatches", gh.calls.length === 1);
+
+  // run lifecycle
+  check("sync admin: bad source, run_url and planned are 400", (await syncRun(C, { source: "x" })).status === 400
+    && (await syncRun(C, { source: "cloud", run_url: "http://x" })).status === 400 && (await syncRun(C, { source: "cloud", planned: -1 })).status === 400);
+  r = await syncRun(C, { source: "cloud", run_url: "https://github.com/alexknight0/korean-srs/actions/runs/1", planned: 2 });
+  const run1 = r.data.id;
+  check("sync admin: create a run", r.status === 200 && typeof run1 === "string" && run1.length > 10, JSON.stringify(r.data));
+  cw = await wpC();
+  check("sync: GET /words shows the running run", cw.sync.running === true && cw.sync.run.id === run1 && cw.sync.run.state === "running" && cw.sync.run.source === "cloud"
+    && cw.sync.run.planned === 2 && cw.sync.run.done === 0 && cw.sync.run.run_url.endsWith("/runs/1") && cw.sync.run.finished_at === null, JSON.stringify(cw.sync));
+  r = await C.call("POST", "/sync/run", { token: cdev.token });
+  check("Run now is 409 while a run is running, and sends nothing", r.status === 409 && r.data.error === "already running" && gh.calls.length === 1, JSON.stringify([r.status, r.data]));
+  r = await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [{ lemma: "삽날", stage: "sentences", n: 8, total: 15 }, { lemma: "새말", stage: "done", n: 15, total: 15 }] } });
+  check("sync admin: word stages are stored", r.status === 200 && r.data.words === 2, JSON.stringify(r.data));
+  cw = await wpC(cdev.token);
+  const gen = (name) => [...cw.waiting, ...cw.studying, ...cw.next, ...cw.problems].find((x) => x.lemma === name)?.gen;
+  check("sync: stages appear on the words of GET /words (device token too) and done counts", JSON.stringify(gen("삽날")) === JSON.stringify({ stage: "sentences", n: 8, total: 15, reason: null })
+    && gen("새말").stage === "done" && cw.sync.run.done === 1, JSON.stringify([gen("삽날"), cw.sync.run]));
+  await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [{ lemma: "삽날", stage: "failed", reason: "Kiwi never reads the word".padEnd(300, "!") }] } });
+  cw = await wpC();
+  check("sync: a later stage replaces the earlier one; reason is cut to 120 characters", gen("삽날").stage === "failed" && gen("삽날").n === null && gen("삽날").reason.length === 120);
+  check("sync admin: bad stage / no words / unknown run / too many words",
+    (await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [{ lemma: "x", stage: "nope" }] } })).status === 400
+    && (await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: [] } })).status === 400
+    && (await C.call("POST", "/admin/sync/words", { body: { run_id: "nope", words: [{ lemma: "x", stage: "done" }] } })).status === 404
+    && (await C.call("POST", "/admin/sync/words", { body: { run_id: run1, words: Array.from({ length: 101 }, (_, i) => ({ lemma: `w${i}`, stage: "queued" })) } })).status === 400);
+  check("sync admin: only the API token (not a device or the website sign-in)",
+    (await C.call("POST", "/admin/sync/runs", { token: cdev.token, body: { source: "cloud" } })).status === 403
+    && (await C.call("POST", `/admin/sync/runs/${run1}`, { token: cdev.token, body: { state: "done" } })).status === 403
+    && (await C.call("POST", "/admin/sync/words", { token: cdev.token, body: { run_id: run1, words: [{ lemma: "x", stage: "done" }] } })).status === 403
+    && (await C.call("POST", "/admin/sync/runs", { token: firebaseToken(), body: { source: "cloud" } })).status === 403
+    && (await C.call("POST", "/admin/sync/runs", { token: null, body: { source: "cloud" } })).status === 401);
+  check("sync: a device token may POST /sync/run and nothing else new (GET and DELETE are 403)",
+    (await C.call("GET", "/sync/run", { token: cdev.token })).status === 403 && (await C.call("DELETE", "/sync/run", { token: cdev.token })).status === 403
+    && (await C.call("POST", "/sync/run", { token: null })).status === 401);
+  check("sync admin: patch validation and unknown run", (await C.call("POST", `/admin/sync/runs/${run1}`, { body: { state: "weird" } })).status === 400
+    && (await C.call("POST", `/admin/sync/runs/${run1}`, { body: { done: -1 } })).status === 400 && (await C.call("POST", "/admin/sync/runs/nope", { body: { state: "done" } })).status === 404);
+  r = await C.call("POST", `/admin/sync/runs/${run1}`, { body: { state: "failed", error: "Error 429" } });
+  cw = await wpC();
+  check("sync: a failed run keeps its error, has finished_at and is no longer running", r.status === 200 && cw.sync.running === false && cw.sync.run.state === "failed"
+    && cw.sync.run.error === "Error 429" && cw.sync.run.finished_at > 0, JSON.stringify(cw.sync));
+  r = await C.call("POST", "/sync/run", { token: cdev.token });
+  check("Run now ignores the 30 minute throttle once nothing is running", r.status === 200 && r.data.dispatched === true && gh.calls.length === 2, JSON.stringify([r.status, r.data, gh.calls.length]));
+  gh.mode = "refuse";
+  r = await C.call("POST", "/sync/run", { token: cdev.token });
+  check("Run now is 502 when GitHub refuses", r.status === 502 && /403/.test(r.data.error) && gh.calls.length === 3, JSON.stringify([r.status, r.data]));
+  gh.mode = "ok";
+  r = await B.call("POST", "/sync/run", { token: (await B.call("POST", "/devices", { token: firebaseToken() })).data.token });
+  check("Run now is 503 'dispatch not configured' without the secret", r.status === 503 && r.data.error === "dispatch not configured", JSON.stringify([r.status, r.data]));
+  r = await B.call("GET", "/cdn-cgi/handler/scheduled", { token: null });
+  check("the scheduled handler runs without the dispatch secret", r.status === 200, String(r.status));
+
+  // (the running check itself is unit tested in units.test.mjs: here the throttle is closed by Run now anyway)
+  const callsBefore = gh.calls.length;
+  r = await syncRun(C, { source: "mac", planned: 1 });
+  await C.call("POST", `/words/${encodeURIComponent("신규넷")}/state`, { token: cdev.token, body: { status: "learning" } });
+  check("auto dispatch: skipped while a run is running", gh.calls.length === callsBefore);
+  await C.call("POST", `/admin/sync/runs/${r.data.id}`, { body: { state: "done", done: 1 } });
+  cw = await wpC();
+  check("sync: the newest run is shown (mac, done)", cw.sync.run.id === r.data.id && cw.sync.run.source === "mac" && cw.sync.run.state === "done" && cw.sync.run.done === 1 && cw.sync.run.run_url === null);
+  check("sync: gen belongs to the newest run only (older run's stages are hidden)", gen("삽날") === null && gen("새말") === null, JSON.stringify([gen("삽날"), gen("새말")]));
+
+  // pruning: only the newest 20 runs are kept
+  const oldRun = (await syncRun(C, { source: "cloud" })).data.id;
+  let lastId;
+  for (let i = 0; i < 20; i++) lastId = (await syncRun(C, { source: "cloud" })).data.id;
+  check("sync admin: runs beyond the newest 20 are pruned", (await C.call("POST", `/admin/sync/runs/${oldRun}`, { body: { state: "done" } })).status === 404
+    && (await C.call("POST", `/admin/sync/runs/${lastId}`, { body: { state: "done" } })).status === 200);
+  check("sync admin: a pruned run takes no word stages", (await C.call("POST", "/admin/sync/words", { body: { run_id: oldRun, words: [{ lemma: "x", stage: "done" }] } })).status === 404);
+
   // ---------- real vocab API is never contacted ----------
-  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }
 
 try {

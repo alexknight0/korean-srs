@@ -11,6 +11,8 @@ import {
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
+import { createRun, patchRun, putWords } from "./syncruns.js";
+import { autoDispatch, maybeDispatch } from "./dispatch.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 export { GeminiRelay } from "./chat.js";
 
@@ -34,6 +36,7 @@ export default {
   async scheduled(event, env) {
     await refreshCache(env, { force: true });
     await flushOutbox(env);
+    await autoDispatch(env); // a new learning word starts the cloud sentence run (once per 30 min; no-op without the token)
   },
 };
 
@@ -41,7 +44,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
 ];
 
 function requireToken(identity) {
@@ -88,6 +91,14 @@ async function route(request, env, url, cors, identity) {
     return json({ sentences: await sentenceWords(env, ids) }, 200, cors);
   }
 
+  if (pathname === "/sync/run" && method === "POST") {
+    const r = await maybeDispatch(env, { force: true });
+    if (r.dispatched) return json({ dispatched: true }, 200, cors);
+    if (r.reason === "not configured") throw new HttpError(503, "dispatch not configured");
+    if (r.reason === "already running") throw new HttpError(409, "already running");
+    throw new HttpError(502, `GitHub refused the dispatch${r.status ? ` (${r.status})` : ""}`);
+  }
+
   if (pathname === "/words" && method === "GET") return json(await wordsPage(env, await getSettings(db)), 200, cors);
 
   let m;
@@ -109,7 +120,9 @@ async function route(request, env, url, cors, identity) {
     if (lemma.length > 60) throw new HttpError(400, "bad lemma");
     const body = await readJson(request);
     if (!WORD_STATUSES.includes(body.status)) throw new HttpError(400, `status must be one of ${WORD_STATUSES.join(", ")}`);
-    return json(await setWordState(env, lemma, body.status, HttpError), 200, cors);
+    const result = await setWordState(env, lemma, body.status, HttpError);
+    if (body.status === "learning" && result.applied) await autoDispatch(env); // (never throws)
+    return json(result, 200, cors);
   }
 
   if (pathname === "/chat" && method === "POST") {
@@ -187,6 +200,9 @@ async function route(request, env, url, cors, identity) {
       const by = (s) => [...statuses].filter(([, st]) => st === s).map(([l]) => l);
       return json({ known: by("known"), learning: by("learning"), ignored: by("ignored"), now: Date.now() }, 200, cors);
     }
+    if (pathname === "/admin/sync/runs" && method === "POST") return json(await createRun(db, await readJson(request)), 200, cors);
+    if ((m = pathname.match(/^\/admin\/sync\/runs\/([^/]+)$/)) && method === "POST") return json(await patchRun(db, decodeURIComponent(m[1]), await readJson(request)), 200, cors);
+    if (pathname === "/admin/sync/words" && method === "POST") return json(await putWords(db, await readJson(request, 200_000)), 200, cors);
     if (pathname === "/admin/outbox" && method === "GET") {
       const { results } = await db.prepare("SELECT id, lemma, status, reason, force, created_at, sent_at, dry, error FROM status_outbox ORDER BY id DESC LIMIT 200").all();
       return json({ outbox: results }, 200, cors);

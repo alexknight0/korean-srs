@@ -14,10 +14,10 @@ const vocabFetch = (env, url, init) => (env.VOCAB_VIA === "service" && env.VOCAB
 
 const authHeaders = (env) => ({ Authorization: `Bearer ${env.VOCAB_API_TOKEN ?? ""}`, Accept: "application/json" });
 
-async function getMeta(db, key) {
+export async function getMeta(db, key) {
   return (await db.prepare("SELECT value FROM meta WHERE key = ?1").bind(key).first())?.value ?? null;
 }
-const setMeta = (db, key, value) => db.prepare(
+export const setMeta = (db, key, value) => db.prepare(
   "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(key, String(value));
 
 function upsertRows(db, rows) {

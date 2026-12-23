@@ -134,6 +134,14 @@ The Words page: every word the vocab API has as `learning` (the Worker's `vocab_
 * Order: `studying` by earliest due of its introduced cards; `next` and `waiting` by `queue_position`; `problems` by issue, then lemma.
 * `queue_position` (1-based) is the word's place among all non-suspended Malmun words with no introduced card, ordered like the study queue (`priority` desc, creation time, lemma); null for other words. `eta_days` (0 = today) and `eta_day` (app day) are an estimate: new cards ahead (cards still new of started words, then 2 per word ahead, 1 if it has no servable sentence) against `new_left`, then `new_per_day` per day; null when `new_per_day` is 0.
 
+`sync` (newest generation run, see "Sentence runs" below) and `gen` per word are added to `GET /words`:
+```json
+{ "sync": { "run": { "id": "uuid", "source": "cloud", "state": "running", "started_at": 1797872000000, "updated_at": 1797872060000, "finished_at": null,
+                     "planned": 12, "done": 3, "run_url": "https://github.com/alexknight0/korean-srs/actions/runs/123", "error": null },
+            "running": true, "can_dispatch": true } }
+```
+and every `Word` has `"gen": { "stage": "sentences", "n": 8, "total": 15, "reason": null }` or `null`. `run` is null before any run. `state` is `running|done|failed`; a running run with no update for 20 minutes is shown as `failed` (`error` "no progress for 20 minutes") and `running` is false. `source` is `cloud` (GitHub Actions) or `mac`. `can_dispatch` is false when the Worker has no `GITHUB_DISPATCH_TOKEN` (Run now would answer 503). `gen` is set only for words of the newest run (older runs' stages are ignored); `stage` is `queued|sentences|audio|uploading|done|failed`; `n`/`total` are accepted sentences (`sentences`), sentences with audio so far (`audio`) or null; `reason` (max 120 chars, no vocab text) is set on `failed`. Two extra D1 reads. Older Workers have no `sync`/`gen`: clients treat them as absent.
+
 ### `POST /words/:lemma/front` (device)
 `:lemma` is URL-encoded. No body. Moves a Malmun word to the front of the new-card queue: its `words.priority` becomes one above the highest priority of any word, so the next `GET /sync/batch` introduces it before the other not-yet-started words (words already half started still come first). Allowed for any Malmun word; no visible effect on a started or suspended word. 404 `no such word` when it is not in Malmun. One small D1 write.
 ```json
@@ -169,6 +177,22 @@ question asks for its meaning, how it is built and its tone (the sentence's know
 some of the three is a 400. Follow-ups work the same way.
 The website calls it too (Firebase ID token, any allowed identity): the stream carries the CORS headers and the preflight
 allows `Authorization` + `Content-Type`; the page reads it with `fetch` + `ReadableStream` (docs/chat.js `readChatStream`).
+
+## Sentence runs (progress and Run now)
+
+Sentence and audio generation runs on GitHub Actions (workflow `malmun-sync.yml`) or on the Mac (`malmun-sync`); either reports progress to the admin routes below, and `GET /words` shows it (`sync`, `gen`). Tables `sync_runs` (newest 20 runs) and `sync_words` (latest stage of each word) from migration 0004.
+
+### `POST /sync/run` (device)
+No body. "Run now": asks GitHub to start the workflow (`repository_dispatch` event `new-learning-words` to `alexknight0/korean-srs`). `200 {"dispatched": true}`; `409 already running` when the newest run is running (not stale); `503 dispatch not configured` when the Worker secret `GITHUB_DISPATCH_TOKEN` is missing; `502` when GitHub refuses (the message has GitHub's status). It ignores the 30 minute throttle of the automatic trigger.
+
+The Worker also dispatches by itself, at most once per 30 minutes (`meta` key `sync_dispatch_at`) and never while a run is running: after the cron refresh and after a word is set to `learning` through `POST /words/:lemma/state`, when the vocab cache has a learning word (no `:`, at most 100 chars) that Malmun does not have yet. Dispatch errors never fail the request that triggered them.
+
+Worker configuration: secret `GITHUB_DISPATCH_TOKEN` (fine-grained token, only that repository, Contents: read and write) enables dispatch; plain variable `GITHUB_API` (default `https://api.github.com`) is for tests.
+
+### Admin (API token): reporting
+* `POST /admin/sync/runs` body `{ "source": "cloud|mac", "run_url": "https://..." (optional), "planned": 12 (optional) }` returns `{ "id": "uuid" }` and keeps only the newest 20 runs (and the stages of kept runs).
+* `POST /admin/sync/runs/:id` body any of `{ "state": "running|done|failed", "planned", "done", "error" (max 200 chars) }` (`finished_at` is set for done/failed). 404 for an unknown or pruned run.
+* `POST /admin/sync/words` body `{ "run_id", "words": [ { "lemma", "stage", "n", "total", "reason" } ] }` (1-100): upserts the latest stage of each word and sets the run's `done` to the number of its words in stage `done`. `stage` is one of `queued|sentences|audio|uploading|done|failed` (else 400).
 
 ## Settings and stats
 

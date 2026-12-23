@@ -7,6 +7,7 @@ import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
 import { groupWords } from "./words.js";
+import { loadGen, runSummary } from "./syncruns.js";
 import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -423,11 +424,13 @@ export async function wordsPage(env, settings) {
   const db = env.DB;
   const now = Date.now();
   await refreshCache(env);
-  const [vocab, words, cards, today] = await Promise.all([
+  const [vocab, words, cards, today, gen, sync] = await Promise.all([
     loadVocab(db),
     rowsOf(db.prepare("SELECT lemma, english, state, reason, priority, created_at FROM words")),
     rowsOf(db.prepare("SELECT lemma, kind, state, due, reps, lapses, first_review_at FROM cards")),
     todayState(db, settings, now),
+    loadGen(db),
+    runSummary(db, now),
   ]);
   const learning = new Set([...vocab].filter(([, r]) => r.status === "learning").map(([l]) => l));
   const listed = [...new Set([...learning, ...words.filter((w) => w.state === "suspended").map((w) => w.lemma)])];
@@ -449,8 +452,8 @@ export async function wordsPage(env, settings) {
   const suspended = new Set(words.filter((w) => w.state === "suspended").map((w) => w.lemma));
   const used = cards.filter((c) => !suspended.has(c.lemma) && c.first_review_at !== null && dayKey(c.first_review_at, settings) === today.day).length;
   const newLeft = Math.max(0, limit - used);
-  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft });
-  return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, ...g };
+  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen });
+  return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, sync: { ...sync, can_dispatch: !!env.GITHUB_DISPATCH_TOKEN }, ...g };
 }
 
 // ---------- stats ----------

@@ -11,9 +11,10 @@ const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sente
 
 /** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, state, reason,
  *  priority, created_at); cards: rows of `cards` (lemma, kind, state, due, reps, lapses); sentences: Map lemma ->
- *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today.
+ *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today; gen: Map lemma -> {stage, n, total, reason}
+ *  of the newest generation run (see syncruns.js).
  *  Returns { counts, studying, next, waiting, problems }. */
-export function groupWords({ learning, words, cards, sentences, now, settings, newLeft }) {
+export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map() }) {
   const wordBy = new Map(words.map((w) => [w.lemma, w]));
   const cardsBy = new Map();
   for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
@@ -54,7 +55,7 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
     const row = {
       lemma, english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
       state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
-      cards: cs, sentences: { ...s }, issue: null,
+      cards: cs, sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
       queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),
     };
     let group;
