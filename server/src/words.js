@@ -17,9 +17,25 @@ const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sente
 /** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, base, sense_gloss, state, reason,
  *  priority, created_at); cards: rows of `cards` (lemma, kind, state, due, reps, lapses); sentences: Map lemma ->
  *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today; gen: Map lemma -> {stage, n, total, reason}
- *  of the newest generation run (see syncruns.js).
+ *  of the newest generation run (see syncruns.js); perSense: Map lemma -> Map(sense gloss | null -> {n, audio}) of active sentences.
  *  Returns { counts, studying, next, waiting, problems }. */
-export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map() }) {
+/** An ordinary word that spreads over senses: { items: [{ gloss, n, audio }], unassigned: { n, audio } } (active sentences per sense gloss;
+ *  `unassigned` = sentences written with no sense). null for a variant, a word without a senses list and a word not in Malmun. */
+export function senseStats(w, counts) {
+  if (!w || w.base || !w.senses) return null;
+  let list;
+  try { list = JSON.parse(w.senses); } catch { return null; }
+  if (!Array.isArray(list) || !list.length) return null;
+  const c = counts ?? new Map();
+  const glosses = list.map((x) => x.g);
+  for (const g of c.keys()) if (g !== null && !glosses.includes(g)) glosses.push(g);
+  return {
+    items: glosses.map((gloss) => ({ gloss, n: c.get(gloss)?.n ?? 0, audio: c.get(gloss)?.audio ?? 0 })),
+    unassigned: { n: c.get(null)?.n ?? 0, audio: c.get(null)?.audio ?? 0 },
+  };
+}
+
+export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map(), perSense = new Map() }) {
   const wordBy = new Map(words.map((w) => [w.lemma, w]));
   const cardsBy = new Map();
   for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
@@ -63,6 +79,7 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
       state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
       cards: cs, sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
       queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),
+      senses: senseStats(w, perSense.get(lemma)),
     };
     let group;
     if (w?.state === "suspended") { group = "problems"; row.issue = "suspended"; }

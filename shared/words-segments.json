@@ -1,0 +1,677 @@
+{
+ "_doc": "Cases for docs/words-view.js and android WordsMath.kt. `data` is a small GET /words answer; `segments` gives the segment of each row; `counts` the donut numbers; `flat` the order of the one list; `search` the lemmas a search/filter shows, in order (a search ignores `segment`; expect null = every word).",
+ "data": {
+  "now": 1800000000000,
+  "studying": [
+   {
+    "lemma": "학습중",
+    "base": null,
+    "sense_gloss": null,
+    "english": "to be studying",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 1,
+      "due": 1800000060000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 2,
+      "due": 1800086400000,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "복습",
+    "base": null,
+    "sense_gloss": null,
+    "english": "review word",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 2,
+      "due": 1800259200000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 2,
+      "due": 1800432000000,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "다시",
+    "base": null,
+    "sense_gloss": null,
+    "english": "relearn one",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 3,
+      "due": 1800000120000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 2,
+      "due": 1800086400000,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "사과",
+    "base": null,
+    "sense_gloss": null,
+    "english": "apple; apology",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 2,
+      "due": 1800086400000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": {
+     "items": [
+      {
+       "gloss": "apple",
+       "n": 3,
+       "audio": 3
+      },
+      {
+       "gloss": "apology",
+       "n": 1,
+       "audio": 1
+      }
+     ],
+     "unassigned": {
+      "n": 2,
+      "audio": 2
+     }
+    }
+   },
+   {
+    "lemma": "사과#kr1.1",
+    "base": "사과",
+    "sense_gloss": "to say sorry",
+    "english": "apology",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 1,
+      "due": 1800000300000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "하나시작",
+    "base": null,
+    "sense_gloss": null,
+    "english": "one started card",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "active",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 1,
+      "due": 1800000060000,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 2,
+     "with_audio": 2,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "few_sentences",
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   }
+  ],
+  "next": [
+   {
+    "lemma": "다음가",
+    "base": null,
+    "sense_gloss": null,
+    "english": "next first",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "new",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": 1,
+    "eta_day": "2026-12-24",
+    "eta_days": 0,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "자체 휴강",
+    "base": null,
+    "sense_gloss": null,
+    "english": "class cancelled by the school",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "new",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": null,
+    "queue_position": 2,
+    "eta_day": "2026-12-25",
+    "eta_days": 1,
+    "gen": null,
+    "senses": null
+   }
+  ],
+  "waiting": [
+   {
+    "lemma": "대기",
+    "base": null,
+    "sense_gloss": null,
+    "english": "no sentence yet",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "new",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 0,
+     "with_audio": 0,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "no_sentences",
+    "queue_position": 3,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": {
+     "stage": "sentences",
+     "n": 4,
+     "total": 15,
+     "reason": null
+    },
+    "senses": null
+   },
+   {
+    "lemma": "카드없음",
+    "base": null,
+    "sense_gloss": null,
+    "english": "",
+    "in_malmun": false,
+    "vocab_status": "learning",
+    "state": null,
+    "reason": null,
+    "priority": 0,
+    "cards": [],
+    "sentences": {
+     "servable": 0,
+     "with_audio": 0,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "no_cards",
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   }
+  ],
+  "problems": [
+   {
+    "lemma": "정지됨",
+    "base": null,
+    "sense_gloss": null,
+    "english": "paused word",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "suspended",
+    "reason": "ignored",
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 5,
+     "with_audio": 5,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "suspended",
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   },
+   {
+    "lemma": "실패중",
+    "base": null,
+    "sense_gloss": null,
+    "english": "failed sentences",
+    "in_malmun": true,
+    "vocab_status": "learning",
+    "state": "new",
+    "reason": null,
+    "priority": 0,
+    "cards": [
+     {
+      "kind": "spelling",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     },
+     {
+      "kind": "listening",
+      "state": 0,
+      "due": null,
+      "reps": 0,
+      "lapses": 0
+     }
+    ],
+    "sentences": {
+     "servable": 0,
+     "with_audio": 1,
+     "without_audio": 0,
+     "bad": 0
+    },
+    "issue": "sentences_failed",
+    "queue_position": null,
+    "eta_day": null,
+    "eta_days": null,
+    "gen": null,
+    "senses": null
+   }
+  ]
+ },
+ "segments": [
+  {
+   "lemma": "학습중",
+   "group": "studying",
+   "segment": "learning"
+  },
+  {
+   "lemma": "복습",
+   "group": "studying",
+   "segment": "review"
+  },
+  {
+   "lemma": "다시",
+   "group": "studying",
+   "segment": "learning"
+  },
+  {
+   "lemma": "사과",
+   "group": "studying",
+   "segment": "review"
+  },
+  {
+   "lemma": "사과#kr1.1",
+   "group": "studying",
+   "segment": "learning"
+  },
+  {
+   "lemma": "하나시작",
+   "group": "studying",
+   "segment": "learning"
+  },
+  {
+   "lemma": "다음가",
+   "group": "next",
+   "segment": "next"
+  },
+  {
+   "lemma": "자체 휴강",
+   "group": "next",
+   "segment": "next"
+  },
+  {
+   "lemma": "대기",
+   "group": "waiting",
+   "segment": "waiting"
+  },
+  {
+   "lemma": "카드없음",
+   "group": "waiting",
+   "segment": "waiting"
+  },
+  {
+   "lemma": "정지됨",
+   "group": "problems",
+   "segment": "suspended"
+  },
+  {
+   "lemma": "실패중",
+   "group": "problems",
+   "segment": "problems"
+  }
+ ],
+ "counts": {
+  "learning": 4,
+  "review": 2,
+  "next": 2,
+  "waiting": 2,
+  "problems": 1,
+  "suspended": 1,
+  "total": 12
+ },
+ "flat": [
+  "학습중",
+  "복습",
+  "다시",
+  "사과",
+  "사과#kr1.1",
+  "하나시작",
+  "다음가",
+  "자체 휴강",
+  "대기",
+  "카드없음",
+  "실패중",
+  "정지됨"
+ ],
+ "search": [
+  {
+   "q": "",
+   "segment": null,
+   "expect": null
+  },
+  {
+   "q": "",
+   "segment": "waiting",
+   "expect": [
+    "대기",
+    "카드없음"
+   ]
+  },
+  {
+   "q": "",
+   "segment": "learning",
+   "expect": [
+    "학습중",
+    "다시",
+    "사과#kr1.1",
+    "하나시작"
+   ]
+  },
+  {
+   "q": "",
+   "segment": "suspended",
+   "expect": [
+    "정지됨"
+   ]
+  },
+  {
+   "q": "자체휴강",
+   "segment": null,
+   "expect": [
+    "자체 휴강"
+   ]
+  },
+  {
+   "q": "자체 휴강",
+   "segment": null,
+   "expect": [
+    "자체 휴강"
+   ]
+  },
+  {
+   "q": "휴강",
+   "segment": "waiting",
+   "expect": [
+    "자체 휴강"
+   ]
+  },
+  {
+   "q": "APOLOGY",
+   "segment": null,
+   "expect": [
+    "사과",
+    "사과#kr1.1"
+   ]
+  },
+  {
+   "q": "say sorry",
+   "segment": null,
+   "expect": [
+    "사과#kr1.1"
+   ]
+  },
+  {
+   "q": "사과",
+   "segment": null,
+   "expect": [
+    "사과",
+    "사과#kr1.1"
+   ]
+  },
+  {
+   "q": "apple",
+   "segment": null,
+   "expect": [
+    "사과"
+   ]
+  },
+  {
+   "q": "review",
+   "segment": null,
+   "expect": [
+    "복습"
+   ]
+  },
+  {
+   "q": "sentence",
+   "segment": null,
+   "expect": [
+    "대기",
+    "실패중"
+   ]
+  },
+  {
+   "q": "zzz",
+   "segment": null,
+   "expect": []
+  }
+ ]
+}

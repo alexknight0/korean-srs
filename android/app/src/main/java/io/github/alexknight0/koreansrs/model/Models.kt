@@ -434,7 +434,19 @@ data class WordRow(
     /** A variant (one meaning learned on its own) has `lemma` = "<word>#<sense>", the real word here and its meaning in [senseGloss]. Absent on an older Worker. */
     val base: String? = null,
     @SerialName("sense_gloss") val senseGloss: String? = null,
+    /** Sentences per sense of an ordinary word that spreads over senses; null for a variant, a plain word, or on an older Worker. */
+    val senses: WordSenses? = null,
 )
+
+/** Active sentences written for each sense gloss of a word (`n`, of which with audio `audio`) and those with no sense. */
+@Serializable
+data class WordSenses(val items: List<SenseCount> = emptyList(), val unassigned: SenseNumbers = SenseNumbers())
+
+@Serializable
+data class SenseCount(val gloss: String = "", val n: Int = 0, val audio: Int = 0)
+
+@Serializable
+data class SenseNumbers(val n: Int = 0, val audio: Int = 0)
 
 /** `gen` of a Words row: stage is queued | sentences | audio | uploading | done | failed. */
 @Serializable

@@ -1108,6 +1108,11 @@ async function main() {
   r = await SV.call("GET", "/admin/pool");
   check("variants: the pool counts sentences per sense", JSON.stringify(r.data.words.find((x) => x.lemma === VK).sense_counts) === JSON.stringify({ apology: 3 })
     && r.data.words.find((x) => x.lemma === "사과").sense_counts.apple === 1 && r.data.words.find((x) => x.lemma === "사과").sense_counts.apology === 1, JSON.stringify(r.data.words.map((x) => [x.lemma, x.sense_counts])));
+  r = await SV.call("GET", "/words");
+  const wrow = (l) => [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems].find((x) => x.lemma === l);
+  check("words page: an ordinary word with senses has per-sense sentence counts (n, with audio) and an unassigned count; variants and plain words have null",
+    JSON.stringify(wrow("사과").senses) === JSON.stringify({ items: [{ gloss: "apple", n: 1, audio: 1 }, { gloss: "apology", n: 1, audio: 1 }], unassigned: { n: 0, audio: 0 } })
+    && wrow(VK).senses === null && wrow("능금").senses === null, JSON.stringify([wrow("사과").senses, wrow(VK).senses]));
 
   const earlier = Date.now() - 2 * DAY;
   r = await SV.call("POST", "/sync/reviews", { body: { events: ["사과", VK].flatMap((l) => [rev(`${l}:spelling`, earlier), rev(`${l}:spelling`, earlier + 11 * MIN)]) } });

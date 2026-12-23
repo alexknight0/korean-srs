@@ -457,7 +457,7 @@ export async function wordsPage(env, settings) {
   await refreshCache(env);
   const [vocab, words, cards, today, gen, sync] = await Promise.all([
     loadVocab(db),
-    rowsOf(db.prepare("SELECT lemma, english, base, sense_gloss, state, reason, priority, created_at FROM words")),
+    rowsOf(db.prepare("SELECT lemma, english, base, sense_gloss, senses, state, reason, priority, created_at FROM words")),
     rowsOf(db.prepare("SELECT lemma, kind, state, due, reps, lapses, first_review_at FROM cards")),
     todayState(db, settings, now),
     loadGen(db),
@@ -468,22 +468,29 @@ export async function wordsPage(env, settings) {
   const known = knownSetFrom(statusesOf(vocab));
   const [sentencesBy, counts] = await Promise.all([
     loadSentences(db, listed),
-    listed.length ? rowsOf(q(db, `SELECT lemma, status, (audio_key IS NOT NULL) AS has_audio, COUNT(*) AS n FROM sentences
-      WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma, status, has_audio`, JSON.stringify(listed))) : [],
+    // (one grouped read: the per-sense numbers of a word's detail come from the same query, sense = the gloss a sentence was written for)
+    listed.length ? rowsOf(q(db, `SELECT lemma, status, sense, (audio_key IS NOT NULL) AS has_audio, COUNT(*) AS n FROM sentences
+      WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma, status, sense, has_audio`, JSON.stringify(listed))) : [],
   ]);
   const sentences = new Map();
   const get = (l) => sentences.get(l) ?? sentences.set(l, { servable: 0, with_audio: 0, without_audio: 0, bad: 0 }).get(l);
+  const perSense = new Map(); // lemma -> Map(sense gloss or null -> { n, audio }) over active sentences
   for (const r of counts) {
     if (r.status === "bad") get(r.lemma).bad += r.n;
     else if (r.has_audio) get(r.lemma).with_audio += r.n;
     else get(r.lemma).without_audio += r.n;
+    if (r.status === "active") {
+      const m = perSense.get(r.lemma) ?? perSense.set(r.lemma, new Map()).get(r.lemma);
+      const e = m.get(r.sense) ?? m.set(r.sense, { n: 0, audio: 0 }).get(r.sense);
+      e.n += r.n; if (r.has_audio) e.audio += r.n;
+    }
   }
   for (const [l, list] of sentencesBy) get(l).servable = list.filter((s) => validateForServe(s, known)).length;
   const limit = settings.new_per_day + today.extra;
   const suspended = new Set(words.filter((w) => w.state === "suspended").map((w) => w.lemma));
   const used = cards.filter((c) => !suspended.has(c.lemma) && c.first_review_at !== null && dayKey(c.first_review_at, settings) === today.day).length;
   const newLeft = Math.max(0, limit - used);
-  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen });
+  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen, perSense });
   return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, sync: { ...sync, can_dispatch: !!env.GITHUB_DISPATCH_TOKEN }, ...g };
 }
 

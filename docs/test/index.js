@@ -3,3 +3,4 @@ import("./typein.test.mjs");
 import("./offline.test.mjs");
 import("./chat.test.mjs");
 import("./stats.test.mjs");
+import("./words-view.test.mjs");

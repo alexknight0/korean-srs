@@ -1,0 +1,55 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { segmentOf, segmentCounts, normalize, matchWord, searchRank, flatList, filterRows, donutArcs, arcAt, whereText } from "../words-view.js";
+
+const fx = JSON.parse(readFileSync(new URL("../../shared/words-segments.json", import.meta.url), "utf8"));
+const d = fx.data;
+const rows = Object.fromEntries(["studying", "next", "waiting", "problems"].flatMap((g) => d[g].map((r) => [r.lemma, r])));
+
+test("segment of every fixture row", () => {
+  for (const c of fx.segments) assert.equal(segmentOf(rows[c.lemma], c.group), c.segment, c.lemma);
+});
+test("segment counts and the flat order", () => {
+  assert.deepEqual(segmentCounts(d), fx.counts);
+  assert.deepEqual(flatList(d).map((e) => e.row.lemma), fx.flat);
+});
+test("search and filter cases (a search ignores the chip)", () => {
+  for (const c of fx.search) {
+    const got = filterRows(d, { segment: c.segment, q: c.q }).map((e) => e.row.lemma);
+    if (c.expect === null) assert.equal(got.length, fx.counts.total);
+    else assert.deepEqual(got, c.expect, JSON.stringify(c));
+  }
+});
+test("Korean matches with or without spaces, NFC and case do not matter", () => {
+  assert.equal(normalize(" 자체 휴강 "), "자체휴강");
+  assert.equal(normalize("Hello  World"), "helloworld");
+  assert.ok(matchWord(rows["자체 휴강"], "자체휴강") && matchWord(rows["자체 휴강"], "자 체휴 강"));
+  assert.ok(!matchWord(rows["학습중"], "자체"));
+  assert.ok(matchWord(rows["사과"], "apology"), "a sense gloss finds the base word");
+});
+test("rank: exact before prefix before substring before english", () => {
+  const r = (l, q) => searchRank(rows[l], q);
+  assert.equal(r("사과", "사과"), 0);
+  assert.equal(r("자체 휴강", "자체"), 1);
+  assert.equal(r("자체 휴강", "휴강"), 2);
+  assert.equal(r("복습", "review"), 3);
+  assert.equal(r("복습", "revi"), 4);
+  assert.equal(r("복습", "zzz"), 5);
+});
+test("donut arcs cover the circle in order and hit-test by angle", () => {
+  const arcs = donutArcs([{ seg: "a", n: 3 }, { seg: "b", n: 0 }, { seg: "c", n: 1 }]);
+  assert.deepEqual(arcs.map((a) => a.seg), ["a", "c"]);
+  assert.ok(Math.abs(arcs[0].end - 1.5 * Math.PI) < 1e-9 && Math.abs(arcs[1].end - 2 * Math.PI) < 1e-9);
+  assert.equal(arcAt(arcs, 0.1), "a");
+  assert.equal(arcAt(arcs, 1.6 * Math.PI), "c");
+  assert.equal(arcAt(arcs, -0.1), "c");
+  assert.deepEqual(donutArcs([{ seg: "a", n: 0 }]), []);
+});
+test("where it is text", () => {
+  const helpers = { cardStates: ["New", "Learning", "Review", "Relearning"], dueText: (due) => `due in ${(due - fx.data.now) / 60000} min`, genText: (g) => `gen ${g.stage}` };
+  const e = flatList(d).find((x) => x.row.lemma === "대기");
+  assert.equal(whereText(e, d.now, helpers), "Not new yet · S New, L New · queue position 3 · gen sentences");
+  const s = flatList(d).find((x) => x.row.lemma === "학습중");
+  assert.equal(whereText(s, d.now, helpers), "Learning · S Learning, L Review · due in 1 min");
+});
