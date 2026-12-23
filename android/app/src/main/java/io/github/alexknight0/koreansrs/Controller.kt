@@ -361,6 +361,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (card != null) emptyChecked = false
         token++
         rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
+        shownAt = System.currentTimeMillis()
         if (card == null && !emptyChecked && device != null && engine != null && !rev.loading) {
             manualRefresh() // queue ran dry: ask the server once for what is due now
             return
@@ -388,13 +389,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         rev = rev.copy(phase = Phase.ASK)
     }
 
+    /** When the card on screen was shown; the answer time sent with a review is measured from here. */
+    private var shownAt = System.currentTimeMillis()
+
     fun rate(rating: Int) {
         val c = rev.card ?: return
         if (rev.phase != Phase.ANSWERED) return
         interacted = true
         redo.clear(); undoBanner = null // a new answer: nothing to redo any more
-        if (c.kind == "spelling") session.answer(c, rating, System.currentTimeMillis(), typed = rev.typed)
-        else session.answer(c, rating, System.currentTimeMillis(), sentenceId = c.prompt.sentenceId)
+        val now = System.currentTimeMillis()
+        val ms = (now - shownAt).coerceIn(0, MAX_ANSWER_MS)
+        if (c.kind == "spelling") session.answer(c, rating, now, typed = rev.typed, ms = ms)
+        else session.answer(c, rating, now, sentenceId = c.prompt.sentenceId, ms = ms)
         changed()
         showCurrent()
         sync()
@@ -424,7 +430,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun redo() {
         val h = redo.removeLastOrNull() ?: return
         val card = session.state.queue.firstOrNull { it.id == h.card.id } ?: h.card
-        session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId)
+        session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId, ms = h.ms)
         undoBanner = redo.lastOrNull()?.let { p -> "Undid ${p.card.lemma}${when (p.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}" }
         interacted = true
         changed()
@@ -957,4 +963,6 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 fun sameCard(a: Card, b: Card) = a.id == b.id && a.reps == b.reps && a.prompt.sentenceId == b.prompt.sentenceId
 
 /** A batch fetched ahead is used for at most this long; after that choosing the mode fetches a new one. */
+/** Answer times are capped at a minute (as Anki does), so a card left open does not skew the stats. */
+const val MAX_ANSWER_MS = 60_000L
 const val PREFETCH_MAX_AGE = 10 * 60_000L

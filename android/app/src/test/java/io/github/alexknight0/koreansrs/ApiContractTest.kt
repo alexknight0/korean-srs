@@ -66,6 +66,20 @@ class ApiContractTest {
         assertEquals(null, st.retention.listening.rate)
         assertEquals("사과", st.mostAgain.single().lemma)
         assertEquals(1, st.mostAgain.single().listening)
+        assertEquals("Australia/Brisbane", st.tz)
+        assertEquals(4, st.dayStartHour)
+        assertNotNull(st.timeRecordedSince)
+        assertEquals(8, st.today.spelling.reviews)
+        assertEquals(listOf(3, 1), st.daily.single().spelling.learning)
+        assertEquals(listOf(2, 0), st.trueRetention.spelling["week"]!!.young)
+        assertEquals(366, st.futureDue.spelling.size)
+        assertEquals(3, st.cardCounts.listening.young)
+        assertEquals(16, st.intervals.edges.size)
+        assertEquals(10, st.memory.difficulty.spelling.size)
+        assertEquals(4, st.memory.avg.spelling.n)
+        assertEquals(24, st.hourly.spelling.reviews.size)
+        // an old response without the new fields still decodes
+        assertEquals(0, MalmunJson.decodeFromString<Stats>("""{"now":1}""").daily.size)
     }
 
     @Test
@@ -105,6 +119,8 @@ class ApiContractTest {
     fun eventsEncodeLikeTheContract() {
         val review = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u1", "삽:spelling", 5L, rating = 3, typed = "삽"))).jsonObject
         assertEquals(setOf("id", "cardId", "at", "rating", "typed"), review.keys, "no nulls, no kind for a normal review")
+        val timed = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u0", "삽:spelling", 5L, rating = 3, ms = 1500))).jsonObject
+        assertEquals("1500", timed["ms"].toString())
         val undo = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u2", "삽:spelling", 6L, kind = "undo", undoes = "u1"))).jsonObject
         assertEquals(setOf("id", "cardId", "at", "kind", "undoes"), undo.keys)
         val listen: JsonObject = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u3", "삽:listening", 7L, rating = 1, sentenceId = "sa1"))).jsonObject

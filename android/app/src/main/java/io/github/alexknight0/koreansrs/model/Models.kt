@@ -202,6 +202,8 @@ data class Event(
     val sentenceId: String? = null,
     val kind: String? = null,
     val undoes: String? = null,
+    /** Milliseconds from showing the card to answering it (capped at 60 s); null for undo events. */
+    val ms: Long? = null,
 )
 
 @Serializable
@@ -279,7 +281,73 @@ data class Stats(
     @SerialName("sentence_pool") val sentencePool: List<PoolEntry> = emptyList(),
     @SerialName("needs_sentences") val needsSentences: Int = 0,
     val totals: Totals = Totals(),
+    val tz: String = "",
+    @SerialName("day_start_hour") val dayStartHour: Int = 0,
+    /** When answer times started being recorded (ms since epoch); null before any. */
+    @SerialName("time_recorded_since") val timeRecordedSince: Long? = null,
+    val today: StatsToday = StatsToday(),
+    val daily: List<StatsDaily> = emptyList(),
+    @SerialName("true_retention") val trueRetention: PerKind<Map<String, TrueRetentionWindow>> = PerKind(emptyMap(), emptyMap()),
+    @SerialName("future_due") val futureDue: FutureDue = FutureDue(),
+    @SerialName("card_counts") val cardCounts: PerKind<CardCounts> = PerKind(CardCounts(), CardCounts()),
+    val intervals: Histogram = Histogram(),
+    val memory: Memory = Memory(),
+    val hourly: PerKind<Hourly> = PerKind(Hourly(), Hourly()),
 )
+
+/** One value per way of studying; the screen adds them for "Both". */
+@Serializable
+data class PerKind<T>(val spelling: T, val listening: T)
+
+@Serializable
+data class TodayKind(
+    val cards: Int = 0, val reviews: Int = 0, val again: Int = 0, val ms: Long = 0, val timed: Int = 0,
+    val learning: Int = 0, val young: Int = 0, val mature: Int = 0, val relearning: Int = 0,
+)
+
+@Serializable
+data class StatsToday(val day: String = "", val spelling: TodayKind = TodayKind(), val listening: TodayKind = TodayKind())
+
+/** [good, again] answer counts. */
+typealias GoodAgain = List<Int>
+
+@Serializable
+data class DailyKind(
+    val learning: GoodAgain = listOf(0, 0), val young: GoodAgain = listOf(0, 0),
+    val mature: GoodAgain = listOf(0, 0), val relearning: GoodAgain = listOf(0, 0),
+    val ms: Long = 0, val timed: Int = 0, val added: Int = 0,
+)
+
+@Serializable
+data class StatsDaily(val day: String, val spelling: DailyKind = DailyKind(), val listening: DailyKind = DailyKind())
+
+/** Review-card answers in a window: young / mature as [good, again]. */
+@Serializable
+data class TrueRetentionWindow(val young: GoodAgain = listOf(0, 0), val mature: GoodAgain = listOf(0, 0))
+
+@Serializable
+data class FutureDue(val days: Int = 0, val spelling: List<Int> = emptyList(), val listening: List<Int> = emptyList())
+
+@Serializable
+data class CardCounts(val new: Int = 0, val learning: Int = 0, val relearning: Int = 0, val young: Int = 0, val mature: Int = 0, val suspended: Int = 0)
+
+@Serializable
+data class Histogram(val edges: List<Int> = emptyList(), val spelling: List<Int> = emptyList(), val listening: List<Int> = emptyList())
+
+@Serializable
+data class MemoryBins(val edges: List<Int> = emptyList(), val spelling: List<Int> = emptyList(), val listening: List<Int> = emptyList())
+
+@Serializable
+data class MemoryAvg(val n: Int = 0, val difficulty: Double = 0.0, val stability: Double = 0.0, val retrievability: Double = 0.0)
+
+@Serializable
+data class Memory(
+    val difficulty: MemoryBins = MemoryBins(), val stability: MemoryBins = MemoryBins(), val retrievability: MemoryBins = MemoryBins(),
+    val avg: PerKind<MemoryAvg> = PerKind(MemoryAvg(), MemoryAvg()),
+)
+
+@Serializable
+data class Hourly(val reviews: List<Int> = List(24) { 0 }, val good: List<Int> = List(24) { 0 })
 
 /** New / learning / review cards one way of studying has now (GET /overview). */
 @Serializable

@@ -17,7 +17,7 @@ import java.util.UUID
 
 /** An answered card, as it was before the answer (so undo can put it back). */
 @Serializable
-data class HistoryItem(val eventId: String, val card: Card, val rating: Int = 0, val typed: String? = null, val sentenceId: String? = null)
+data class HistoryItem(val eventId: String, val card: Card, val rating: Int = 0, val typed: String? = null, val sentenceId: String? = null, val ms: Long? = null)
 
 /** Everything the study screen needs to survive a process death; saved by OfflineStore. */
 @Serializable
@@ -73,8 +73,8 @@ class Session(
      * Records an answer (1 Again, 3 Good) for [card]. The card leaves the queue, or comes back at its learning-step
      * time when the server preview says it is learning within 20 minutes. Without a preview an Again retries in a minute.
      */
-    fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null): Event {
-        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId)
+    fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null, ms: Long? = null): Event {
+        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId, ms = ms)
         var queue = state.queue.filter { it.id != card.id }
         val p = card.preview?.let { if (rating == 3) it.good else it.again }
         if (p != null) {
@@ -86,7 +86,7 @@ class Session(
         } else if (rating == 1) {
             queue = queue + card.nextSentence().copy(isNew = false, preview = null, localDue = now + 60_000)
         }
-        val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId)).takeLast(MAX_HISTORY)
+        val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId, ms)).takeLast(MAX_HISTORY)
         state = state.copy(queue = queue, events = state.events + ev, history = history)
         return ev
     }

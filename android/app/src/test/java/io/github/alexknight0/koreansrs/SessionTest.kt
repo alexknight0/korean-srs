@@ -145,4 +145,19 @@ class SessionTest {
         assertEquals(listOf<String?>("s1", "s2", "s3", "s1"), heard.toList(), "every return plays another sentence; then they start over")
         assertEquals(2, s.state.queue.single().prompt.alts.size)
     }
+
+    @Test
+    fun answerTimeIsOnTheEventAndSurvivesUndoAndRedo() {
+        val s = session(spelling("가"), spelling("나"))
+        val ev = s.answer(s.nextCard(now)!!, 3, now, typed = "가", ms = 4200)
+        assertEquals(4200L, ev.ms)
+        assertEquals(4200L, s.state.history.last().ms)
+        val undone = s.undo(now)!!
+        assertNull(undone.ms, "an undo event has no answer time")
+        // Redo answers again with the history item's original time.
+        val h = s.lastUndone!!
+        val again = s.answer(s.state.queue.first { it.id == h.card.id }, 3, now, typed = h.typed, ms = h.ms)
+        assertEquals(4200L, again.ms)
+        assertNull(s.answer(s.nextCard(now)!!, 3, now).ms, "no time given, none sent")
+    }
 }
