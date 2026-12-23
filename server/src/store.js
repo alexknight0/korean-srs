@@ -8,11 +8,13 @@ import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
 import { groupWords } from "./words.js";
 import { loadGen, runSummary } from "./syncruns.js";
-import { enqueueStatus, flushOutbox, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
+import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
+import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
 const ID_RE = /^[A-Za-z0-9._:-]{1,80}$/; // no '~'
+const MAX_MS = 300_000; // answer time is clamped to 5 minutes
 
 export const cardId = (lemma, kind) => `${lemma}:${kind}`;
 const parseCardId = (id) => { const i = id.lastIndexOf(":"); return { lemma: id.slice(0, i), kind: id.slice(i + 1) }; };
@@ -28,7 +30,9 @@ export function cleanEvent(raw, now) {
   if (typeof raw.id !== "string" || !ID_RE.test(raw.id)) throw new HttpError(400, "bad event id");
   if (typeof raw.cardId !== "string" || !raw.cardId || raw.cardId.length > 120) throw new HttpError(400, "bad cardId");
   if (!Number.isInteger(raw.at) || raw.at <= 0) throw new HttpError(400, "at must be a time in ms");
-  const out = { id: raw.id, cardId: raw.cardId, kind, at: Math.min(raw.at, now + MAX_FUTURE_MS), rating: null, undoes: null, sentenceId: null, typed: null };
+  const out = { id: raw.id, cardId: raw.cardId, kind, at: Math.min(raw.at, now + MAX_FUTURE_MS), rating: null, undoes: null, sentenceId: null, typed: null, ms: null };
+  // Answer time is optional and never a reason to refuse an event: anything that is not a non-negative integer is ignored.
+  if (kind === "review" && Number.isInteger(raw.ms) && raw.ms >= 0) out.ms = Math.min(raw.ms, MAX_MS);
   if (kind === "review") {
     if (raw.rating !== 1 && raw.rating !== 3) throw new HttpError(400, "rating must be 1 (again) or 3 (good)");
     out.rating = raw.rating;
@@ -105,9 +109,9 @@ export async function submitEvents(env, rawEvents, device, settings) {
       if (target?.kind === "undo") { rejected.push({ id: e.id, reason: "cannot undo an undo" }); continue; }
       if (target && target.card_id !== e.cardId) { rejected.push({ id: e.id, reason: "undo names another card's event" }); continue; }
     }
-    const res = await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
-    e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now).run();
+    const res = await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at, ms)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+    e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now, e.ms).run();
     if (!res.meta.changes) { duplicate.push(e.id); continue; }
     applied.push(e.id);
     affected.add(e.cardId);
@@ -463,16 +467,19 @@ export async function stats(env, settings) {
   const now = Date.now();
   const since = now - 31 * 86400_000;
   // Independent reads run together (each is a round trip to D1).
-  const [statuses, evs, cards, words] = await Promise.all([
+  const [statuses, evs, allCards, words, maxRow, cachedRaw] = await Promise.all([
     loadStatuses(db),
     // prev = this card's previous answer; a gap of a day or more means the card was a review card (learning steps are minutes).
     rowsOf(q(db, `SELECT card_id, rating, at,
         (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
       FROM reviews r WHERE kind = 'review' AND at >= ?1
       AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since)),
-    rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended'`)),
+    rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind, c.fsrs_json, c.first_review_at, w.state AS wstate FROM cards c JOIN words w ON w.lemma = c.lemma`)),
     rowsOf(db.prepare("SELECT lemma, english, state FROM words WHERE state != 'suspended'")),
+    q(db, "SELECT MAX(rowid) AS m FROM reviews").first(),
+    getMeta(db, "stats_agg"),
   ]);
+  const cards = allCards.filter((c) => c.wstate !== "suspended");
   const known = knownSetFrom(statuses);
   const perDay = {}, againDay = {};
   const retention = { spelling: { reviews: 0, good: 0 }, listening: { reviews: 0, good: 0 } };
@@ -513,11 +520,25 @@ export async function stats(env, settings) {
     if (st === "learning") pool.push({ lemma: w.lemma, sentences: n });
     if (n === 0 && (w.state === "active" || st === "learning")) needs++;
   }
+
+  // Log-derived aggregate: cached in meta, keyed by the newest review row (reviews is append-only, an undo is a row too) and the settings it depends on.
+  const sig = [settings.timezone, settings.day_start_hour, JSON.stringify(settings.learning_steps), settings.desired_retention].join(",");
+  const aggKey = `${STATS_AGG_VERSION}:${maxRow?.m ?? 0}:${sig}`;
+  let agg = null, cached = false;
+  try { const c = cachedRaw ? JSON.parse(cachedRaw) : null; if (c && c.key === aggKey) { agg = c.agg; cached = true; } } catch { /* rebuild */ }
+  if (!agg) {
+    const log = await rowsOf(db.prepare("SELECT id, card_id, kind, rating, at, undoes, received_at, ms FROM reviews"));
+    agg = buildAgg(log, settings);
+    try { await setMeta(db, "stats_agg", JSON.stringify({ key: aggKey, agg })).run(); } catch (err) { console.error("stats_agg write failed", err); }
+  }
   return {
     now, reviews_per_day: days, retention, most_again: mostAgain, due: { now: dueNow, today: dueToday },
     known: words.filter((w) => statuses.get(w.lemma) === "known").length,
     learning: pool.length, sentence_pool: pool, needs_sentences: needs,
     totals: { words: words.length, vocab_cache: statuses.size },
+    tz: settings.timezone, day_start_hour: settings.day_start_hour, time_recorded_since: agg.since,
+    today: todayOut(agg, now, settings), daily: dailyOut(agg, allCards, settings), true_retention: trueRetention(agg, now, settings),
+    ...cardSections(allCards, now, settings), hourly: agg.hourly, agg: { cached },
   };
 }
 

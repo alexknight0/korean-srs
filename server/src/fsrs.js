@@ -85,3 +85,24 @@ export function preview(cardRow, now, settings) {
   const one = (g) => ({ due: r[g].card.due.getTime(), state: r[g].card.state, stability: r[g].card.stability, in: r[g].card.due.getTime() - now });
   return { good: one(GOOD), again: one(AGAIN) };
 }
+
+export const YOUNG_DAYS = 21;
+
+/** Replays one card's events (as `replay`) and returns each live answer with the card type it had BEFORE the answer:
+ *  learning (new or in learning steps), relearning, young (review card scheduled < 21 d) or mature (>= 21 d).
+ *  Returns [{ id, card_id, kind, rating, at, ms, type }] in replay order. Undone events and undos are left out. */
+export function replayTimeline(events, settings) {
+  const f = scheduler(settings);
+  const sorted = sortEvents(events);
+  const cancelled = cancelledIds(sorted);
+  let card = createEmptyCard(new Date(sorted.length ? sorted[0].at : 0));
+  const out = [];
+  for (const e of sorted) {
+    if (e.kind === "undo" || cancelled.has(e.id)) continue;
+    if (e.rating !== AGAIN && e.rating !== GOOD) continue;
+    const type = card.state === 3 ? "relearning" : card.state === 2 ? (card.scheduled_days < YOUNG_DAYS ? "young" : "mature") : "learning";
+    out.push({ id: e.id, card_id: e.card_id, kind: e.kind, rating: e.rating, at: e.at, ms: e.ms ?? null, type });
+    card = f.next(card, new Date(e.at), e.rating).card;
+  }
+  return out;
+}

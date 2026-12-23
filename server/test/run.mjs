@@ -576,6 +576,87 @@ async function main() {
     Array.isArray(ma) && ma.length > 0 && ma.length <= 10 && ma.every((x, i) => i === 0 || ma[i - 1].again >= x.again)
     && ma.some((x) => x.lemma === "사과" && x.again >= 1 && x.spelling >= 1 && x.english), JSON.stringify(ma));
 
+  // ---------- Anki-style stats (own instance: past-dated answers must not disturb the other checks) ----------
+  {
+    const D = await startInstance("D", "off");
+    await D.call("POST", "/admin/words", { body: { words: [{ lemma: "삽", english: "shovel" }, { lemma: "별", english: "star" }] } });
+    const post = (evs) => D.call("POST", "/sync/reviews", { body: { events: evs } });
+    const BRIS = (y, mo, d, h, mi) => Date.UTC(y, mo - 1, d, h - 10, mi); // Brisbane (UTC+10, no DST) wall clock to ms
+    const st = async () => (await D.call("GET", "/stats")).data;
+    let s0 = await st();
+    check("stats+: new fields exist on an empty log, nothing recorded yet",
+      s0.tz === "Australia/Brisbane" && s0.day_start_hour === 4 && s0.time_recorded_since === null && s0.daily.length === 0
+      && s0.today.spelling.reviews === 0 && s0.card_counts.spelling.new === 2 && s0.future_due.spelling.length === 366 && s0.hourly.spelling.reviews.length === 24
+      && s0.intervals.edges.length === 16 && s0.memory.difficulty.spelling.length === 10 && s0.true_retention.spelling.all.young[0] === 0, JSON.stringify(s0.card_counts));
+    const lateOfDay = rev("삽:spelling", BRIS(2025, 3, 11, 3, 59), 3);        // app day 2025-03-10
+    const earlyOfDay = rev("삽:spelling", BRIS(2025, 3, 11, 4, 1), 3, { ms: 999999 }); // app day 2025-03-11, ms clamped to 300000
+    const midnight = rev("별:spelling", BRIS(2025, 3, 12, 0, 30), 3, { ms: "abc" }); // counts for app day 2025-03-11; bad ms ignored
+    const neg = rev("별:spelling", BRIS(2025, 3, 12, 0, 40), 3, { ms: -5 });
+    const undone = rev("삽:listening", BRIS(2025, 3, 10, 12, 0), 3, { ms: 5000 });
+    const noMs = await post([lateOfDay, midnight, neg]);
+    check("stats+: events without ms and with a bad ms (string, negative) are accepted", noMs.status === 200 && noMs.data.applied.length === 3, JSON.stringify(noMs.data));
+    s0 = await st();
+    check("stats+: time_recorded_since is null while no answer has ms", s0.time_recorded_since === null && s0.today.day === s0.reviews_per_day.at(-1).day);
+    check("stats+: the first call after new answers computes the aggregate, the next one is served from the cache",
+      s0.agg.cached === false && (await st()).agg.cached === true);
+    const withMs = await post([{ ...lateOfDay, id: eid(), at: lateOfDay.at + 30_000, ms: 2000 }, earlyOfDay, undone]);
+    check("stats+: events with ms are accepted", withMs.status === 200 && withMs.data.applied.length === 3, JSON.stringify(withMs.data));
+    await post([und("삽:listening", BRIS(2025, 3, 10, 12, 1), undone.id)]);
+    s0 = await st();
+    check("stats+: a new answer or an undo invalidates the cache", s0.agg.cached === false);
+    const byDay = Object.fromEntries(s0.daily.map((d) => [d.day, d]));
+    const tot = (k) => ["learning", "young", "mature", "relearning"].reduce((n, t) => n + k[t][0] + k[t][1], 0);
+    check("stats+: 03:59 and 04:01 Brisbane fall on different app days; 00:30 belongs to the previous app day",
+      tot(byDay["2025-03-10"].spelling) === 2 && tot(byDay["2025-03-11"].spelling) === 3 && Object.keys(byDay).length === 2, JSON.stringify(s0.daily.map((d) => [d.day, tot(d.spelling)])));
+    check("stats+: an undone answer is absent from daily, hourly and true retention",
+      s0.daily.every((d) => tot(d.listening) === 0 && d.listening.ms === 0) && s0.hourly.listening.reviews.every((n) => n === 0)
+      && s0.card_counts.listening.new === 2, JSON.stringify(s0.hourly.listening));
+    check("stats+: ms is summed per day (clamped at 300000, bad values ignored) and counted in timed",
+      byDay["2025-03-10"].spelling.ms === 2000 && byDay["2025-03-10"].spelling.timed === 1 && byDay["2025-03-11"].spelling.ms === 300000 && byDay["2025-03-11"].spelling.timed === 1,
+      JSON.stringify([byDay["2025-03-10"].spelling, byDay["2025-03-11"].spelling]));
+    check("stats+: time_recorded_since is the earliest answer that has ms", s0.time_recorded_since === lateOfDay.at + 30_000, String(s0.time_recorded_since));
+    check("stats+: hourly uses the clock hour in the timezone, not the app day",
+      s0.hourly.spelling.reviews[3] === 2 && s0.hourly.spelling.reviews[4] === 1 && s0.hourly.spelling.reviews[0] === 2 && s0.hourly.spelling.good.reduce((a, b) => a + b, 0) === 5,
+      JSON.stringify(s0.hourly.spelling.reviews));
+    check("stats+: new cards started per day follow first_review_at (undone first answer does not count)",
+      byDay["2025-03-10"].spelling.added === 1 && byDay["2025-03-11"].spelling.added === 1 && s0.daily.every((d) => d.listening.added === 0), JSON.stringify(s0.daily));
+    // a review-card answer (young) and a lapse
+    await post([rev("삽:spelling", BRIS(2025, 3, 14, 12, 0), 3)]);
+    await post([rev("삽:spelling", BRIS(2025, 4, 10, 12, 0), 1)]);
+    s0 = await st();
+    const tr = s0.true_retention.spelling.all;
+    check("stats+: true retention counts review-card answers only (young/mature), as [good, again]",
+      tr.young[0] + tr.young[1] + tr.mature[0] + tr.mature[1] === 3 && tr.young[1] + tr.mature[1] === 1 && s0.true_retention.spelling.today.young[0] === 0, JSON.stringify(tr));
+    check("stats+: daily review totals equal the legacy 30-day total for the window and the all-time live count",
+      s0.daily.reduce((n, d) => n + tot(d.spelling) + tot(d.listening), 0) === 7);
+    // a card with an interval of days (two Goods a minute apart graduate it) and one due today
+    const nowD = Date.now();
+    await post([rev("별:listening", nowD - 2 * MIN, 3), rev("별:listening", nowD - MIN, 3)]);
+    s0 = await st();
+    const fdL = s0.future_due.listening;
+    const futureIdx = fdL.findIndex((n, i) => i > 0 && n > 0);
+    check("stats+: future_due buckets a review card by app day (index 0 = overdue and today)",
+      fdL.reduce((a, b) => a + b, 0) === 1 && futureIdx >= 1 && fdL[futureIdx] === 1, JSON.stringify(fdL.slice(0, 10)));
+    check("stats+: card_counts by kind and card type",
+      s0.card_counts.listening.new === 1 && s0.card_counts.listening.young === 1 && s0.card_counts.spelling.new === 0
+      && s0.card_counts.spelling.relearning === 1 && s0.card_counts.spelling.young === 1, JSON.stringify(s0.card_counts));
+    check("stats+: today counts the two answers of the day by card type, cards = distinct cards",
+      s0.today.listening.reviews === 2 && s0.today.listening.learning === 2 && s0.today.listening.cards === 1 && s0.today.listening.again === 0, JSON.stringify(s0.today.listening));
+    check("stats+: today.reviews is the sum of the card types",
+      ["spelling", "listening"].every((k) => s0.today[k].reviews === ["learning", "young", "mature", "relearning"].reduce((n, t) => n + s0.today[k][t], 0)));
+    check("stats+: intervals and memory histograms cover the introduced cards",
+      s0.intervals.listening.reduce((a, b) => a + b, 0) === 1 && s0.memory.avg.listening.n === 1 && s0.memory.avg.spelling.n === 2
+      && s0.memory.difficulty.spelling.reduce((a, b) => a + b, 0) === 2 && s0.memory.stability.listening.reduce((a, b) => a + b, 0) === 1
+      && s0.memory.retrievability.spelling.reduce((a, b) => a + b, 0) === 2 && s0.memory.avg.listening.retrievability > 0 && s0.memory.avg.listening.retrievability <= 100,
+      JSON.stringify(s0.memory.avg));
+    await D.call("POST", `/words/${encodeURIComponent("별")}/suspend`);
+    s0 = await st();
+    check("stats+: a suspended word's cards are counted as suspended, not as due or in memory",
+      s0.card_counts.spelling.suspended === 1 && s0.card_counts.listening.suspended === 1 && s0.future_due.listening.every((n) => n === 0) && s0.memory.avg.spelling.n === 1);
+    const legacy = s0.reviews_per_day.reduce((n, d) => n + d.reviews, 0);
+    check("stats+: the old fields are unchanged in shape", s0.reviews_per_day.length === 30 && legacy === 2 && "rate" in s0.retention.spelling && Array.isArray(s0.most_again) && "now" in s0.due, String(legacy));
+  }
+
   // ---------- word popup: segs/words in the prompt, POST /words/:lemma/state ----------
   const sn1Words = { segs: [[0, 3, "사과"], [4, 6, "먹다"]], glosses: { 사과: { en: "apple", hanja: [{ sp: "沙果", ch: [["沙", "사", "sand"], ["果", "과", "fruit"]] }] }, 먹다: { en: "to eat", meanings: [{ g: "eat", p: "v.", d: ["To take food."], h: "" }, { g: "get older" }] } } };
   check("admin sentence-words rejects offsets outside ko", (await A.call("POST", "/admin/sentence-words", { body: { items: [{ id: "sn1", words: { segs: [[0, 99, "사과"]], glosses: {} } }] } })).status === 400);

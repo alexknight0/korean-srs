@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { replay, preview, sortEvents } from "../src/fsrs.js";
+import { replay, replayTimeline, preview, sortEvents } from "../src/fsrs.js";
 import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
@@ -391,4 +391,33 @@ test("maybeDispatch: missing secret, running run, throttle, force, GitHub refusa
     assert.deepEqual(await maybeDispatch(env(refused), { force: true }), { dispatched: false, reason: "github refused", status: 403 });
     assert.equal(refused.writes.length, 0);
   } finally { globalThis.fetch = realFetch; }
+});
+
+test("replayTimeline: card type before each answer (learning, young, mature, relearning), undone answers skipped", () => {
+  const cid = { card_id: "삽:spelling" };
+  const e = (id, at, rating = 3, extra = {}) => ({ ...ev(id, at, rating, extra), ...cid });
+  const evs = [e("a", T0), e("b", T0 + 11 * MIN), e("c", T0 + 2 * DAY)];
+  let t = replayTimeline(evs, S);
+  assert.deepEqual(t.map((x) => x.type), ["learning", "learning", "young"]);
+  // grow the interval past 21 days with Good answers on due dates
+  let at = T0 + 2 * DAY, card = replay(evs, S).card;
+  const more = [];
+  for (let i = 0; i < 6; i++) {
+    at = card.due.getTime();
+    const x = e(`m${i}`, at);
+    more.push(x);
+    card = replay([...evs, ...more], S).card;
+  }
+  t = replayTimeline([...evs, ...more], S);
+  assert.ok(t.some((x) => x.type === "mature"), t.map((x) => x.type).join());
+  const lapse = e("lapse", card.due.getTime(), 1);
+  const after = e("after", card.due.getTime() + MIN, 3);
+  t = replayTimeline([...evs, ...more, lapse, after], S);
+  assert.equal(t.at(-2).type, "mature");
+  assert.equal(t.at(-1).type, "relearning");
+  const u = { ...undo("u", lapse.at + 1, "lapse"), ...cid };
+  t = replayTimeline([...evs, ...more, lapse, after, u], S);
+  assert.ok(!t.some((x) => x.id === "lapse") && !t.some((x) => x.id === "u"));
+  assert.equal(t.at(-1).type, "mature");
+  assert.equal(replayTimeline([e("ms1", T0, 3, { ms: 1234 })], S)[0].ms, 1234);
 });

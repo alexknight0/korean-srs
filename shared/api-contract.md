@@ -74,12 +74,14 @@ Body: `{ "device": "pixel-1", "events": [ ... ] }` (1-200 events; `device` is ig
 
 Event shapes:
 ```json
-{ "id": "uuid-1", "cardId": "삽:spelling", "rating": 3, "at": 1797675800000, "typed": "삽" }
+{ "id": "uuid-1", "cardId": "삽:spelling", "rating": 3, "at": 1797675800000, "typed": "삽", "ms": 4200 }
 { "id": "uuid-2", "cardId": "삽:listening", "rating": 1, "at": 1797675810000, "sentenceId": "sa1" }
 { "id": "uuid-3", "cardId": "삽:listening", "kind": "undo", "undoes": "uuid-2", "at": 1797675820000 }
 ```
 `kind` is `review` (default) or `undo`. `rating` is `1` (Again) or `3` (Good). `at` is when it happened on the device (clamped to now+5 min);
 events may arrive in any order and are replayed by `(at, arrival, id)`. An undo may arrive before the review it cancels. An undo of an undo is rejected.
+`ms` (optional, reviews only) is the time in ms from showing the card to answering; clients cap it at 60000. The server stores it (column `reviews.ms`) and clamps it to 300000;
+anything that is not a non-negative integer is ignored (stored NULL, never an error), so old clients and bad values still sync. An undo-redo re-answer sends the original `ms`.
 A listening review with `sentenceId` records the sentence as used. A review only ever changes the card it names (as in Anki):
 the other words in the sentence get no credit and no penalty.
 
@@ -239,6 +241,42 @@ words that are active or learning but have no servable sentence.
 The last 30 days (plus one) of answers feed `again` (per day), `retention` and `most_again`, all from one query on `reviews` (undone answers left out). `retention` counts an answer
 as a review-card answer when the same card was last answered a day or more earlier (the log does not store the card state; learning steps are minutes), `rate` = good / reviews, `null` with no
 reviews. `most_again` is the 10 words with most Again answers (both kinds added up, most first, ties by lemma).
+
+Anki-style fields (all additive; the fields above are unchanged). Every section has `spelling` and `listening` separately; clients add them for "Both".
+Card type of an answer = the card's state BEFORE it, from an FSRS replay of the card's live log: `learning` (new or in learning steps), `relearning`, `young` (review card with
+scheduled interval < 21 d), `mature` (>= 21 d). Day = app day (`tz`, `day_start_hour`).
+```json
+{ "tz": "Australia/Brisbane", "day_start_hour": 4,
+  "time_recorded_since": 1798000000000,
+  "today": { "day": "2026-12-23",
+    "spelling": { "cards": 8, "reviews": 12, "again": 2, "ms": 91000, "timed": 12, "learning": 7, "young": 3, "mature": 1, "relearning": 1 },
+    "listening": { "...": "same" } },
+  "daily": [ { "day": "2026-12-23",
+    "spelling": { "learning": [5, 2], "young": [3, 0], "mature": [1, 0], "relearning": [1, 0], "ms": 91000, "timed": 12, "added": 4 },
+    "listening": { "...": "same" } } ],
+  "true_retention": { "spelling": { "today": { "young": [9, 1], "mature": [3, 0] }, "yesterday": {}, "week": {}, "month": {}, "year": {}, "all": {} }, "listening": {} },
+  "future_due": { "days": 366, "spelling": [4, 0, 2, "... 366 counts"], "listening": [] },
+  "card_counts": { "spelling": { "new": 5, "learning": 3, "relearning": 1, "young": 20, "mature": 9, "suspended": 2 }, "listening": {} },
+  "intervals": { "edges": [1,2,3,4,5,6,7,8,11,15,22,31,61,91,181,366], "spelling": [0, 3, "... 16 counts"], "listening": [] },
+  "memory": { "difficulty": { "edges": [1,2,3,4,5,6,7,8,9,10], "spelling": ["10 counts"], "listening": [] },
+              "stability": { "edges": [1,2,3,4,5,6,7,8,11,15,22,31,61,91,181,366], "spelling": ["16 counts"], "listening": [] },
+              "retrievability": { "edges": [0,10,20,30,40,50,60,70,80,90,100], "spelling": ["10 counts"], "listening": [] },
+              "avg": { "spelling": { "n": 30, "difficulty": 5.1, "stability": 12.4, "retrievability": 91.2 }, "listening": {} } },
+  "hourly": { "spelling": { "reviews": ["24 counts"], "good": ["24 counts"] }, "listening": {} },
+  "agg": { "cached": true } }
+```
+* `today.<kind>`: `cards` distinct cards answered, `reviews` live answers (= sum of the four card types), `again` Again answers, `ms`/`timed` answer time summed over the `timed` answers that carry `ms`.
+* `daily` is sparse (days with an answer or a new card), oldest first; each type is `[good, again]`; `added` = cards whose first live answer was that day ("new cards started"; undone first answers do not count).
+* `time_recorded_since`: earliest `at` of a live answer that has `ms`, `null` before any. Answer times before it are not recorded; clients show "Not recorded before <date>".
+* `true_retention`: young/mature `[good, again]` over today, yesterday, last 7, 30, 365 days and all time (review cards only).
+* `future_due[kind]`: index 0 = overdue + due today, then one entry per app day to 365 days ahead; cards of suspended words and new cards are left out.
+* `card_counts`: `suspended` = cards of suspended words; the other counts are of non-suspended cards (`new` = never answered).
+* `intervals[kind]`: review-state cards binned by scheduled interval in days (bin i = `edges[i]` <= days < `edges[i+1]`, last bin open). `memory`: introduced non-suspended cards binned by FSRS difficulty (1-10),
+  stability (days, same edges as intervals) and current retrievability (%); `avg` holds the means (`retrievability` in %).
+* `hourly`: all-time answers and Good answers by clock hour (0-23) in `tz` (not shifted by `day_start_hour`).
+* `agg.cached`: whether the log-derived part (`today`, `daily` bar the `added` counts, `true_retention`, `hourly`, `time_recorded_since`) came from the cache.
+  Cost: the aggregate is cached in D1 `meta` (`stats_agg`) keyed by the newest `reviews` rowid and the timezone/day-start/learning-steps/retention settings, so a hit reads one `reviews` row plus the cache row;
+  a miss (after any new answer or undo) reads the whole `reviews` table once and writes one row. Card-state sections read `cards` live on every call.
 
 ## Devices (website / API token only)
 
