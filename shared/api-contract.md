@@ -20,6 +20,7 @@ A device token is made by `POST /devices` from the website, shown once, stored h
 ## Ids
 
 * Card id: `<lemma>:spelling` or `<lemma>:listening` (split at the **last** colon; lemmas never contain `:`).
+* Variant key (word senses): a variant is one specific meaning of a word, studied as a separate word. Its Malmun key is `<base lemma>#<sense>` (e.g. `사과#kr15830.1`; `sense` = `^[a-z0-9._-]{1,40}$`, the id the vocab API stores it under). The key is used everywhere a lemma is: `words.lemma`, card ids (`사과#kr15830.1:spelling`, still split at the last colon), sentence `lemma`, route `:lemma` (URL-encode the `#`), `GET /words` rows, `status_outbox`. Ordinary lemmas never contain `#` or `:`. The real Korean word of a key is the part before `#` (type-in answer, dictionary link, Kiwi target).
 * Event id: a client UUID, 1-80 chars of `A-Za-z0-9._:-` (no `~`). Submitting the same id twice changes nothing.
 * Sentence id: string made by the generator (`^[A-Za-z0-9_-]{1,80}$`).
 
@@ -57,6 +58,8 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
 ```
 * `state`: 0 new, 1 learning, 2 review, 3 relearning (ts-fsrs). `due` is null for a new card. `origin` is the word's origin/etymology text or null.
 * A listening `prompt` also has `alts`: the word's other servable sentences (up to 20, unseen first), each a listening prompt without `alts` and without `segs`/`words` (those come from `POST /sentences/words`, fetched in the background after a batch arrives; the card's own first sentence has them in the batch); a card that comes back in the same session (Again, a learning step) plays the next one, and its review event names that sentence.
+* A listening prompt (and each of its `alts`) has an optional `sense` (English gloss, max 120 chars) when the sentence was written for one sense: always for a variant, and for ordinary words that spread over several senses. Clients show "Meaning here: <sense>" after the answer; absent = nothing to show. `alts` interleave the senses, and a card prefers an unseen sentence of a different sense than the last one served. For a variant, `lemma` is the variant key and `word` its gloss; a variant's card only ever gets sentences written for that variant.
+* A spelling prompt for a variant has `english` = the variant's gloss and `ko` = the **base** lemma (the answer to type; `shared/typein-cases.json` is unchanged). A word and its variants share one spelling, so they are never rivals for the hint (`hint` is computed on base strings; another word's confusability against a variant uses the variant's gloss).
 * `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
 * `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.
@@ -64,7 +67,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
 * Listening prompts whose sentence has word data also carry (additive; absent otherwise, old clients ignore them):
   `prompt.segs` = `[[a, b, "lemma"], ...]` (UTF-16 offsets into `prompt.ko`, `b` exclusive, the span includes particle/ending;
   gaps are plain text) and `prompt.words` = `{ lemma: { "en": "tree" (may be ""), "hanja": [{ "sp": "選擇", "ch": [["選","선","choose"], ...] }] ([] when none), "meanings": [{ "g": "tree", "p": "n.", "d": ["definition", ...], "h": "木" }] (optional, up to 8; p, d, h optional),
-  "state": "known|probable|learning|unknown|ignored" } }`. Spelling prompts never carry them. Adds roughly 550 bytes per listening card.
+  "base": "사과" (only for a variant key: the real word, shown with `en` as the meaning), "state": "known|probable|learning|unknown|ignored" } }`. In a variant's sentence the target's segment lemma is the variant key (`사과#kr15830.1`, `en` = the gloss, one `meanings` entry), so the popup's state buttons (`POST /words/:key/state`) act on the variant, not on the base word. Spelling prompts never carry them. Adds roughly 550 bytes per listening card.
 
 ### `POST /sentences/words` (device)
 Body `{ "ids": ["sa1", ...] }` (a list of up to 300 sentence ids, else 400). Answers `{ "sentences": { "<id>": { "segs": [...], "words": {...} } } }`: the same `segs` and `words` a batch prompt carries (states are the current ones from the vocab cache). Sentences that do not exist or have no word data are left out. Clients send the `alts` ids of their cards (100 per call) after each batch.
@@ -106,7 +109,7 @@ Body `{ "n": 10 }` (1-200; default = setting `extra_new_step`). Adds to today's 
 ## Words and sentences
 
 ### `POST /words/:lemma/suspend`, `POST /words/:lemma/known`, `POST /words/:lemma/unsuspend` (device)
-`:lemma` is URL-encoded. No body. `suspend` stops studying and writes `ignored` to the vocab API; `known` ("I know this word") writes `known` and suspends
+`:lemma` is URL-encoded (a variant key works too; its status write goes to `PUT /variants/<base>/<sense>` of the vocab API, never to `/words`). No body. `suspend` stops studying and writes `ignored` to the vocab API; `known` ("I know this word") writes `known` and suspends
 both cards without adding any review events; `unsuspend` makes the word study-able again and writes `learning` (the only call that may replace `ignored`). 404 for a word that is not in Malmun.
 ```json
 { "lemma": "파다", "state": "suspended", "reason": "ignored", "status": "ignored" }
@@ -122,13 +125,14 @@ The Words page: every word the vocab API has as `learning` (the Worker's `vocab_
 ```
 `Word`:
 ```json
-{ "lemma": "삽", "english": "shovel", "in_malmun": true, "vocab_status": "learning",
+{ "lemma": "삽", "base": null, "sense_gloss": null, "english": "shovel", "in_malmun": true, "vocab_status": "learning",
   "state": "new", "reason": null, "priority": 0,
   "cards": [ { "kind": "spelling", "state": 2, "due": 1797900000000, "reps": 5, "lapses": 1 },
              { "kind": "listening", "state": 0, "due": null, "reps": 0, "lapses": 0 } ],
   "sentences": { "servable": 14, "with_audio": 15, "without_audio": 0, "bad": 1 },
   "issue": null, "queue_position": null, "eta_day": null, "eta_days": null }
 ```
+* `base` / `sense_gloss` (additive): null for ordinary words; for a variant the base lemma and the variant's gloss (`lemma` is the variant key, `english` the gloss). A variant the vocab API has as `learning` is listed like any learning word; a variant deleted in the API is a suspended word with `reason` `"variant removed"` (it comes back by itself if the same key returns).
 * `cards` is `[]` and `english` `""`, `state`/`reason` null when the word is not in Malmun. Card `state` is 0 new, 1 learning, 2 review, 3 relearning (introduced = not 0); `due` (ms) is null for state 0. `state` of the word is `new|active|suspended`.
 * `sentences.servable` = active sentences with audio that pass the serve-time check (what makes a listening card servable); `with_audio` = active with audio; `without_audio` = active without; `bad` = marked bad.
 * `issue`: `null | "suspended" | "no_cards" | "no_sentences" | "few_sentences" | "sentences_failed"`. Fewer than 3 servable sentences is "few".
@@ -152,7 +156,7 @@ and every `Word` has `"gen": { "stage": "sentences", "n": 8, "total": 15, "reaso
 
 ### `POST /words/:lemma/state` (device)
 Word popup: body `{ "status": "known" | "learning" | "unknown" }` (400 otherwise, or for a lemma over 60 chars / with control characters; 502 when the vocab API fails, cache unchanged).
-Writes the status to the vocab API (`unknown` is a PUT of status `unknown`, not a DELETE), deletes a pending outbox row for the lemma, and updates the cache. When the word was known through reviews and
+Writes the status to the vocab API (`unknown` is a PUT of status `unknown`, not a DELETE; for a variant key `<base>#<sense>` the write is `PUT /variants/<base>/<sense>?lang=ko` with `{status, source}` and there is no delay push-back), deletes a pending outbox row for the lemma, and updates the cache. When the word was known through reviews and
 the new status is `learning`, the Worker also calls the vocab API's delay (push back how long until it counts as probably known) and re-reads the effective state, so `state` may be `probable`.
 ```json
 { "lemma": "달", "status": "learning", "applied": true, "state": "learning", "delay": { "required_days": 120, "previous": 60, "delayed": true } }
@@ -286,13 +290,13 @@ scheduled interval < 21 d), `mature` (>= 21 d). Day = app day (`tz`, `day_start_
 
 ## Admin (API token only)
 
-* `POST /admin/words` body `{ "words": [ { "lemma": "삽", "english": "shovel", "origin": "text", "deck": "Friends" } ] }` (1-500). Upserts the word text and creates both cards as new (existing state is kept). Returns `{ "words": 1 }`.
-* `POST /admin/sentences` body `{ "sentences": [ { "id": "optional", "lemma": "삽", "ko": "...", "en": "...", "lemmas": ["삽","나"], "extras": ["x"], "voice": "Leda" } ] }` (1-200). `lemmas` must be strings and contain `lemma`; `extras` at most 1 and a subset of `lemmas` (a word allowed to be outside the known set). An existing id is updated but keeps its status. Returns `{ "stored": 1, "ids": ["..."] }`. A sentence is served only after audio exists.
+* `POST /admin/words` body `{ "words": [ { "lemma": "삽", "english": "shovel", "origin": "text", "deck": "Friends", "senses": [ { "g": "apple", "d": "optional definition" } ] } ] }` (1-500). Upserts the word text and creates both cards as new (existing state is kept). Returns `{ "words": 1 }`. Additive fields: `senses` (ordinary words only: null or up to 8 `{g (<=120), d? (<=300)}`, the senses the word's sentences spread over; omitted = unchanged, null clears) and, for a variant, `base`, `sense`, `sense_gloss` (<=120, required), `sense_detail` (<=300): then `lemma` must be exactly `<base>#<sense>` and `english` is the gloss. 400 for an ordinary lemma containing `#` or `:`, a malformed variant or a `senses` list on a variant.
+* `POST /admin/sentences` body `{ "sentences": [ { "id": "optional", "lemma": "삽", "ko": "...", "en": "...", "lemmas": ["삽","나"], "extras": ["x"], "voice": "Leda", "sense": "apology" } ] }` (1-200). `sense` is optional (string, <=120: the gloss of the sense the sentence uses; replaced on every upsert). For a variant `lemma` is the variant key and `lemmas` must contain the base lemma (it is the target for Kiwi and for the serve-time check). `lemmas` must be strings and contain `lemma`; `extras` at most 1 and a subset of `lemmas` (a word allowed to be outside the known set). An existing id is updated but keeps its status. Returns `{ "stored": 1, "ids": ["..."] }`. A sentence is served only after audio exists.
 * `PUT /admin/audio/:sentenceId` raw mp3 body (up to 5 MB). Stores it in R2 as `audio/<id>.mp3` and returns `{ "id", "key", "bytes" }`.
 * `GET /admin/sentences?missing=words|all&limit=&after=<id>` returns `{ "sentences": [ { "id", "lemma", "ko", "lemmas", "extras" } ] }` (for backfilling word data) and `POST /admin/sentence-words` body `{ "items": [ { "id", "words" } ] }` (<= 200) stores it. `POST /admin/sentences` also accepts an optional `words` (offsets must lie inside `ko`, at most 4096 chars).
-* `GET /admin/pool` returns `{ "words": [ { "lemma", "english", "state": "new|active", "status": "known|learning|ignored|unknown", "valid": 14, "unseen": 6 } ] }` (servable sentences and those not yet used this cycle).
-* `GET /admin/vocab-snapshot` returns `{ "known": [...], "learning": [...], "ignored": [...], "now": ... }` from the cached effective status (with probably-known).
-* `POST /admin/vocab-refresh` forces a cache refresh: `{ "refreshed": true, "full": false, "rows": 3 }` (or `{ "refreshed": false, "error": "..." }`).
+* `GET /admin/pool` returns `{ "words": [ { "lemma", "english", "state": "new|active", "status": "known|learning|ignored|unknown", "valid": 14, "unseen": 6, "failed": false, "base": null, "sense": null, "sense_gloss": null, "sense_detail": null, "senses": null, "sense_counts": { "apple": 3 } } ] }` (servable sentences and those not yet used this cycle). The last six fields are additive: `base`/`sense`/`sense_gloss`/`sense_detail` are set for variants, `senses` (`[{g, d?}]` or null) for spread ordinary words, and `sense_counts` maps a sense gloss to the number of active sentences stored for it.
+* `GET /admin/vocab-snapshot` returns `{ "known": [...], "learning": [...], "ignored": [...], "variants": [ { "key": "사과#kr15830.1", "base": "사과", "sense": "kr15830.1", "gloss": "apology", "detail": "to say sorry" | null, "pos": null, "custom": false, "status": "learning" } ], "now": ... }` from the cached effective status (with probably-known). `known`/`learning`/`ignored` never contain variant keys; `variants` (additive, `[]` with no variants or an API that has none) is the list last fetched from the vocab API (`GET /variants?lang=ko`), every status including `unknown`.
+* `POST /admin/vocab-refresh` forces a cache refresh: `{ "refreshed": true, "full": false, "rows": 3, "variants": { "variants": 2 } }` (`variants` is `{ "skipped": 404 }` or `{ "skipped": "<error>" }` when the vocab API has no variants route or fails: the cached variants stay and no word is suspended) (or `{ "refreshed": false, "error": "..." }`).
 * `GET /admin/outbox` returns the latest status writes `{ "outbox": [ { "id", "lemma", "status", "reason", "force", "created_at", "sent_at", "dry", "error" } ] }`.
 
 ## Rules the server applies
@@ -300,4 +304,5 @@ scheduled interval < 21 d), `mature` (>= 21 d). Day = app day (`tz`, `day_start_
 * Both cards need stability >= `known_threshold` (21 d) to promote a word to `known`; a known word drops to `learning` only when either card is below `revert_threshold` (14 d) and both cards have been introduced. `ignored` is never overwritten except by `unsuspend`. Introducing a word writes `learning` only if the vocab API has no status for it.
 * A review changes only the card it names. The other words in a listening sentence get no credit and no penalty (the Anki model).
 * A sentence is served only when every lemma except its target and extras is known or ignored in the vocab API's effective status (probably-known included), checked at serve time. Sentences do not repeat until the word's pool is used up, then a new cycle starts; the same sentence is never served twice in a row.
+* A variant is cached from the vocab API's `GET /variants?lang=ko` after each normal refresh: rows go to `variant_cache` and to `vocab_cache` (`via = 'variant'`, so every status lookup by key works; a variant with status `unknown` is not cached), unchanged rows are not rewritten. A variant that disappears suspends its word (`reason` `variant removed`, nothing written back).
 * The vocab cache refreshes lazily (older than 2 min on batch/review/admin calls) and every 30 minutes by cron.

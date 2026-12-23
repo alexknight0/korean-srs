@@ -41,6 +41,12 @@ vocab.setProbable = (lemma) => { vocab.ver++; vocab.rows.set(lemma, { status: "l
 vocab.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
 vocab.delays = [];
 vocab.failPut = false;
+vocab.variants = new Map(); // key '<lemma>#<sense>' -> variant row as the vocab API lists it
+vocab.noVariants = false;
+vocab.setVariant = (lemma, sense, gloss, status = "learning", extra = {}) => {
+  vocab.ver++;
+  vocab.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now() });
+};
 const vocabPort = await freePort();
 createServer((req, res) => {
   const url = new URL(req.url, "http://x");
@@ -54,6 +60,25 @@ createServer((req, res) => {
       const rows = [...vocab.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
         .map(([lemma, r]) => ({ lemma, ...vocab.view(r) }));
       return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: vocab.ver, rules: 1 }));
+    }
+    const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
+    if (vr) { // the variants routes of the vocab API (new in word-senses); `noVariants` plays an old API that answers 404
+      if (vocab.noVariants) { res.statusCode = 404; return res.end("{}"); }
+      if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...vocab.variants.values()], now: Date.now() }));
+      const key = vr[1] && `${decodeURIComponent(vr[1])}#${decodeURIComponent(vr[2])}`;
+      if (key && req.method === "PUT") {
+        if (vocab.failPut) { res.statusCode = 500; return res.end("{}"); }
+        const b = JSON.parse(body), cur = vocab.variants.get(key);
+        if (!cur && !b.gloss) { res.statusCode = 400; return res.end("{}"); }
+        vocab.ver++;
+        vocab.variants.set(key, { ...(cur ?? { lemma: decodeURIComponent(vr[1]), sense: decodeURIComponent(vr[2]), detail: null, pos: null, custom: 0, status: "learning" }),
+          ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), source: b.source ?? "test", updated_at: Date.now() });
+        return res.end(JSON.stringify({ applied: true, variant: vocab.variants.get(key), now: Date.now() }));
+      }
+      if (key && req.method === "DELETE") {
+        if (!vocab.variants.delete(key)) { res.statusCode = 404; return res.end("{}"); }
+        return res.end(JSON.stringify({ deleted: true, now: Date.now() }));
+      }
     }
     const delay = url.pathname.match(/^\/words\/(.+)\/delay$/);
     if (req.method === "POST" && delay) {
@@ -171,6 +196,7 @@ const ctl = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/vocab-calls") return res.end(JSON.stringify(vocab.calls));
   if (req.url.startsWith("/vocab-probable/")) { vocab.setProbable(decodeURIComponent(req.url.slice(16))); return res.end("{}"); } // known by reviews
+  if (req.url.startsWith("/vocab-variant/")) { const [l, se, g] = req.url.slice(15).split("/").map(decodeURIComponent); vocab.setVariant(l, se, g); return res.end("{}"); } // /vocab-variant/<lemma>/<sense>/<gloss>
   if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }
   if (req.url === "/gemini-calls") return res.end(JSON.stringify(gemini.calls));

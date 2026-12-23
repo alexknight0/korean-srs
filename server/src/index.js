@@ -9,7 +9,7 @@ import {
   addExtraNew, buildBatch, markBad, moveToFront, wordsPage, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
   overview, sentenceWords,
 } from "./store.js";
-import { WORD_STATUSES, flushOutbox, loadStatuses, refreshCache, setWordState } from "./vocab.js";
+import { WORD_STATUSES, flushOutbox, loadVocab, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
 import { createRun, patchRun, putWords } from "./syncruns.js";
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
@@ -196,9 +196,11 @@ async function route(request, env, url, cors, identity) {
     }
     if (pathname === "/admin/vocab-snapshot" && method === "GET") {
       await refreshCache(env);
-      const statuses = await loadStatuses(db);
-      const by = (s) => [...statuses].filter(([, st]) => st === s).map(([l]) => l);
-      return json({ known: by("known"), learning: by("learning"), ignored: by("ignored"), now: Date.now() }, 200, cors);
+      const vocab = await loadVocab(db);
+      // Variants (via 'variant') are not words: they come separately, as the list the vocab API last gave.
+      const by = (s) => [...vocab].filter(([, r]) => r.status === s && r.via !== "variant").map(([l]) => l);
+      const { results: variants } = await db.prepare("SELECT key, base, sense, gloss, detail, pos, custom, status FROM variant_cache ORDER BY key").all();
+      return json({ known: by("known"), learning: by("learning"), ignored: by("ignored"), variants: variants.map((v) => ({ ...v, custom: !!v.custom })), now: Date.now() }, 200, cors);
     }
     if (pathname === "/admin/sync/runs" && method === "POST") return json(await createRun(db, await readJson(request)), 200, cors);
     if ((m = pathname.match(/^\/admin\/sync\/runs\/([^/]+)$/)) && method === "POST") return json(await patchRun(db, decodeURIComponent(m[1]), await readJson(request)), 200, cors);
@@ -241,10 +243,10 @@ async function addSentences(db, list) {
     if (err) throw new HttpError(400, err);
     const id = typeof s.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(s.id) ? s.id : `s${hashString(s.lemma + s.ko).toString(36)}${hashString(s.ko + s.lemma).toString(36)}`;
     ids.push(id);
-    stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at, words) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at, words, sense) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
       ON CONFLICT (id) DO UPDATE SET ko = excluded.ko, en = excluded.en, lemmas = excluded.lemmas, extras = excluded.extras, voice = excluded.voice,
-        words = excluded.words`)
-      .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now, s.words ? JSON.stringify(s.words) : null));
+        words = excluded.words, sense = excluded.sense`)
+      .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now, s.words ? JSON.stringify(s.words) : null, s.sense ?? null));
   }
   await db.batch(stmts);
   return { stored: ids.length, ids };

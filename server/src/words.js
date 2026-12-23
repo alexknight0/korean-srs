@@ -3,13 +3,18 @@
 
 import { dayKey } from "./queue.js";
 
+/** A variant (one sense of a word) has the key '<base lemma>#<sense>'; the base lemma never contains '#'. */
+export const isVariantKey = (key) => String(key).includes("#");
+export const baseOf = (key) => { const i = String(key).indexOf("#"); return i < 0 ? key : key.slice(0, i); };
+export const senseIdOf = (key) => { const i = String(key).indexOf("#"); return i < 0 ? null : key.slice(i + 1); };
+
 /** A word with fewer servable sentences than this is flagged. */
 export const FEW_SENTENCES = 3;
 const DAY = 86_400_000;
 const NO_SENTENCES = { servable: 0, with_audio: 0, without_audio: 0, bad: 0 };
 const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sentences", "no_cards"];
 
-/** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, state, reason,
+/** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, base, sense_gloss, state, reason,
  *  priority, created_at); cards: rows of `cards` (lemma, kind, state, due, reps, lapses); sentences: Map lemma ->
  *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today; gen: Map lemma -> {stage, n, total, reason}
  *  of the newest generation run (see syncruns.js).
@@ -53,7 +58,8 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
     const s = sentOf(lemma);
     const anyRows = s.with_audio + s.without_audio + s.bad > 0;
     const row = {
-      lemma, english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
+      lemma, base: w?.base ?? (isVariantKey(lemma) ? baseOf(lemma) : null), sense_gloss: w?.sense_gloss ?? null,
+      english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
       state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
       cards: cs, sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
       queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),

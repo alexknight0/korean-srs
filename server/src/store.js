@@ -6,7 +6,8 @@ import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
-import { groupWords } from "./words.js";
+import { baseOf, groupWords, isVariantKey } from "./words.js";
+export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
 import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
@@ -161,11 +162,11 @@ async function evaluateWords(env, lemmas, settings, statuses) {
 
 async function loadSentences(db, lemmas) {
   if (!lemmas.length) return new Map();
-  const rows = await rowsOf(q(db, `SELECT id, lemma, lemmas, extras FROM sentences WHERE status = 'active' AND audio_key IS NOT NULL
+  const rows = await rowsOf(q(db, `SELECT id, lemma, lemmas, extras, sense FROM sentences WHERE status = 'active' AND audio_key IS NOT NULL
     AND lemma IN (SELECT value FROM json_each(?1))`, JSON.stringify(lemmas)));
   const out = new Map();
   for (const r of rows) {
-    const s = { id: r.id, lemma: r.lemma, lemmas: JSON.parse(r.lemmas), extras: JSON.parse(r.extras) };
+    const s = { id: r.id, lemma: r.lemma, lemmas: JSON.parse(r.lemmas), extras: JSON.parse(r.extras), sense: r.sense };
     (out.get(r.lemma) ?? out.set(r.lemma, []).get(r.lemma)).push(s);
   }
   return out;
@@ -215,7 +216,8 @@ export function wordsPrompt(raw, vocab) {
   const words = {};
   for (const lemma of new Set(w.segs.map((g) => g[2]))) {
     const g = w.glosses?.[lemma] ?? {};
-    words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], ...(g.meanings?.length ? { meanings: g.meanings } : {}), state: stateOf(vocab.get(lemma)) };
+    const base = g.base ?? (isVariantKey(lemma) ? baseOf(lemma) : null); // a variant's key: clients show the base word with the gloss
+    words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], ...(base ? { base } : {}), ...(g.meanings?.length ? { meanings: g.meanings } : {}), state: stateOf(vocab.get(lemma)) };
   }
   return { segs: w.segs, words };
 }
@@ -298,6 +300,24 @@ export async function overview(env, settings) {
 /** How many other sentences a listening card carries (the generator keeps up to 20 per word). */
 const MAX_ALTS = 20;
 
+/** The base strings a spelling card's hint must tell apart from: pool words (rows with lemma and english) whose
+ *  English is confusable with the card's. Words of the same base (the word and its variants) are never rivals:
+ *  they share one spelling and the English prompt tells them apart. */
+export function spellingRivals(card, pool) {
+  const ko = baseOf(card.lemma);
+  return pool.filter((p) => baseOf(p.lemma) !== ko && confusable(card.english, p.english)).map((p) => baseOf(p.lemma));
+}
+
+/** Round-robin over the senses (first appearance order), keeping each sense's own order: a card that comes back
+ *  in the same session plays a different meaning each time. Sentences without a sense count as one group. */
+export function interleaveSenses(list) {
+  const groups = new Map();
+  for (const x of list) (groups.get(x.sense ?? "") ?? groups.set(x.sense ?? "", []).get(x.sense ?? "")).push(x);
+  const out = [];
+  for (let i = 0; out.length < list.length; i++) for (const g of groups.values()) if (i < g.length) out.push(g[i]);
+  return out;
+}
+
 export async function buildBatch(env, settings, limit = 30, kind = null) {
   const db = env.DB;
   const now = Date.now();
@@ -318,32 +338,38 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
   for (const c of listening) {
     const { seen, lastId } = seenBy.get(c.lemma);
     const rng = seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`));
-    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, rng);
+    const lastSense = (sentencesBy.get(c.lemma) ?? []).find((x) => x.id === lastId)?.sense ?? null;
+    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, rng, lastSense);
     if (!picked) continue;
     pickedFor.set(c.id, picked.sentence.id);
     const others = (sentencesBy.get(c.lemma) ?? []).filter((x) => x.id !== picked.sentence.id && validateForServe(x, known))
       .sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = others.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [others[i], others[j]] = [others[j], others[i]]; }
     others.sort((a, b) => Number(seen.has(a.id)) - Number(seen.has(b.id))); // (stable: the shuffle stays within each group)
-    altsFor.set(c.id, others.slice(0, MAX_ALTS).map((x) => x.id));
+    const ordered = others.some((x) => x.sense) || picked.sentence.sense
+      ? [...interleaveSenses(others.filter((x) => !seen.has(x.id))), ...interleaveSenses(others.filter((x) => seen.has(x.id)))] : others;
+    altsFor.set(c.id, ordered.slice(0, MAX_ALTS).map((x) => x.id));
   }
   const texts = new Map();
   const needed = new Set([...pickedFor.values(), ...[...altsFor.values()].flat()]);
   if (needed.size) {
-    const rs = await rowsOf(q(db, "SELECT id, ko, en, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...needed])));
+    const rs = await rowsOf(q(db, "SELECT id, ko, en, words, sense FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...needed])));
     for (const r of rs) texts.set(r.id, r);
   }
   const out = [];
   for (const c of wanted) {
     const base = { ...cardView(c, now, settings), isNew: c.state === 0, english: c.english, origin: c.origin };
     if (c.kind === "spelling") {
-      const rivals = pool.filter((p) => p.lemma !== c.lemma && confusable(c.english, p.english)).map((p) => p.lemma);
-      const hint = hintFor(c.lemma, rivals, seededRng(hashString(`${c.id}#${c.reps}`)));
-      out.push({ ...base, prompt: { english: c.english, ko: c.lemma, origin: c.origin, hint } });
+      // The answer to type is the base lemma. A word and its variants share one spelling, so they are never each
+      // other's rivals (the English prompt tells them apart); rivals and the hint work on base strings.
+      const ko = baseOf(c.lemma);
+      const rivals = spellingRivals(c, pool);
+      const hint = hintFor(ko, rivals, seededRng(hashString(`${c.id}#${c.reps}`)));
+      out.push({ ...base, prompt: { english: c.english, ko, origin: c.origin, hint } });
     } else {
       const full = texts.get(pickedFor.get(c.id));
       if (!full) continue;
-      const sentence = (t, withWords) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...(withWords ? wordsPrompt(t.words, vocab) : {}) });
+      const sentence = (t, withWords) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...(t.sense ? { sense: t.sense } : {}), ...(withWords ? wordsPrompt(t.words, vocab) : {}) });
       // The alts come without segs/words (they made the batch 3x slower); clients fetch those with POST /sentences/words.
       const alts = (altsFor.get(c.id) ?? []).map((id) => texts.get(id)).filter(Boolean).map((t) => sentence(t, false));
       out.push({ ...base, prompt: { ...sentence(full, true), alts } });
@@ -430,7 +456,7 @@ export async function wordsPage(env, settings) {
   await refreshCache(env);
   const [vocab, words, cards, today, gen, sync] = await Promise.all([
     loadVocab(db),
-    rowsOf(db.prepare("SELECT lemma, english, state, reason, priority, created_at FROM words")),
+    rowsOf(db.prepare("SELECT lemma, english, base, sense_gloss, state, reason, priority, created_at FROM words")),
     rowsOf(db.prepare("SELECT lemma, kind, state, due, reps, lapses, first_review_at FROM cards")),
     todayState(db, settings, now),
     loadGen(db),
@@ -544,6 +570,19 @@ export async function stats(env, settings) {
 
 // ---------- admin ----------
 
+const SENSE_ID = /^[a-z0-9._-]{1,40}$/;
+
+/** Checks `senses` of an ordinary word: null or [{g, d?}] (at most 8). Returns the JSON to store. */
+function cleanSenses(list, lemma) {
+  if (list === null) return null;
+  if (!Array.isArray(list) || list.length > 8 || !list.every((x) => x && typeof x.g === "string" && x.g.trim() && x.g.length <= 120
+    && (x.d === undefined || x.d === null || (typeof x.d === "string" && x.d.length <= 300)))) throw new HttpError(400, `bad senses for ${lemma}`);
+  return JSON.stringify(list.map((x) => ({ g: x.g.trim(), ...(x.d ? { d: x.d } : {}) })));
+}
+
+/** Words to study. An ordinary word has a plain lemma (no ':' or '#'); `senses` [{g, d?}] lists the senses a
+ *  dictionary-derived word spreads over (omitted = unchanged, null = none). A variant has base, sense, sense_gloss
+ *  (and optionally sense_detail), and its lemma must be '<base>#<sense>'. */
 export async function upsertWords(db, words) {
   if (!Array.isArray(words) || !words.length || words.length > 500) throw new HttpError(400, "words must be a list of 1-500");
   const now = Date.now();
@@ -554,9 +593,26 @@ export async function upsertWords(db, words) {
     }
     const lemma = w.lemma.normalize("NFC").trim();
     if (lemma.length > 100 || lemma.includes(":")) throw new HttpError(400, `bad lemma ${lemma}`);
-    stmts.push(q(db, `INSERT INTO words (lemma, english, origin, deck, state, created_at) VALUES (?1, ?2, ?3, ?4, 'new', ?5)
-      ON CONFLICT (lemma) DO UPDATE SET english = excluded.english, origin = COALESCE(excluded.origin, origin), deck = COALESCE(excluded.deck, deck)`,
-    lemma, w.english.trim(), w.origin ?? null, w.deck ?? null, now));
+    let base = null, sense = null, gloss = null, detail = null;
+    if (w.base != null) {
+      base = String(w.base).normalize("NFC").trim(); sense = w.sense;
+      if (!base || base.includes("#") || base.includes(":") || typeof sense !== "string" || !SENSE_ID.test(sense) || lemma !== `${base}#${sense}`) throw new HttpError(400, `bad variant ${lemma}`);
+      gloss = w.sense_gloss;
+      if (typeof gloss !== "string" || !gloss.trim() || gloss.length > 120) throw new HttpError(400, `variant ${lemma} needs sense_gloss`);
+      gloss = gloss.trim();
+      if (w.sense_detail != null) {
+        if (typeof w.sense_detail !== "string" || w.sense_detail.length > 300) throw new HttpError(400, `bad sense_detail for ${lemma}`);
+        detail = w.sense_detail;
+      }
+      if (w.senses != null) throw new HttpError(400, `a variant has no senses list (${lemma})`);
+    } else if (lemma.includes("#")) throw new HttpError(400, `bad lemma ${lemma}`);
+    const sensesSet = w.senses !== undefined ? 1 : 0;
+    const senses = sensesSet ? cleanSenses(w.senses, lemma) : null;
+    stmts.push(q(db, `INSERT INTO words (lemma, english, origin, deck, state, created_at, base, sense, sense_gloss, sense_detail, senses) VALUES (?1, ?2, ?3, ?4, 'new', ?5, ?6, ?7, ?8, ?9, ?10)
+      ON CONFLICT (lemma) DO UPDATE SET english = excluded.english, origin = COALESCE(excluded.origin, origin), deck = COALESCE(excluded.deck, deck),
+        base = COALESCE(excluded.base, base), sense = COALESCE(excluded.sense, sense), sense_gloss = COALESCE(excluded.sense_gloss, sense_gloss),
+        sense_detail = COALESCE(excluded.sense_detail, sense_detail), senses = CASE WHEN ?11 = 1 THEN excluded.senses ELSE senses END`,
+    lemma, w.english.trim(), w.origin ?? null, w.deck ?? null, now, base, sense, gloss, detail, senses, sensesSet));
     for (const kind of ["spelling", "listening"]) {
       stmts.push(q(db, "INSERT OR IGNORE INTO cards (id, lemma, kind) VALUES (?1, ?2, ?3)", cardId(lemma, kind), lemma, kind));
     }
@@ -569,14 +625,19 @@ export async function poolForGenerator(env, settings) {
   const db = env.DB;
   const statuses = await loadStatuses(db);
   const known = knownSetFrom(statuses);
-  const words = await rowsOf(db.prepare("SELECT lemma, english, state FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
+  const words = await rowsOf(db.prepare("SELECT lemma, english, state, base, sense, sense_gloss, sense_detail, senses FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
   const sentences = await loadSentences(db, words.map((w) => w.lemma));
   const gen = await loadGen(db); // (newest run only: `failed` lets the cloud run back off words that just failed)
+  // Active sentences per sense (the gloss each sentence was written for): the generator spreads new ones over the least covered.
+  const counted = await rowsOf(db.prepare("SELECT lemma, sense, COUNT(*) AS n FROM sentences WHERE status = 'active' AND sense IS NOT NULL GROUP BY lemma, sense"));
+  const senseCounts = new Map();
+  for (const r of counted) (senseCounts.get(r.lemma) ?? senseCounts.set(r.lemma, {}).get(r.lemma))[r.sense] = r.n;
   const out = [];
   for (const w of words) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
     const { seen } = await seenFor(db, w.lemma);
-    out.push({ lemma: w.lemma, english: w.english, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed" });
+    out.push({ lemma: w.lemma, english: w.english, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
+      base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
   }
   return { words: out };
 }

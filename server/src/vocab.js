@@ -1,6 +1,8 @@
 // Link to Alex's vocab API: a local copy of the effective known/learning/ignored status (vocab_cache),
 // and the status writes (through status_outbox). Writes are real only when VOCAB_WRITE is 'on'.
 
+import { baseOf, isVariantKey, senseIdOf } from "./words.js";
+
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CHUNK = 500;
 const SOURCE = "korean-srs";
@@ -46,9 +48,59 @@ async function fetchRows(env, query) {
   return await res.json();
 }
 
-/** Brings vocab_cache up to date. `force` ignores the 2 minute freshness. Never throws: on failure the old
- *  cache stays and the error is returned. */
-export async function refreshCache(env, { force = false } = {}) {
+/** The vocab API's variants (GET /variants?lang=ko, the full list) go to variant_cache and, as one row per key
+ *  '<base>#<sense>' with via 'variant', to vocab_cache. Unchanged rows are not rewritten. A variant deleted in the
+ *  API suspends its Malmun word (reason 'variant removed', nothing is written back); the word comes back if the same
+ *  key returns. An old API (404) or any error leaves everything as it was. Never throws. */
+async function refreshVariants(env) {
+  const db = env.DB;
+  try {
+    const res = await vocabFetch(env, `${env.VOCAB_API}/variants?lang=ko`, { headers: authHeaders(env) });
+    if (!res.ok) return { skipped: res.status };
+    const list = (await res.json()).variants;
+    if (!Array.isArray(list)) return { skipped: "bad answer" };
+    const rows = list.map((v) => ({ key: `${v.lemma}#${v.sense}`, base: v.lemma, sense: v.sense, gloss: v.gloss, detail: v.detail ?? null,
+      pos: v.pos ?? null, custom: v.custom ? 1 : 0, status: v.status, updated_at: v.updated_at ?? null }));
+    const keys = rows.map((r) => r.key);
+    const live = rows.filter((r) => r.status !== "unknown");
+    const stmts = [];
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      stmts.push(db.prepare(`INSERT INTO variant_cache (key, base, sense, gloss, detail, pos, custom, status, updated_at)
+        SELECT json_extract(value, '$.key'), json_extract(value, '$.base'), json_extract(value, '$.sense'), json_extract(value, '$.gloss'),
+          json_extract(value, '$.detail'), json_extract(value, '$.pos'), json_extract(value, '$.custom'), json_extract(value, '$.status'),
+          json_extract(value, '$.updated_at') FROM json_each(?1) WHERE 1
+        ON CONFLICT (key) DO UPDATE SET base = excluded.base, sense = excluded.sense, gloss = excluded.gloss, detail = excluded.detail,
+          pos = excluded.pos, custom = excluded.custom, status = excluded.status, updated_at = excluded.updated_at
+        WHERE variant_cache.gloss IS NOT excluded.gloss OR variant_cache.detail IS NOT excluded.detail OR variant_cache.pos IS NOT excluded.pos
+          OR variant_cache.custom IS NOT excluded.custom OR variant_cache.status IS NOT excluded.status OR variant_cache.base IS NOT excluded.base`)
+        .bind(JSON.stringify(rows.slice(i, i + CHUNK))));
+    }
+    const allKeys = JSON.stringify(keys);
+    stmts.push(db.prepare("DELETE FROM variant_cache WHERE key NOT IN (SELECT value FROM json_each(?1))").bind(allKeys));
+    // vocab_cache: a variant with status unknown is not cached (like an unknown word).
+    stmts.push(db.prepare("DELETE FROM vocab_cache WHERE via = 'variant' AND lemma NOT IN (SELECT value FROM json_each(?1))")
+      .bind(JSON.stringify(live.map((r) => r.key))));
+    stmts.push(...upsertRows(db, live.map((r) => ({ lemma: r.key, status: r.status, via: "variant" }))));
+    stmts.push(db.prepare("UPDATE words SET state = 'suspended', reason = 'variant removed' WHERE base IS NOT NULL AND state != 'suspended' AND lemma NOT IN (SELECT value FROM json_each(?1))").bind(allKeys));
+    stmts.push(db.prepare(`UPDATE words SET reason = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM cards c WHERE c.lemma = words.lemma AND c.first_review_at IS NOT NULL)
+      THEN 'active' ELSE 'new' END WHERE reason = 'variant removed' AND lemma IN (SELECT value FROM json_each(?1))`).bind(allKeys));
+    await db.batch(stmts);
+    return { variants: rows.length };
+  } catch (err) {
+    console.error("variant refresh failed", err);
+    return { skipped: String(err?.message ?? err) };
+  }
+}
+
+/** Brings vocab_cache (and the variants) up to date. `force` ignores the 2 minute freshness. Never throws: on
+ *  failure the old cache stays and the error is returned. */
+export async function refreshCache(env, opts = {}) {
+  const r = await refreshRows(env, opts);
+  if (r.refreshed) r.variants = await refreshVariants(env);
+  return r;
+}
+
+async function refreshRows(env, { force = false } = {}) {
   const db = env.DB;
   try {
     const fetchedAt = Number(await getMeta(db, "vocab_fetched_at") ?? 0);
@@ -59,7 +111,7 @@ export async function refreshCache(env, { force = false } = {}) {
     if (cursor === null) {
       body = await fetchRows(env, "");
       const rows = body.words.filter((w) => w.status !== "unknown" && w.via !== "none");
-      await db.batch([db.prepare("DELETE FROM vocab_cache"), ...upsertRows(db, rows),
+      await db.batch([db.prepare("DELETE FROM vocab_cache WHERE via IS NOT 'variant'"), ...upsertRows(db, rows),
         setMeta(db, "vocab_cursor", body.cursor), setMeta(db, "vocab_rules", body.rules),
         setMeta(db, "vocab_fetched_at", Date.now())]);
       return { refreshed: true, full: true, rows: rows.length };
@@ -70,11 +122,12 @@ export async function refreshCache(env, { force = false } = {}) {
       body = await fetchRows(env, `&since=${since}${after ? `&after=${encodeURIComponent(after)}` : ""}`);
       if (rules !== null && String(body.rules) !== rules) {
         await db.prepare("DELETE FROM meta WHERE key IN ('vocab_cursor','vocab_rules')").run();
-        return await refreshCache(env, { force: true });
+        return await refreshRows(env, { force: true });
       }
       const gone = body.words.filter((w) => w.status === "unknown" || w.via === "none").map((w) => w.lemma);
       const keep = body.words.filter((w) => !(w.status === "unknown" || w.via === "none"));
-      await db.batch([...deleteRows(db, gone), ...upsertRows(db, keep)]);
+      const stmts = [...deleteRows(db, gone), ...upsertRows(db, keep)];
+      if (stmts.length) await db.batch(stmts); // (an empty batch is an error: nothing changed since the last read)
       n += body.words.length;
       last = body;
       if (!body.more) break;
@@ -136,6 +189,15 @@ export async function enqueueStatus(env, lemma, status, reason, { force = false 
   return true;
 }
 
+/** Where a status write for `lemma` goes: a word is PUT to /words/<lemma>, a variant key '<base>#<sense>' to
+ *  /variants/<base>/<sense>, never to /words. */
+const writeUrl = (env, lemma) => (isVariantKey(lemma)
+  ? `${env.VOCAB_API}/variants/${encodeURIComponent(baseOf(lemma))}/${encodeURIComponent(senseIdOf(lemma))}?lang=ko`
+  : `${env.VOCAB_API}/words/${encodeURIComponent(lemma)}?lang=ko`);
+const viaOf = (lemma) => (isVariantKey(lemma) ? "variant" : "explicit");
+const variantCacheStatus = (db, lemma, status) => (isVariantKey(lemma)
+  ? [db.prepare("UPDATE variant_cache SET status = ?2, updated_at = ?3 WHERE key = ?1 AND status IS NOT ?2").bind(lemma, status, Date.now())] : []);
+
 /** Sends pending outbox rows. Dry rows are only marked. A failed send stays pending for the next call. */
 export async function flushOutbox(env) {
   const db = env.DB;
@@ -155,7 +217,7 @@ export async function flushOutbox(env) {
           continue;
         }
       }
-      const res = await vocabFetch(env, `${env.VOCAB_API}/words/${encodeURIComponent(row.lemma)}?lang=ko`, {
+      const res = await vocabFetch(env, writeUrl(env, row.lemma), {
         method: "PUT",
         headers: { ...authHeaders(env), "Content-Type": "application/json" },
         body: JSON.stringify({ status: row.status, source: SOURCE }),
@@ -163,8 +225,9 @@ export async function flushOutbox(env) {
       if (!res.ok) throw new Error(`vocab API answered ${res.status}`);
       await db.batch([
         db.prepare("UPDATE status_outbox SET sent_at = ?2, error = NULL WHERE id = ?1").bind(row.id, Date.now()),
-        db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, 'explicit', ?3) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
-          .bind(row.lemma, row.status, Date.now()),
+        db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?4, ?3) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
+          .bind(row.lemma, row.status, Date.now(), viaOf(row.lemma)),
+        ...variantCacheStatus(db, row.lemma, row.status),
       ]);
       sent.push(row.lemma);
     } catch (err) {
@@ -186,18 +249,19 @@ export async function setWordState(env, lemma, status, HttpError) {
   const cached = await db.prepare("SELECT status, via FROM vocab_cache WHERE lemma = ?1").bind(lemma).first() ?? undefined;
   if (env.VOCAB_WRITE !== "on") return { lemma, status, applied: false, dry: true, state: stateOf(cached), delay: null };
   const path = encodeURIComponent(lemma);
+  const variant = isVariantKey(lemma);
   const fail = (what, err) => { console.error(`${what} failed for ${lemma}`, err); return new HttpError(502, `vocab API: ${what} failed`); };
   let res;
   try {
-    res = await vocabFetch(env, `${env.VOCAB_API}/words/${path}?lang=ko`, {
+    res = await vocabFetch(env, writeUrl(env, lemma), {
       method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE }),
     });
   } catch (err) { throw fail("write", err); }
   if (!res.ok) throw fail(`write (${res.status})`, null);
 
   let delay = null;
-  let row = status === "unknown" ? undefined : { status, via: "explicit" };
-  if (status === "learning") {
+  let row = status === "unknown" ? undefined : { status, via: viaOf(lemma) };
+  if (status === "learning" && !variant) { // (a variant is never probably-known: no push-back)
     // Always ask for the push-back: the vocab API does nothing (delayed: false) unless the word is probably known
     // RIGHT NOW, so this does not depend on the Worker's cached copy of the statuses, which can be a few minutes old.
     try {
@@ -222,6 +286,7 @@ export async function setWordState(env, lemma, status, HttpError) {
       ? db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
         .bind(lemma, row.status, row.via, now)
       : db.prepare("DELETE FROM vocab_cache WHERE lemma = ?1").bind(lemma),
+    ...variantCacheStatus(db, lemma, status),
   ]);
   return { lemma, status, applied: true, state: stateOf(row), delay };
 }

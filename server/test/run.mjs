@@ -57,6 +57,13 @@ function makeVocab() {
   v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
   v.delays = [];
   v.failPut = false;
+  v.rules = 1;
+  v.variants = new Map(); // key '<lemma>#<sense>' -> variant row as the vocab API lists it
+  v.noVariants = false; // plays an old API that answers 404 to /variants
+  v.setVariant = (lemma, sense, gloss, status = "learning", extra = {}) => {
+    v.ver++;
+    v.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now() });
+  };
   v.puts = () => v.calls.filter((c) => c.method === "PUT");
   v.server = createServer((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -69,7 +76,26 @@ function makeVocab() {
         const since = url.searchParams.get("since");
         const rows = [...v.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
           .map(([lemma, r]) => ({ lemma, ...v.view(r) }));
-        return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: v.ver, rules: 1 }));
+        return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: v.ver, rules: v.rules }));
+      }
+      const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
+      if (vr) { // the variants routes of the vocab API (new in word-senses); `noVariants` plays an old API that answers 404
+        if (v.noVariants) { res.statusCode = 404; return res.end("{}"); }
+        if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...v.variants.values()], now: Date.now() }));
+        const key = vr[1] && `${decodeURIComponent(vr[1])}#${decodeURIComponent(vr[2])}`;
+        if (key && req.method === "PUT") {
+          if (v.failPut) { res.statusCode = 500; return res.end("{}"); }
+          const b = JSON.parse(body), cur = v.variants.get(key);
+          if (!cur && !b.gloss) { res.statusCode = 400; return res.end("{}"); }
+          v.ver++;
+          v.variants.set(key, { ...(cur ?? { lemma: decodeURIComponent(vr[1]), sense: decodeURIComponent(vr[2]), detail: null, pos: null, custom: 0, status: "learning" }),
+            ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), source: b.source ?? "test", updated_at: Date.now() });
+          return res.end(JSON.stringify({ applied: true, variant: v.variants.get(key), now: Date.now() }));
+        }
+        if (key && req.method === "DELETE") {
+          if (!v.variants.delete(key)) { res.statusCode = 404; return res.end("{}"); }
+          return res.end(JSON.stringify({ deleted: true, now: Date.now() }));
+        }
       }
       const delay = url.pathname.match(/^\/words\/(.+)\/delay$/);
       if (req.method === "POST" && delay) {
@@ -983,8 +1009,151 @@ async function main() {
     && (await C.call("POST", `/admin/sync/runs/${lastId}`, { body: { state: "done" } })).status === 200);
   check("sync admin: a pruned run takes no word stages", (await C.call("POST", "/admin/sync/words", { body: { run_id: oldRun, words: [{ lemma: "x", stage: "done" }] } })).status === 404);
 
+  const SV = await startInstance("SV", "on");
+  {
+  // ---------- word senses: variants are words of their own ----------
+  // Fresh instance D with its own fake vocab API (and its own D1), so nothing above interferes.
+  const enc = encodeURIComponent;
+  const VK = "사과#kr15830.1", VK2 = "사과#od1";
+  for (const w of ["나", "먹다"]) SV.vocab.set(w, "known");
+  SV.vocab.set("사과", "learning");
+  SV.vocab.setVariant("사과", "kr15830.1", "apology", "learning", { detail: "to say sorry" });
+  SV.vocab.setVariant("사과", "od1", "apple (fruit)", "learning");
+  r = await SV.call("POST", "/admin/vocab-refresh");
+  check("variants: refresh reads the fake /variants list", r.data.refreshed && r.data.variants?.variants === 2, JSON.stringify(r.data));
+  r = await SV.call("GET", "/admin/vocab-snapshot");
+  check("variants: the snapshot keeps known/learning/ignored free of variant keys and lists variants apart",
+    JSON.stringify(r.data.learning) === JSON.stringify(["사과"]) && r.data.known.length === 2 && r.data.ignored.length === 0
+    && r.data.variants.length === 2 && r.data.variants[0].key.startsWith("사과#") && r.data.variants.some((v) => v.key === VK && v.base === "사과" && v.sense === "kr15830.1" && v.gloss === "apology" && v.detail === "to say sorry" && v.status === "learning" && v.custom === false),
+  JSON.stringify(r.data));
+
+  check("variants: an ordinary lemma with # is 400", (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과#x", english: "x" }] } })).status === 400);
+  const variantWord = (lemma, extra) => ({ lemma, english: "apology", base: "사과", sense: "kr15830.1", sense_gloss: "apology", ...extra });
+  check("variants: a variant whose lemma is not base#sense is 400", (await SV.call("POST", "/admin/words", { body: { words: [variantWord("사과#other")] } })).status === 400);
+  check("variants: a bad sense id, a missing gloss and a senses list on a variant are 400",
+    (await SV.call("POST", "/admin/words", { body: { words: [variantWord("사과#A B", { sense: "A B" })] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [variantWord(VK, { sense_gloss: "" })] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [variantWord(VK, { senses: [{ g: "x" }] })] } })).status === 400);
+  check("variants: bad senses on an ordinary word are 400", (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "x", senses: [{ d: "no gloss" }] }] } })).status === 400);
+  r = await SV.call("POST", "/admin/words", { body: { words: [
+    { lemma: "사과", english: "apple; apology", deck: "t", senses: [{ g: "apple", d: "fruit" }, { g: "apology" }] },
+    variantWord(VK, { sense_detail: "to say sorry", deck: "t" }),
+    { lemma: VK2, english: "apple (fruit)", base: "사과", sense: "od1", sense_gloss: "apple (fruit)", deck: "t" },
+  ] } });
+  check("variants: a variant and its base are stored as separate words", r.status === 200 && r.data.words === 3, JSON.stringify(r.data));
+  r = await SV.call("GET", "/words");
+  const row = (l) => [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems].find((x) => x.lemma === l);
+  check("variants: Words page rows carry base and sense_gloss (null for ordinary words)",
+    row(VK)?.base === "사과" && row(VK).sense_gloss === "apology" && row(VK).vocab_status === "learning" && row(VK).cards.length === 2
+    && row("사과").base === null && row("사과").sense_gloss === null && row("사과").vocab_status === "learning", JSON.stringify([row(VK), row("사과")]));
+  r = await SV.call("GET", "/admin/pool");
+  const pw = (l) => r.data.words.find((x) => x.lemma === l);
+  check("variants: the pool has the variant fields, the base word's senses and empty sense_counts",
+    pw(VK)?.base === "사과" && pw(VK).sense === "kr15830.1" && pw(VK).sense_gloss === "apology" && pw(VK).sense_detail === "to say sorry" && pw(VK).senses === null
+    && JSON.stringify(pw("사과").senses) === JSON.stringify([{ g: "apple", d: "fruit" }, { g: "apology" }]) && pw("사과").base === null && JSON.stringify(pw("사과").sense_counts) === "{}" && pw(VK).status === "learning", JSON.stringify(r.data.words));
+  r = await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "apple; apology; to apologise" }] } });
+  check("variants: re-sending an ordinary word without senses keeps them", (await SV.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "사과").senses.length === 2);
+
+  // Spelling: the answer is the base lemma; a word and its variants are not each other's rivals (D5).
+  r = await SV.call("GET", "/sync/batch?kind=spelling&limit=50");
+  const sp = (l) => r.data.cards.find((c) => c.id === `${l}:spelling`);
+  check("variants: a variant has its own spelling and listening cards, the prompt asks for the base lemma with the variant's gloss",
+    sp(VK)?.prompt.ko === "사과" && sp(VK).prompt.english === "apology" && sp(VK).lemma === VK && sp("사과").prompt.ko === "사과", JSON.stringify(sp(VK)));
+  check("variants: same-base words never get a hint from each other (apple / apple (fruit) / apology are confusable)",
+    sp(VK).prompt.hint === null && sp(VK2).prompt.hint === null && sp("사과").prompt.hint === null, JSON.stringify([sp(VK), sp(VK2), sp("사과")].map((c) => c.prompt.hint)));
+  // another word with a similar gloss does give a hint, computed on the base string
+  await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "능금", english: "apple (crab)", deck: "t" }] } });
+  SV.vocab.set("능금", "learning");
+  await SV.call("POST", "/admin/vocab-refresh");
+  r = await SV.call("GET", "/sync/batch?kind=spelling&limit=50");
+  check("variants: an unrelated confusable word still gives a hint, on base strings", r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt.hint?.pattern.includes("_")
+    && r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt.ko === "사과", JSON.stringify(r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt));
+
+  // Sentences: a variant's sentences carry the sense, lemma = key, lemmas hold the base word.
+  const vs = (id, lemma, sense, extra = {}) => ({ id, lemma, ko: `${id} 사과 먹다`, en: `en ${id}`, lemmas: ["사과", "먹다"], voice: "Leda", ...(sense ? { sense } : {}), ...extra });
+  const vWords = { segs: [[0, 3, VK], [4, 6, "먹다"]], glosses: { [VK]: { en: "apology", base: "사과", meanings: [{ g: "apology" }] }, 먹다: { en: "to eat" } } };
+  check("variants: a sentence with an over-long sense is 400", (await SV.call("POST", "/admin/sentences", { body: { sentences: [vs("bad1", VK, "x".repeat(121))] } })).status === 400);
+  check("variants: a variant sentence whose lemmas lack the base word is 400", (await SV.call("POST", "/admin/sentences", { body: { sentences: [vs("bad2", VK, "apology", { lemmas: ["먹다", VK] })] } })).status === 400);
+  r = await SV.call("POST", "/admin/sentences", { body: { sentences: [
+    vs("sv1", VK, "apology", { words: vWords }), vs("sv2", VK, "apology"), vs("sv3", VK, "apology"),
+    vs("sb1", "사과", "apple"), vs("sb2", "사과", "apology"),
+  ] } });
+  check("variants: variant and sense sentences are stored", r.status === 200 && r.data.stored === 5, JSON.stringify(r.data));
+  for (const id of ["sv1", "sv2", "sv3", "sb1", "sb2"]) await SV.call("PUT", `/admin/audio/${id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+  r = await SV.call("GET", "/admin/pool");
+  check("variants: the pool counts sentences per sense", JSON.stringify(r.data.words.find((x) => x.lemma === VK).sense_counts) === JSON.stringify({ apology: 3 })
+    && r.data.words.find((x) => x.lemma === "사과").sense_counts.apple === 1 && r.data.words.find((x) => x.lemma === "사과").sense_counts.apology === 1, JSON.stringify(r.data.words.map((x) => [x.lemma, x.sense_counts])));
+
+  const earlier = Date.now() - 2 * DAY;
+  r = await SV.call("POST", "/sync/reviews", { body: { events: ["사과", VK].flatMap((l) => [rev(`${l}:spelling`, earlier), rev(`${l}:spelling`, earlier + 11 * MIN)]) } });
+  check("variants: reviews of the variant's cards are accepted", r.status === 200 && r.data.applied.length === 4 && r.data.rejected.length === 0, JSON.stringify(r.data));
+  r = await SV.call("GET", "/sync/batch?kind=listening&limit=50");
+  const lc = (l) => r.data.cards.find((c) => c.id === `${l}:listening`);
+  const ids = (c) => [c.prompt.sentenceId, ...c.prompt.alts.map((a) => a.sentenceId)];
+  check("variants: the variant's listening card gets only its own sentences, with sense and the variant key in the words",
+    lc(VK) && ids(lc(VK)).sort().join() === "sv1,sv2,sv3" && lc(VK).prompt.lemma === VK && lc(VK).prompt.sense === "apology" && lc(VK).prompt.alts.every((a) => a.sense === "apology")
+    && lc(VK).prompt.word === "apology", JSON.stringify(lc(VK)?.prompt));
+  check("variants: the base word's card never gets the variant's sentences and alts interleave the senses",
+    lc("사과") && ids(lc("사과")).sort().join() === "sb1,sb2" && ["apple", "apology"].includes(lc("사과").prompt.sense), JSON.stringify(lc("사과")?.prompt));
+  const sw = lc(VK).prompt.sentenceId === "sv1" ? lc(VK).prompt : null;
+  check("variants: in a variant's sentence the target seg is the variant key (base and gloss in words)",
+    !sw || (JSON.stringify(sw.segs) === JSON.stringify(vWords.segs) && sw.words[VK].base === "사과" && sw.words[VK].en === "apology" && sw.words[VK].state === "learning"), JSON.stringify(sw));
+  r = await SV.call("POST", "/sentences/words", { body: { ids: ["sv1"] } });
+  check("variants: POST /sentences/words returns the variant key words with their state", r.data.sentences.sv1?.words[VK]?.base === "사과" && r.data.sentences.sv1.words[VK].state === "learning", JSON.stringify(r.data));
+
+  // Status writes go to PUT /variants/<base>/<sense>, never to /words/<base>.
+  SV.vocab.calls.length = 0; SV.vocab.delays.length = 0;
+  r = await SV.call("POST", `/words/${enc(VK)}/state`, { body: { status: "known" } });
+  check("variants: state known PUTs /variants/<base>/<sense> and not /words", r.status === 200 && r.data.state === "known" && SV.vocab.puts().length === 1
+    && SV.vocab.puts()[0].path === `/variants/${enc("사과")}/kr15830.1` && SV.vocab.puts()[0].body.status === "known" && SV.vocab.puts()[0].body.source === "korean-srs"
+    && !SV.vocab.calls.some((c) => c.path.startsWith("/words/")), JSON.stringify(SV.vocab.calls));
+  check("variants: the base word's status is unchanged", SV.vocab.rows.get("사과").status === "learning" && SV.vocab.variants.get(VK).status === "known");
+  r = await SV.call("GET", "/admin/vocab-snapshot");
+  check("variants: the snapshot's variants list shows the new status; known/learning stay free of the key",
+    r.data.variants.find((v) => v.key === VK).status === "known" && !r.data.known.includes(VK) && r.data.learning.includes("사과"), JSON.stringify(r.data));
+  r = await SV.call("POST", `/words/${enc(VK)}/state`, { body: { status: "learning" } });
+  check("variants: back to learning calls no delay (a variant is never probably known)", r.status === 200 && r.data.delay === null && SV.vocab.delays.length === 0 && SV.vocab.variants.get(VK).status === "learning");
+  SV.vocab.calls.length = 0;
+  r = await SV.call("POST", `/words/${enc(VK)}/suspend`);
+  check("variants: suspending a variant sends ignored through the outbox to /variants", r.status === 200 && SV.vocab.variants.get(VK).status === "ignored"
+    && SV.vocab.puts().length === 1 && SV.vocab.puts()[0].path.startsWith("/variants/") && !SV.vocab.calls.some((c) => c.path.startsWith("/words/")), JSON.stringify(SV.vocab.calls));
+  r = await SV.call("POST", `/words/${enc(VK)}/unsuspend`);
+  check("variants: unsuspending sends learning to /variants", r.status === 200 && SV.vocab.variants.get(VK).status === "learning" && SV.vocab.rows.get("사과").status === "learning");
+  SV.vocab.failPut = true;
+  r = await SV.call("POST", `/words/${enc(VK)}/state`, { body: { status: "known" } });
+  SV.vocab.failPut = false;
+  check("variants: a failing variant write is 502 and the cache does not change", r.status === 502 && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.find((v) => v.key === VK).status === "learning");
+
+  // A variant deleted in the API suspends its word (nothing is written back); it returns when the key does.
+  SV.vocab.calls.length = 0;
+  SV.vocab.variants.delete(VK2);
+  r = await SV.call("POST", "/admin/vocab-refresh");
+  const w2 = async () => { const g = (await SV.call("GET", "/words")).data; return [...g.studying, ...g.next, ...g.waiting, ...g.problems].find((x) => x.lemma === VK2); };
+  let x2 = await w2();
+  check("variants: a variant deleted in the API suspends its Malmun word and leaves the cache", x2?.state === "suspended" && x2.reason === "variant removed" && x2.issue === "suspended"
+    && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.length === 1 && SV.vocab.puts().length === 0, JSON.stringify(x2));
+  check("variants: the base word is untouched", (await SV.call("GET", "/admin/vocab-snapshot")).data.learning.includes("사과") && SV.vocab.rows.get("사과").status === "learning");
+  SV.vocab.setVariant("사과", "od1", "apple (fruit)", "learning");
+  await SV.call("POST", "/admin/vocab-refresh");
+  x2 = await w2();
+  check("variants: the word comes back when the same key returns", x2?.state === "new" && x2.reason === null && x2.vocab_status === "learning", JSON.stringify(x2));
+  // An old API (404 on /variants) is ignored: nothing is suspended, the cached list stays.
+  SV.vocab.noVariants = true;
+  r = await SV.call("POST", "/admin/vocab-refresh");
+  SV.vocab.noVariants = false;
+  check("variants: a 404 from an old API is ignored", r.status === 200 && r.data.refreshed === true && r.data.variants?.skipped === 404 && (await w2()).state === "new"
+    && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.length === 2, JSON.stringify(r.data));
+  // A full refresh (the API's rules changed) keeps the variant rows.
+  SV.vocab.rules = 2;
+  r = await SV.call("POST", "/admin/vocab-refresh");
+  check("variants: a full refresh keeps the variant rows in the cache", r.data.refreshed && (await w2()).vocab_status === "learning" && (await SV.call("GET", "/words")).data.counts.learning_in_vocab === 4
+    && (await SV.call("GET", "/admin/vocab-snapshot")).data.learning.join() === "사과,능금", JSON.stringify(r.data));
+  check("variants: nothing was ever written to /words/<base> by variant actions", !SV.vocab.calls.some((c) => c.method === "PUT" && c.path.startsWith("/words/")));
+
+  }
+
   // ---------- real vocab API is never contacted ----------
-  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && SV.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }
 
 try {

@@ -5,7 +5,7 @@ import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../s
 import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
 import { stateOf } from "../src/vocab.js";
-import { wordsPrompt } from "../src/store.js";
+import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
 
@@ -420,4 +420,64 @@ test("replayTimeline: card type before each answer (learning, young, mature, rel
   assert.ok(!t.some((x) => x.id === "lapse") && !t.some((x) => x.id === "u"));
   assert.equal(t.at(-1).type, "mature");
   assert.equal(replayTimeline([e("ms1", T0, 3, { ms: 1234 })], S)[0].ms, 1234);
+});
+
+test("baseOf: a variant key is '<base>#<sense>', anything else is its own base", () => {
+  assert.equal(baseOf("사과#kr15830.1"), "사과");
+  assert.equal(baseOf("사과"), "사과");
+});
+
+test("spelling rivals (D5): a word and its variants share a spelling and are never rivals; others compare on base strings", () => {
+  const pool = [
+    { lemma: "사과", english: "apple; apology" }, { lemma: "사과#kr1.1", english: "apology" }, { lemma: "사과#od1", english: "apple (fruit)" },
+    { lemma: "능금", english: "apple (crab)" }, { lemma: "배", english: "pear" },
+  ];
+  const card = (lemma) => ({ lemma, english: pool.find((p) => p.lemma === lemma).english });
+  assert.deepEqual(spellingRivals(card("사과#od1"), pool), ["능금"]); // 사과 and 사과#kr1.1 are the same base: not rivals
+  assert.deepEqual(spellingRivals(card("사과"), pool), ["능금"]);
+  assert.deepEqual(spellingRivals(card("사과#kr1.1"), pool), []); // 'apology' only matches the base word's joined glosses
+  assert.deepEqual(spellingRivals(card("능금"), pool), ["사과", "사과"]); // the variants count as their base string
+  assert.deepEqual(spellingRivals(card("배"), pool), []);
+  assert.equal(hintFor("사과", spellingRivals(card("사과#kr1.1"), pool), seededRng(1)), null);
+});
+
+test("validateForServe and checkShape treat a variant's target as its base word", () => {
+  const s = { lemma: "사과#kr1.1", lemmas: ["사과", "먹다"], extras: [] };
+  assert.equal(validateForServe(s, new Set(["먹다"])), true);
+  assert.equal(validateForServe(s, new Set()), false);
+  assert.equal(checkShape({ lemma: "사과#kr1.1", ko: "사과를 먹어요", en: "x", lemmas: ["사과", "먹다"], sense: "apology" }), null);
+  assert.match(checkShape({ lemma: "사과#kr1.1", ko: "k", en: "x", lemmas: ["먹다"] }), /target/);
+  assert.match(checkShape({ lemma: "사과", ko: "k", en: "x", lemmas: ["사과"], sense: 3 }), /sense/);
+});
+
+test("pick prefers an unseen sentence of a different sense than the last one", () => {
+  const known = new Set(["먹다"]);
+  const mk = (id, sense) => ({ id, lemma: "사과", lemmas: ["사과", "먹다"], extras: [], sense });
+  const cands = [mk("a1", "apple"), mk("a2", "apple"), mk("b1", "apology")];
+  for (let seed = 1; seed <= 20; seed++) {
+    const p = pick(cands, known, new Set(), "a1", seededRng(seed), "apple");
+    assert.equal(p.sentence.id, "b1");
+    assert.equal(p.newCycle, false);
+  }
+  // nothing of another sense left unseen: falls back to any unseen one
+  assert.equal(pick(cands, known, new Set(["b1"]), "a1", seededRng(3), "apple").sentence.id, "a2");
+  // without lastSense nothing changes
+  assert.ok(pick(cands, known, new Set(), null, seededRng(3)).sentence);
+});
+
+test("interleaveSenses alternates senses and keeps each sense's order", () => {
+  const l = [{ id: 1, sense: "a" }, { id: 2, sense: "a" }, { id: 3, sense: "a" }, { id: 4, sense: "b" }, { id: 5, sense: "b" }, { id: 6, sense: null }];
+  assert.deepEqual(interleaveSenses(l).map((x) => x.id), [1, 4, 6, 2, 5, 3]);
+  assert.deepEqual(interleaveSenses([]), []);
+});
+
+test("wordsPrompt gives a variant key's base word and keeps ordinary words unchanged", () => {
+  const raw = JSON.stringify({ segs: [[0, 3, "사과#kr1.1"], [4, 6, "먹다"]], glosses: { "사과#kr1.1": { en: "apology", base: "사과", meanings: [{ g: "apology" }] }, 먹다: { en: "to eat" } } });
+  const vocab = new Map([["사과#kr1.1", { status: "learning", via: "variant" }], ["먹다", { status: "known", via: "explicit" }]]);
+  const p = wordsPrompt(raw, vocab);
+  assert.equal(p.words["사과#kr1.1"].base, "사과");
+  assert.equal(p.words["사과#kr1.1"].state, "learning");
+  assert.equal(p.words["사과#kr1.1"].en, "apology");
+  assert.ok(!("base" in p.words["먹다"]));
+  assert.equal(checkWords({ segs: [[0, 3, "사과#kr1.1"]], glosses: { "사과#kr1.1": { en: "a", base: 3 } } }, "사과를 먹어요"), "words.glosses.사과#kr1.1.base must be a string");
 });
