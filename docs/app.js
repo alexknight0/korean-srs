@@ -824,6 +824,7 @@ async function renderHome() {
           el("div", {}, el("b", { text: String(ov.known ?? 0) }), el("span", { text: "known words" })),
           el("div", {}, el("b", { text: `${ov.introduced_today ?? 0}/${ov.new_limit ?? 0}` }), el("span", { text: "new today" }))) : null,
         el("div", { class: "home-links" },
+          el("a", { href: "#words", class: "btn", text: "Words" }),
           el("a", { href: "#stats", class: "btn", text: "Stats" }),
           el("a", { href: "#settings", class: "btn", text: "Options" }),
           el("a", { href: "#devices", class: "btn", text: "Phone" }))));
@@ -849,6 +850,109 @@ function startMode(m) {
   const switching = m !== off.mode();
   location.hash = "#review"; // showRoute shows the card on screen…
   if (switching) onMode(m); // …and a new kind refetches the queue
+}
+
+// ------------------------------------------------------------------ words
+const WORD_GROUPS = [["studying", "Studying now"], ["next", "Up next"], ["waiting", "Waiting for sentences"], ["problems", "Problems"]];
+const CARD_STATES = ["New", "Learning", "Review", "Relearning"];
+const CARD_CLASS = ["c-new", "c-learn", "c-review", "c-learn"]; // Anki colours: relearning is red like learning
+
+function dueText(due, now) {
+  if (due == null) return "";
+  const ms = due - now;
+  if (ms <= 0) return "due now";
+  if (ms < 3600e3) return `due in ${Math.max(1, Math.round(ms / 60e3))} min`;
+  if (ms < 86400e3) return `due in ${Math.round(ms / 3600e3)} h`;
+  return `due in ${Math.round(ms / 86400e3)} d`;
+}
+
+function etaText(w) {
+  if (w.queue_position == null) return "";
+  const when = w.eta_days == null ? "" : w.eta_days === 0 ? "today" : w.eta_days === 1 ? "tomorrow"
+    : new Date(`${w.eta_day}T12:00:00`).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+  return `#${w.queue_position}${when ? ` · about ${when}` : ""}`;
+}
+
+function issueText(w) {
+  switch (w.issue) {
+    case "suspended": return `Suspended${w.reason ? ` (${w.reason})` : ""}`;
+    case "no_cards": return "Not in Malmun yet, run malmun-sync";
+    case "no_sentences": return "Needs sentences, run malmun-sync";
+    case "few_sentences": return `Only ${w.sentences.servable} sentence${w.sentences.servable === 1 ? "" : "s"}`;
+    case "sentences_failed": return "Sentences failed or invalid";
+    default: return "";
+  }
+}
+
+/** The Words page: every word the vocab API has as learning, in groups (GET /words). The last answer is kept for offline use. */
+async function renderWords() {
+  const box = $("screen-words");
+  const draw = (d, note) => {
+    const row = (w) => {
+      const started = w.cards.some((c) => c.state !== 0);
+      const canFront = w.in_malmun && w.cards.length > 0 && !started && w.state !== "suspended";
+      const issue = issueText(w);
+      const eta = etaText(w);
+      const li = el("li", { class: "word-row", "data-lemma": w.lemma },
+        el("button", { type: "button", class: "word-main", onclick: () => {
+          const open = li.classList.toggle("open");
+          li.querySelector(".word-actions").hidden = !open;
+        } },
+          el("span", { class: "word-top" },
+            el("span", { class: "word-lemma", text: w.lemma }),
+            el("span", { class: "muted word-en", text: w.english }),
+            el("span", { class: "word-n", title: "sentences with audio", text: `${w.sentences.servable} sent.` })),
+          w.cards.length ? el("span", { class: "word-cards" }, w.cards.map((c) =>
+            el("span", { class: "word-card-chip", "data-kind": c.kind },
+              el("b", { text: c.kind === "spelling" ? "S" : "L" }), " ",
+              el("span", { class: CARD_CLASS[c.state], text: CARD_STATES[c.state] }),
+              c.due != null ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
+          eta ? el("span", { class: "muted word-eta", text: eta }) : null,
+          issue ? el("span", { class: "word-issue", text: issue }) : null),
+        el("div", { class: "word-actions", hidden: true },
+          canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
+          w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
+          w.state === "suspended" ? el("button", { type: "button", class: "word-unsuspend", onclick: () => wordAct(w.lemma, "unsuspend") }, "Unsuspend") : null,
+          !w.in_malmun ? el("span", { class: "muted", text: "Nothing to do until it has cards." }) : null));
+      return li;
+    };
+    const c = d?.counts;
+    const any = d && WORD_GROUPS.some(([k]) => d[k].length);
+    box.replaceChildren(...[
+      el("h2", { text: "Words" }),
+      d ? el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${c.next} up next · ${c.waiting} waiting · ${c.problems} problems · ${d.new_left} new cards left today` }) : null,
+      note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
+      d && !any ? el("p", { class: "muted", text: "Nothing here." }) : null,
+      ...(d ? WORD_GROUPS.filter(([k]) => d[k].length).map(([k, title]) =>
+        el("section", { class: "word-group", id: `words-${k}` }, el("h3", { text: `${title} (${d[k].length})` }), el("ul", { class: "words" }, d[k].map(row)))) : []),
+    ].filter(Boolean));
+  };
+  /** Move to front / suspend / unsuspend, online only. Then the batch is refreshed when nothing is waiting to be sent. */
+  const wordAct = async (lemma, action) => {
+    try {
+      if (action === "front") await api.wordFront(lemma); else await api.wordAction(lemma, action);
+    } catch (e) {
+      if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+      return toast(e.kind === "network" ? "You need to be online to change words." : e.message);
+    }
+    toast(action === "front" ? "Moved to the front" : action === "suspend" ? "Suspended" : "Unsuspended");
+    if (off.pendingCount() === 0) await refill();
+    if (route() === "words") renderWords();
+  };
+  let cached = null;
+  try { cached = JSON.parse(api.getPref("words", "null")); } catch {}
+  if (cached && !box.querySelector(".word-group, #words-summary")) draw(cached, null);
+  else if (!cached) box.replaceChildren(el("h2", { text: "Words" }), el("p", { class: "muted", text: "Loading…" }));
+  let d;
+  try { d = await api.getWords(); } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+    if (route() !== "words") return;
+    if (cached) draw(cached, "Can't reach the server. This is the last copy.");
+    else box.replaceChildren(el("h2", { text: "Words" }), el("p", { class: "banner", id: "words-note", text: e.kind === "network" ? "Can't reach the server. The word list needs a connection." : e.message }));
+    return;
+  }
+  api.setPref("words", JSON.stringify(d));
+  if (route() === "words") draw(d, null);
 }
 
 // ------------------------------------------------------------------ stats
@@ -1000,7 +1104,7 @@ async function renderDevicesListOnly() {
 }
 
 // ------------------------------------------------------------------ routing
-const TABS = ["home", "review", "stats", "settings", "devices"];
+const TABS = ["home", "review", "words", "stats", "settings", "devices"];
 function route() {
   const h = location.hash.slice(1);
   return TABS.includes(h) ? h : "home";
@@ -1013,6 +1117,7 @@ function showRoute() {
   if (r !== "review") { stopAudio(); closePopup(); }
   if (r === "home") renderHome();
   else if (r === "review") { if (!R.loading) showCurrent(); } // (re)open the card on screen; a listening card plays once
+  else if (r === "words") renderWords();
   else if (r === "stats") renderStats();
   else if (r === "settings") renderSettings();
   else if (r === "devices") renderDevices();

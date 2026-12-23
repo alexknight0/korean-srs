@@ -39,6 +39,20 @@ header { display: flex; align-items: center; gap: 0.4rem; flex: none; padding: c
 .home-today div { padding: 0.6rem; border: 1px solid var(--line); border-radius: 0.7rem; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .home-today b { font-size: 1.3rem; }
 .home-today span { font-size: 0.8rem; color: var(--muted); }
+.word-group { margin-bottom: 0.4rem; }
+.words { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.word-row { border: 1px solid var(--line); border-radius: 0.7rem; background: var(--tag-bg); overflow: hidden; }
+.word-main { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 0.55rem 0.75rem; border: 0; border-radius: 0; background: transparent; text-align: left; }
+.word-top { display: flex; align-items: baseline; gap: 0.5rem; width: 100%; }
+.word-lemma { font-size: 1.15rem; font-weight: 600; }
+.word-en { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.word-n { flex: none; font-size: 0.75rem; color: var(--muted); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0 0.4rem; }
+.word-cards { display: flex; flex-wrap: wrap; gap: 0.15rem 0.9rem; font-size: 0.85rem; }
+.word-card-chip b { color: var(--muted); }
+.word-eta { font-size: 0.8rem; }
+.word-issue { font-size: 0.8rem; color: var(--warn); }
+.word-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0.5rem 0.75rem 0.65rem; border-top: 1px solid var(--line); }
+.word-actions[hidden] { display: none; }
 .home-links { display: flex; gap: 8px; }
 .home-links .btn { flex: 1; text-align: center; padding: 0.6rem; border: 1px solid var(--line); border-radius: 0.6rem; color: var(--fg); text-decoration: none; background: var(--tag-bg); }
 .home-links .btn:hover { border-color: var(--muted); }

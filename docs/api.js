@@ -67,6 +67,9 @@ export const getSettings = () => request("/settings");
 export const putSettings = (settings) => request("/settings", { method: "PUT", body: settings });
 export const getStats = () => request("/stats");
 export const getOverview = () => request("/overview");
+export const getWords = () => request("/words");
+/** Moves a word to the front of the new-card queue. Resolves {lemma, priority}. */
+export const wordFront = (lemma) => request(`/words/${q(lemma)}/front`, { method: "POST" });
 export const createDevice = (label) => request("/devices", { method: "POST", body: { label } });
 export const listDevices = () => request("/devices");
 export const revokeDevice = (id) => request(`/devices/${q(id)}`, { method: "DELETE" });

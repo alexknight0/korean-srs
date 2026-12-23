@@ -513,6 +513,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     ctx.close()
 
     test_word_popup(browser, base, info, admin, errors)
+    test_words_page(browser, base, info, admin, errors)
     test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
@@ -541,6 +542,132 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
     bad = [e for e in errors if "Failed to load resource" not in e and "net::ERR" not in e]
     check(not bad, f"no page errors {bad[:3]}")
+
+
+def fake_word(lemma, english, cards=(), servable=3, issue=None, pos=None, eta=None, eta_day=None, state="active", reason=None):
+    return {"lemma": lemma, "english": english, "in_malmun": state is not None, "vocab_status": "learning", "state": state, "reason": reason, "priority": 0,
+            "cards": [{"kind": k, "state": st, "due": due, "reps": 1, "lapses": 0} for k, st, due in cards],
+            "sentences": {"servable": servable, "with_audio": servable, "without_audio": 0, "bad": 0}, "issue": issue,
+            "queue_position": pos, "eta_day": eta_day, "eta_days": eta}
+
+
+def test_words_page(browser, base, info, admin, errors):
+    """The Words page: groups, rows, offline copy (answered by routes), then move to front / suspend / unsuspend against the local Worker."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    now = int(time.time() * 1000)
+    fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
+            "counts": {"studying": 2, "next": 2, "waiting": 2, "problems": 3, "learning_in_vocab": 9},
+            "studying": [fake_word("삽", "shovel", [("spelling", 2, now + 3 * 86400e3), ("listening", 1, now - 1000)], servable=14),
+                         fake_word("파다", "to dig", [("spelling", 3, now + 20 * 60e3), ("listening", 0, None)], servable=2, issue="few_sentences")],
+            "next": [fake_word("고르다", "to choose, pick", [("spelling", 0, None), ("listening", 0, None)], pos=1, eta=0, eta_day="2026-12-24"),
+                     fake_word("사과", "apple", [("spelling", 0, None), ("listening", 0, None)], pos=9, eta=1, eta_day="2026-12-25")],
+            "waiting": [fake_word("배", "pear", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="no_sentences", pos=14, eta=3, eta_day="2026-12-27"),
+                        fake_word("달", "", state=None, servable=0, issue="no_cards")],
+            "problems": [fake_word("별", "star", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="sentences_failed", pos=15, eta=3, eta_day="2026-12-27"),
+                         fake_word("책상", "desk", [("spelling", 0, None), ("listening", 0, None)], servable=1, issue="few_sentences", pos=16, eta=3, eta_day="2026-12-27"),
+                         fake_word("의자", "chair", [("spelling", 2, now + 86400e3), ("listening", 2, now + 86400e3)], state="suspended", reason="ignored", issue="suspended")]}
+    cors = {"Access-Control-Allow-Origin": "*"}
+    for label, vp, scheme in (("phone", {"width": 390, "height": 844}, "dark"), ("desktop", {"width": 1280, "height": 800}, "dark"), ("phone-light", {"width": 390, "height": 844}, "light")):
+        ctx = new_context(browser, base, info, viewport=vp)
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        page.goto(base + "#home")
+        page.wait_for_selector("#home-modes .mode-row")
+        check(page.locator('#screen-home a[href="#words"]').count() == 1, f"home links to Words ({label})")
+        page.route("**/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers=cors))
+        page.click('#screen-home a[href="#words"]')
+        try: page.wait_for_selector("#words-studying", timeout=8000)
+        except Exception: print(page.inner_text("#screen-words"), page.url, errors); raise
+        titles = page.eval_on_selector_all("#screen-words h3", "es => es.map(e => e.textContent)")
+        check(titles == ["Studying now (2)", "Up next (2)", "Waiting for sentences (2)", "Problems (3)"], f"Words page has the four sections {titles}")
+        check("9 learning" in page.inner_text("#words-summary") and "4 new cards left" in page.inner_text("#words-summary"), "Words summary line")
+        row = page.locator('.word-row[data-lemma="삽"]')
+        txt = row.inner_text()
+        check("shovel" in txt and "14 sent." in txt and "Review" in txt and "due in 3 d" in txt and "Learning" in txt and "due now" in txt, f"studying row shows sentences, card states and due: {txt!r}")
+        check(row.locator('[data-kind="spelling"] .c-review').count() == 1 and row.locator('[data-kind="listening"] .c-learn').count() == 1, "card states use the Anki colours")
+        check("Relearning" in page.inner_text('.word-row[data-lemma="파다"]') and "Only 2 sentences" in page.inner_text('.word-row[data-lemma="파다"]')
+              and "due in 20 min" in page.inner_text('.word-row[data-lemma="파다"]'), "relearning card and few-sentences badge")
+        check("#1 · about today" in page.inner_text('.word-row[data-lemma="고르다"]') and "#9 · about tomorrow" in page.inner_text('.word-row[data-lemma="사과"]')
+              and "#14 · about Sun, 27 Dec" in page.inner_text('.word-row[data-lemma="배"]'), "up next rows show place and day")
+        check("Not in Malmun yet" in page.inner_text('.word-row[data-lemma="달"]') and "Sentences failed" in page.inner_text('.word-row[data-lemma="별"]')
+              and "Suspended (ignored)" in page.inner_text('.word-row[data-lemma="의자"]'), "waiting and problem rows show their issue")
+        check(page.is_hidden('.word-row[data-lemma="고르다"] .word-actions'), "actions are hidden until a row is tapped")
+        page.click('.word-row[data-lemma="고르다"] .word-main')
+        check(page.is_visible('.word-row[data-lemma="고르다"] .word-front') and page.is_visible('.word-row[data-lemma="고르다"] .word-suspend'), "tapping an up-next row shows Move to front and Suspend")
+        page.click('.word-row[data-lemma="삽"] .word-main')
+        check(page.locator('.word-row[data-lemma="삽"] .word-front').count() == 0 and page.is_visible('.word-row[data-lemma="삽"] .word-suspend'), "a started word has Suspend but no Move to front")
+        page.click('.word-row[data-lemma="의자"] .word-main')
+        check(page.is_visible('.word-row[data-lemma="의자"] .word-unsuspend') and page.locator('.word-row[data-lemma="의자"] .word-suspend').count() == 0, "a suspended word has Unsuspend")
+        page.click('.word-row[data-lemma="달"] .word-main')
+        check(page.locator('.word-row[data-lemma="달"] button.word-front, .word-row[data-lemma="달"] button.word-suspend').count() == 0, "a word without cards has no actions")
+        page.screenshot(path=f"{shots}/words-web-{label}-top.png")
+        page.set_viewport_size({"width": vp["width"], "height": 1900})  # the page scrolls inside the window: make it tall to see all rows
+        page.screenshot(path=f"{shots}/words-web-{label}.png")
+        page.set_viewport_size(vp)
+        if label == "phone":
+            dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth})")
+            check(page.evaluate("document.getElementById('screen-words').scrollWidth <= innerWidth"), f"Words page does not scroll sideways {dims}")
+            # offline: the last copy with a note
+            page.route("**/words", lambda r: r.abort())
+            page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")
+            page.click('#screen-home a[href="#words"]')
+            page.wait_for_selector("#words-note")
+            check("last copy" in page.inner_text("#words-note") and page.locator(".word-row").count() == 9, "offline shows the last copy with a note")
+            page.screenshot(path=f"{shots}/words-web-offline.png")
+        ctx.close()
+    # offline with no saved copy
+    ctx = new_context(browser, base, info)
+    page = ctx.new_page()
+    page.route("**/words", lambda r: r.abort())
+    page.goto(base + "#words")
+    page.wait_for_selector("#words-note")
+    check("needs a connection" in page.inner_text("#words-note"), "offline without a copy says the list needs a connection")
+    ctx.close()
+
+    # ---- the real local Worker: suspend, unsuspend, move to front
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    posts, batches = [], []
+    page.on("request", lambda r: (posts.append(r.method + " /" + urllib.parse.unquote(r.url.split("/", 3)[3])) if r.method == "POST" and "/words/" in r.url else None))
+    page.on("request", lambda r: batches.append(r.url) if "/sync/batch" in r.url else None)
+    page.goto(base + "#words")
+    page.wait_for_selector(".word-row")
+    real = admin("/words")
+    check(page.locator(".word-row").count() == sum(len(real[k]) for k in ("studying", "next", "waiting", "problems")), "the page lists every word the server returns")
+    victim = next(w for w in real["studying"] if w["state"] == "active")["lemma"]
+    n = len(batches)
+    page.click(f'.word-row[data-lemma="{victim}"] .word-main')
+    page.click(f'.word-row[data-lemma="{victim}"] .word-suspend')
+    page.wait_for_selector(f'#words-problems .word-row[data-lemma="{victim}"]')
+    check(f"POST /words/{victim}/suspend" in posts and "Suspended" in page.inner_text(f'.word-row[data-lemma="{victim}"]'), "Suspend moves the word to Problems")
+    check(len(batches) > n, "the batch is refreshed after suspending")
+    page.screenshot(path=f"{shots}/words-web-suspended.png")
+    page.click(f'.word-row[data-lemma="{victim}"] .word-main')
+    page.click(f'.word-row[data-lemma="{victim}"] .word-unsuspend')
+    page.wait_for_selector(f'#words-studying .word-row[data-lemma="{victim}"]')
+    check(f"POST /words/{victim}/unsuspend" in posts, "Unsuspend moves the word back")
+    cand = next((w for k in ("next", "waiting", "problems") for w in real[k] if w["in_malmun"] and w["state"] != "suspended" and all(c["state"] == 0 for c in w["cards"]) and w["queue_position"]), None)
+    check(cand is not None, "the local Worker has a word that can move to the front")
+    if cand:
+        lemma = cand["lemma"]
+        n = len(batches)
+        page.click(f'.word-row[data-lemma="{lemma}"] .word-main')
+        page.click(f'.word-row[data-lemma="{lemma}"] .word-front')
+        page.wait_for_selector(f'.word-row[data-lemma="{lemma}"]:not(.open)', timeout=15000)  # the list was drawn again
+        page.wait_for_function("(l) => document.querySelector('.word-row[data-lemma=\"' + l + '\"] .word-eta')?.textContent.startsWith('#1 ')", arg=lemma, timeout=15000)
+        check(f"POST /words/{lemma}/front" in posts and len(batches) > n, "Move to front posts and refreshes the batch")
+        after = admin("/words")
+        check(next(w for k in ("next", "waiting", "problems") for w in after[k] if w["lemma"] == lemma)["queue_position"] == 1, "the server now has it first in the queue")
+    # actions need a connection
+    page.click(f'.word-row[data-lemma="{victim}"] .word-main')
+    page.route("**/words/**", lambda r: r.abort())
+    page.click(f'.word-row[data-lemma="{victim}"] .word-suspend')
+    page.wait_for_function("document.getElementById('toast').textContent.includes('online')", timeout=5000)
+    check(True, "an action while offline says you need to be online")
+    ctx.close()
 
 
 POPUP_KO = "책을 고르다 달이 별 의자요"
