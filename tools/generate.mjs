@@ -4,6 +4,7 @@
 //
 //   node generate.mjs --words 삽,숯 [--per-word 12] [--dry-run]
 //   node generate.mjs --all-learning [--max-words 5] [--skip-failed]
+//   node generate.mjs --dry-run --adhoc-variant 사과=apology   (real Gemini trial of a variant, writes nothing)
 //
 // Reads the vocab API only through the Worker (GET /admin/vocab-snapshot); nothing here writes to the vocab API.
 // Idempotent: sentence ids come from lemma+text, and only words below the target are topped up.
@@ -13,7 +14,8 @@ import { parseArgs } from 'node:util';
 import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany, mergePhrase } from './kiwi-check.mjs';
 import { openDict } from './dict.mjs';
 import { buildWords } from './segments.mjs';
-import { generate } from './gemini.mjs';
+import { generate, verifySenses } from './gemini.mjs';
+import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget } from './senses.mjs';
 import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 import { workerToken } from './env.mjs';
@@ -32,6 +34,7 @@ const { values: opt } = parseArgs({
     'max-words': { type: 'string' },
     'skip-failed': { type: 'boolean', default: false },
     'dry-run': { type: 'boolean', default: false },
+    'adhoc-variant': { type: 'string' }, // base=gloss: a variant that is not in Malmun, dry run only
     voices: { type: 'string', default: DEFAULT_VOICE },
     'known-sample': { type: 'string', default: '3000' }, // how many known words the prompt offers (a small number forces rejects, to see the retry rounds)
   },
@@ -58,13 +61,19 @@ const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { co
 const normKo = (s) => s.replace(/[\s.,!?'"~…]/g, '');
 const sentenceId = (lemma, ko) => 'g' + crypto.createHash('sha1').update(lemma + '\n' + ko).digest('hex').slice(0, 20);
 
-const [snapshot, pool] = await Promise.all([getJson('/admin/vocab-snapshot'), getJson('/admin/pool')]);
+if (opt['adhoc-variant'] && (!opt['dry-run'] || !/^[^=#]+=.+$/.test(opt['adhoc-variant']))) { console.error('--adhoc-variant base=gloss needs --dry-run'); process.exit(2); }
+const [snapshot, pool] = await Promise.all([getJson('/admin/vocab-snapshot'), opt['adhoc-variant'] ? { words: [] } : getJson('/admin/pool')]);
 const known = new Set(snapshot.known);
 const ignored = new Set(snapshot.ignored);
 info(`vocab: ${known.size} known (effective), ${snapshot.learning.length} learning, ${ignored.size} ignored; pool has ${pool.words.length} words`);
 
+let dict = null;
 let todo;
-if (opt.words) {
+if (opt['adhoc-variant']) {
+  const [b, g] = opt['adhoc-variant'].split('=');
+  const d = (await (dict ??= openDict()).meanings(b)).find((m) => m.g === g)?.d?.[0];
+  todo = [{ lemma: `${b}#adhoc`, base: b, sense: 'adhoc', sense_gloss: g, sense_detail: d ?? null, english: g, status: 'learning', unseen: 0, valid: 0, sense_counts: {} }];
+} else if (opt.words) {
   const want = opt.words.split(',').map((w) => w.trim()).filter(Boolean);
   todo = want.map((l) => pool.words.find((w) => w.lemma === l) || (() => { throw new Error(`${l} is not a word in Malmun (import it first)`); })());
 } else if (opt['all-learning']) {
@@ -90,7 +99,6 @@ if (report && queue.length) {
 // Why a word failed, for the page: a short reason without vocabulary text.
 const failReason = (err) => `${/^TTS/.test(String(err?.message)) ? 'TTS' : 'Gemini'} error ${statusOf(err) ?? 'unknown'}`;
 
-let dict = null;
 const summary = [];
 let wordNo = 0;
 let uploadedTotal = 0;
@@ -102,10 +110,24 @@ for (const w of todo) {
   try {
   stage(w.lemma, 'sentences', 0, need);
 
+  // A variant (사과#kr15830.1) is a separate meaning of a base word: Kiwi, the judge and the popup work on the base word.
+  const base = w.base ?? w.lemma;
+  const isVariant = Boolean(w.base);
+  const spread = !isVariant && Array.isArray(w.senses) && w.senses.length >= 2 ? w.senses : null; // a dictionary word with several common senses (plan D3)
+  let senseList = null, ownHanja = [];
+  if (isVariant) {
+    const baseMeanings = await (dict ??= openDict()).meanings(base);
+    senseList = variantSenseList({ gloss: w.sense_gloss, detail: w.sense_detail }, baseMeanings);
+    const h = baseMeanings.find((m) => m.g === w.sense_gloss)?.h;
+    if (h) ownHanja = await dict.hanjaOf([h], base);
+    say(`   variant of ${base}: sense 1 = ${w.sense_gloss}; others: ${senseList.slice(1).map((s) => s.g).join(' | ')}`);
+  } else if (spread) say(`   spread over: ${spread.map((s) => `${s.g} (${w.sense_counts?.[s.g] ?? 0} so far)`).join(' | ')}`);
+  const quota = spread ? assignSenses(spread, w.sense_counts ?? {}, need) : null;
+
   // A phrase (자체 휴강): Kiwi's reading of its parts, merged back into the phrase in every sentence below.
-  const parts = /\s/.test(w.lemma) ? (await lemmasOfMany([w.lemma]))[0] : null;
+  const parts = /\s/.test(base) ? (await lemmasOfMany([base]))[0] : null;
   if (parts) say(`   phrase parts (Kiwi): ${parts.join(' + ')}`);
-  const knownSample = shuffle([...known].filter((l) => l !== w.lemma && !/\s/.test(l))).slice(0, Math.min(parseInt(opt['known-sample'], 10) || 3000, 3000));
+  const knownSample = shuffle([...known].filter((l) => l !== base && !/\s/.test(l))).slice(0, Math.min(parseInt(opt['known-sample'], 10) || 3000, 3000));
   const accepted = []; // { ko, en, lemmas, extra, verdict }
   const seenKo = new Set();
   let feedback = [];
@@ -115,10 +137,20 @@ for (const w of todo) {
 
   for (let round = 1; round <= MAX_ROUNDS && accepted.length < need; round++) {
     const ask = Math.min(need - accepted.length + 3, MAX_POOL);
-    const cands = await generate(w.lemma, w.english, knownSample, ask, accepted.map((a) => a.ko), lockedExtra, feedback);
-    const lemmaLists = (await lemmasOfMany(cands.map((c) => c.ko))).map((l) => mergePhrase(l, w.lemma, parts));
+    const got = {};
+    for (const a of accepted) if (a.sense) got[a.sense] = (got[a.sense] ?? 0) + 1;
+    const wants = spread ? assignSenses(spread, Object.fromEntries(spread.map((s) => [s.g, (w.sense_counts?.[s.g] ?? 0) + (got[s.g] ?? 0)])), ask) : null;
+    const sensing = isVariant ? { senses: senseList, variant: true } : spread ? { senses: spread, wants } : {};
+    const cands = await generate(base, isVariant ? w.sense_gloss : w.english, knownSample, ask, accepted.map((a) => a.ko), lockedExtra, feedback, sensing);
+    // Variant: the independent sense check, one request for the round's candidates that report the variant's sense (plan D4).
+    const verified = cands.map(() => 0);
+    if (isVariant) {
+      const idx = cands.map((c, i) => (c.sense === 1 ? i : -1)).filter((i) => i >= 0);
+      (await verifySenses(base, senseList, idx.map((i) => cands[i].ko))).forEach((v, k) => { verified[idx[k]] = v; });
+    }
+    const lemmaLists = (await lemmasOfMany(cands.map((c) => c.ko))).map((l) => mergePhrase(l, base, parts));
     // Second reading with the reported form of the target cut out, for words Kiwi does not know (see kiwi-check.mjs).
-    const cuts = cands.map((c) => cutForm(c.ko, c.form, w.lemma));
+    const cuts = cands.map((c) => cutForm(c.ko, c.form, base));
     const cutLists = await lemmasOfMany(cuts.map((t) => t ?? ''));
     const disallowedNow = new Set();
     info(`-- round ${round}: asked ${ask}, got ${cands.length}`);
@@ -128,25 +160,33 @@ for (const w of todo) {
       if (seenKo.has(key)) verdict = { ok: false, lemmas: lemmaLists[i], disallowed: [], reason: 'duplicate' };
       else {
         const extras = c.extra && (!lockedExtra || lockedExtra === c.extra) ? [c.extra] : [];
-        verdict = judgeWithForm(lemmaLists[i], cuts[i] ? cutLists[i] : null, { target: w.lemma, known, ignored, extras });
+        verdict = judgeWithForm(lemmaLists[i], cuts[i] ? cutLists[i] : null, { target: base, known, ignored, extras });
         if (verdict.ok && c.extra && !verdict.extra && !extras.length) verdict = { ...verdict, ok: false, reason: `second extra word ${c.extra}` };
         if (verdict.ok && c.ko.length > 120) verdict = { ...verdict, ok: false, reason: 'too long' };
+        const gate = verdict.ok && isVariant ? variantGate(c.sense, verified[i]) : null;
+        if (gate) verdict = { ...verdict, ok: false, reason: `wrong sense: ${gate}` };
+        if (verdict.ok && spread && round < MAX_ROUNDS) { // (the last round takes any sense, to fill the batch)
+          const k = spread.findIndex((s) => s.g === reportedGloss(spread, c.sense));
+          if (k >= 0 && (got[spread[k].g] ?? 0) >= quota[k]) verdict = { ...verdict, ok: false, reason: 'sense already has its share' };
+        }
       }
       seenKo.add(key);
       if (verdict.ok && accepted.length < need) {
-        accepted.push({ ko: c.ko, en: c.en, form: c.form, lemmas: verdict.lemmas, extra: verdict.extra });
+        const sense = isVariant ? w.sense_gloss : spread ? reportedGloss(spread, c.sense) : null;
+        if (sense && !isVariant) got[sense] = (got[sense] ?? 0) + 1;
+        accepted.push({ ko: c.ko, en: c.en, form: c.form, lemmas: verdict.lemmas, extra: verdict.extra, ...(sense ? { sense } : {}) });
         if (verdict.extra) lockedExtra = verdict.extra;
       } else if (verdict.ok) verdict = { ...verdict, ok: false, reason: 'valid but surplus (pool is full)' };
-      if (verdict.lemmas.includes(w.lemma) || verdict.viaForm) everFoundTarget = true;
+      if (verdict.lemmas.includes(base) || verdict.viaForm) everFoundTarget = true;
       verdict.disallowed.forEach((d) => disallowedNow.add(d));
-      say(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${c.extra ? ` [extra ${c.extra}]` : ''}${verdict.viaForm ? ` [target form ${c.form}]` : ''}`);
+      say(`${verdict.ok ? '  OK  ' : ' REJECT'} ${c.ko} | ${c.en}${senseList || spread ? ` [sense ${c.sense ?? '?'}${isVariant ? `, check ${verified[i]}` : ''}]` : ''}${c.extra ? ` [extra ${c.extra}]` : ''}${verdict.viaForm ? ` [target form ${c.form}]` : ''}`);
       say(`         lemmas: ${verdict.lemmas.join(' ')}${verdict.ok ? '' : `  <- ${verdict.reason}`}`);
     });
     feedback = [...disallowedNow];
     stage(w.lemma, 'sentences', accepted.length, need);
     if (isQuiet()) info(`word ${wordNo}/${queue.length}: sentences ${accepted.length}/${need}`);
     if (round === 1 && !everFoundTarget && cands.length >= 3) {
-      say(`!! Kiwi never reads ${w.lemma} as a lemma of these sentences; giving up on this word`);
+      say(`!! Kiwi never reads ${base} as a lemma of these sentences; giving up on this word`);
       if (isQuiet()) info('!! Kiwi never reads the target word; giving up on this word');
       stage(w.lemma, 'failed', null, null, 'Kiwi never reads the word');
       kiwiGaveUp = true;
@@ -161,7 +201,8 @@ for (const w of todo) {
     dict ??= openDict();
     const segLists = await segmentsOfMany(accepted.map((a) => a.ko));
     for (const [i, a] of accepted.entries()) {
-      a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: w.lemma, form: a.form, targetEnglish: w.english, dict, parts })).words;
+      a.words = (await buildWords({ text: a.ko, segments: segLists[i], target: base, form: a.form, targetEnglish: isVariant ? w.sense_gloss : w.english, dict, parts })).words;
+      if (isVariant) renameTarget(a.words, base, w.lemma, w.sense_gloss, w.sense_detail, ownHanja);
       say(`   words: ${a.ko}`);
       say(`     segs  ${a.words.segs.map(([x, y, l]) => `${a.ko.slice(x, y)}→${l}`).join('  ')}`);
       for (const [l, g] of Object.entries(a.words.glosses)) say(`     ${l}: ${g.en || '(no gloss)'}${g.hanja ? `  [${g.hanja.map((h) => h.sp).join(' / ')}]` : ''}`);
@@ -173,7 +214,7 @@ for (const w of todo) {
     for (const [i, a] of accepted.entries()) {
       const voice = voices[i % voices.length];
       stage(w.lemma, 'audio', i, accepted.length);
-      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
+      rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.sense ? { sense: a.sense } : {}), ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
     }
     stage(w.lemma, 'uploading');
     await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });

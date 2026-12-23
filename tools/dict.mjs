@@ -13,6 +13,7 @@ export const DICT_URL = 'https://alexknight0.github.io/korean-dict/data/';
 const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
 const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 400, MAX_MEANING_SPELLINGS = 4;
 export { MAX_MEANING_SPELLINGS };
+export const MAX_SPREAD_SENSES = 4;
 const HAN = /\p{Script=Han}/u;
 const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;
 
@@ -108,5 +109,20 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
     }
     return out;
   }
-  return { lookup, gloss, hanja, hanjaOf, meanings, posForTag: (tag) => lib.posForTag(tag) };
+  /** The senses a dictionary-derived word spreads its sentences over (plan D3): the rows of lib.meaningList that have a
+   *  real English gloss (not the description fallback), one per gloss, dictionary order (commoner homonyms first), at
+   *  most MAX_SPREAD_SENSES. Fewer than 2 -> [] (a single-sense word is not spread). -> [{ g, d? }] */
+  async function spreadSenses(lemma) {
+    const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+    const out = [];
+    for (const r of lib.meaningList(await lookup(lemma), { word: lemma })) {
+      if (!r.gloss) continue;
+      const g = cut(r.gloss, MAX_GLOSS);
+      if (out.some((o) => o.g === g)) continue;
+      out.push({ g, ...(r.defs[0] ? { d: cut(r.defs[0], 300) } : {}) });
+      if (out.length >= MAX_SPREAD_SENSES) break;
+    }
+    return out.length >= 2 ? out : [];
+  }
+  return { lookup, gloss, hanja, hanjaOf, meanings, spreadSenses, posForTag: (tag) => lib.posForTag(tag) };
 }

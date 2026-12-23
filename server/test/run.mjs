@@ -2,6 +2,7 @@
 // over HTTP. A fake Google serves the public keys (so Firebase tokens can be signed here) and a FAKE vocab
 // API (node:http) stands in for the real one: it records every call, and nothing here ever reaches the
 // real vocab API. Instance A has VOCAB_WRITE=on, instance B has it off. Usage: node test/run.mjs
+import { variantWords } from "../../tools/senses.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as netServer } from "node:net";
@@ -1027,6 +1028,14 @@ async function main() {
     && r.data.variants.length === 2 && r.data.variants[0].key.startsWith("사과#") && r.data.variants.some((v) => v.key === VK && v.base === "사과" && v.sense === "kr15830.1" && v.gloss === "apology" && v.detail === "to say sorry" && v.status === "learning" && v.custom === false),
   JSON.stringify(r.data));
 
+  // The tools' own step (tools/senses.mjs variantWords, as sync-learning.mjs uses it) turns the snapshot's learning variants into words.
+  const fromTools = variantWords(r.data.variants, new Set(), "t");
+  r = await SV.call("POST", "/admin/words", { body: { words: fromTools } });
+  check("variants e2e: the snapshot's learning variants (made by tools/senses.mjs) are accepted as words", r.status === 200 && r.data.words === 2 && fromTools.every((w) => w.lemma === `${w.base}#${w.sense}` && w.english === w.sense_gloss), JSON.stringify(fromTools));
+  r = await SV.call("GET", "/sync/batch?kind=spelling&limit=50");
+  check("variants e2e: each tool-made variant has its own spelling card (English = gloss, answer = base lemma)",
+    r.data.cards.find((c) => c.id === `${VK}:spelling`)?.prompt.english === "apology" && r.data.cards.find((c) => c.id === `${VK}:spelling`).prompt.ko === "사과"
+    && r.data.cards.find((c) => c.id === `${VK2}:spelling`)?.prompt.english === "apple (fruit)", JSON.stringify(r.data.cards.map((c) => c.id)));
   check("variants: an ordinary lemma with # is 400", (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과#x", english: "x" }] } })).status === 400);
   const variantWord = (lemma, extra) => ({ lemma, english: "apology", base: "사과", sense: "kr15830.1", sense_gloss: "apology", ...extra });
   check("variants: a variant whose lemma is not base#sense is 400", (await SV.call("POST", "/admin/words", { body: { words: [variantWord("사과#other")] } })).status === 400);

@@ -10,13 +10,16 @@
 // Newest marks first, at most --max new words a run (sentence generation costs a little). English prompt: the
 // note you gave the word in the vocab API (korean-dict asks for one when you add a word it doesn't have), else the
 // dictionary's meaning (tools/dict.mjs), else a short one from Gemini (phrases such as 자체 휴강). Hanja origin lines
-// as on the Anki cards when the word has one clear hanja spelling. Reads the vocab API through Malmun's Worker
+// as on the Anki cards when the word has one clear hanja spelling. Learning variants (one meaning of a word that
+// is studied as a word of its own, vocab API /variants, key 사과#kr15830.1) become Malmun words with the meaning as
+// the English prompt; a dictionary word with several common senses is "spread" over them (words.senses, plan D3). Reads the vocab API through Malmun's Worker
 // (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { openDict } from './dict.mjs';
+import { variantWords, joinedEnglish, sensesFor } from './senses.mjs';
 import { englishFor } from './gemini.mjs';
 import { workerToken, vocabToken } from './env.mjs';
 import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet.mjs';
@@ -32,6 +35,8 @@ const max = Math.max(0, parseInt(opt.max ?? '20', 10) || 0);
 const backOff = !!process.env.GITHUB_ACTIONS;
 const wants = (w) => w.status === 'learning' && w.unseen < PER_WORD && !(backOff && w.failed);
 const PER_WORD = 15;
+// A word in Malmun that was never checked for senses (the pool says senses null); variants and '#' keys have none.
+const needsUpgrade = (w) => w.senses === null && !w.base && !w.lemma.includes('#') && !w.lemma.includes(':');
 
 async function call(url, tok, init = {}) {
   for (let attempt = 0; ; attempt++) {
@@ -53,7 +58,8 @@ info(new Date().toISOString(), 'sync-learning');
 const [snap, pool] = await Promise.all([call(`${BASE}/admin/vocab-snapshot`, token), call(`${BASE}/admin/pool`, token)]);
 if (opt.check) {
   const inM = new Set(pool.words.map((w) => w.lemma));
-  const newWords = snap.learning.some((l) => !inM.has(l) && !l.includes(':') && l.length <= 100);
+  const newWords = snap.learning.some((l) => !inM.has(l) && !l.includes(':') && !l.includes('#') && l.length <= 100)
+    || variantWords(snap.variants, inM).length > 0;
   const work = max > 0 && (newWords || pool.words.some(wants)) ? 'yes' : 'no';
   info(`work=${work}`);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `work=${work}\n`);
@@ -73,17 +79,24 @@ for (let since = '', page = 0; page < 50; page++) {
   if (!d.more || !(d.words || []).length) break;
   since = d.cursor;
 }
-const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && l.length <= 100)
+const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && !l.includes('#') && l.length <= 100)
   .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0));
 // Learning words already in Malmun with fewer than PER_WORD unseen sentences (generate.mjs tops them up).
 const needSentences = pool.words.filter(wants).length;
-info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, taking up to ${max}`);
+const newVariants = variantWords(snap.variants, inMalmun);
+info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, learning variants not in Malmun ${newVariants.length}, taking up to ${max}`);
 // Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
-if (!opt['dry-run'] && (max === 0 || !todo.length) && !needSentences) { info('no new words'); return; }
+if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !pool.words.some(needsUpgrade)) { info('no new words'); return; }
 
-if (!opt['dry-run']) await startRun({ planned: Math.min(todo.length, max) + needSentences });
+if (!opt['dry-run']) await startRun({ planned: Math.min(todo.length + newVariants.length, max) + needSentences });
 let dict = null;
 const words = [];
+// Variants first: choosing a meaning to learn separately is an explicit act.
+for (const v of newVariants) {
+  if (words.length >= max) break;
+  words.push(v);
+  say(`  ${v.lemma} | ${v.english} [variant]`);
+}
 for (const lemma of todo) {
   if (words.length >= max) break;
   dict ??= openDict();
@@ -100,8 +113,27 @@ for (const lemma of todo) {
   const hs = via === 'dictionary' ? await dict.hanja(lemma) : [];
   const h = hs.length === 1 ? hs[0] : null; // several homonyms: the hanja may not be the meaning meant
   const origin = h ? h.ch.map(([c, r, m]) => `${r} (${c}): ${m.split(/[;,]/)[0].trim().replace(/^./, (x) => x.toUpperCase())}`).join('\n') : null;
-  words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning' });
-  say(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
+  // A dictionary word with several common senses is spread over them: its English prompt lists them (plan D3).
+  const senses = await sensesFor(via, lemma, dict);
+  if (senses.length) english = joinedEnglish(senses);
+  words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning', senses });
+  say(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}${senses.length ? `, ${senses.length} senses` : ''}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
+}
+// One-off: words already in Malmun that were never checked for senses (senses null). A word whose English is exactly
+// the dictionary's (made by this tool, no note) and that has several common senses gets them and the joined English;
+// every other word (note, phrase, Gemini or Anki English) is marked "no senses" ([]) and keeps its English.
+const upgrades = [];
+for (const w of pool.words.filter(needsUpgrade)) {
+  if (opt['dry-run'] || upgrades.length >= 200) break;
+  dict ??= openDict();
+  const own = !noteOf.has(w.lemma) && !/\s/.test(w.lemma) && w.english === await dict.gloss(w.lemma);
+  const senses = own ? await dict.spreadSenses(w.lemma) : [];
+  upgrades.push({ lemma: w.lemma, english: senses.length ? joinedEnglish(senses) : w.english, senses });
+  if (senses.length) say(`  ${w.lemma}: now spread over ${senses.map((s) => s.g).join(' | ')}`);
+}
+if (upgrades.length) {
+  await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words: upgrades }) });
+  info(`checked ${upgrades.length} existing words for senses, ${upgrades.filter((u) => u.senses.length).length} spread`);
 }
 if (opt['dry-run']) { info(`dry run: ${words.length} would be added`); return; }
 if (words.length) {
