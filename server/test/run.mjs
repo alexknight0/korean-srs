@@ -666,6 +666,15 @@ async function main() {
   r = await chat(first, { token: devTok });
   check("chat: a device token may ask", r.status === 200 && sse(r.buf.toString()).at(-1).done === true);
   check("chat: no token is 401", (await chat(first, { token: null })).status === 401);
+  // The website: Firebase ID token from the page's origin; the streamed answer carries the CORS headers, and the preflight allows it.
+  const site = { "Origin": "https://alexknight0.github.io" };
+  r = await chat(first, { token: firebaseToken(), headers: site });
+  check("chat: the website (Firebase token, its origin) may ask, with CORS on the stream", r.status === 200 && r.headers.get("access-control-allow-origin") === site.Origin &&
+    r.headers.get("content-type").startsWith("text/event-stream") && sse(r.buf.toString()).at(-1).done === true);
+  r = await A.call("OPTIONS", "/chat", { token: null, headers: { ...site, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type" } });
+  check("chat: the preflight allows POST with Authorization", r.status === 204 && r.headers.get("access-control-allow-origin") === site.Origin &&
+    /authorization/i.test(r.headers.get("access-control-allow-headers")) && /POST/.test(r.headers.get("access-control-allow-methods")), `${r.status}`);
+  check("chat: another email's Firebase token is 403", (await chat(first, { token: firebaseToken({ email: "x@example.com" }), headers: site })).status === 403);
 
   // ---------- real vocab API is never contacted ----------
   check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));

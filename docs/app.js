@@ -5,6 +5,7 @@ import { VERSION } from "./version.js";
 import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
+import { renderMarkdown, chatTurns, readChatStream } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
 /** Tiny DOM builder; null/undefined/false children are skipped (never rendered as the text "null"). */
@@ -135,6 +136,7 @@ function updateCounts() {
 }
 
 function showCurrent() {
+  closeChat();
   stopAudio();
   R.card = off.nextCard();
   if (R.card) R.emptyChecked = false;
@@ -323,7 +325,7 @@ function koBig(p) {
     if (a < at) continue; // overlapping span: ignore
     if (a > at) box.append(p.ko.slice(at, a));
     const w = p.words[lemma];
-    box.append(el("span", { class: w ? `w w-${w.state}` : "", "data-lemma": w ? lemma : null, text: p.ko.slice(a, b) }));
+    box.append(el("span", { class: w ? `w w-${w.state}` : "", "data-lemma": w ? lemma : null, "data-start": w ? a : null, "data-end": w ? b : null, text: p.ko.slice(a, b) }));
     at = b;
   }
   if (at < p.ko.length) box.append(p.ko.slice(at));
@@ -420,6 +422,7 @@ function renderPopup() {
     // The pressed Known / Learning / Unknown button already says the state; only probably known and ignored have none.
     info.state === "probable" || info.state === "ignored" ? el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }) : null,
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
+    R.card.prompt.sentenceId ? el("button", { type: "button", class: "wc-ask", disabled: online ? null : true, onclick: () => openChat(popup.anchor) }, "✦ Ask AI") : null,
     online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
   ].filter(Boolean);
@@ -489,6 +492,154 @@ document.addEventListener("click", (e) => {
 window.addEventListener("resize", positionPopup);
 window.addEventListener("online", renderPopup);
 window.addEventListener("offline", renderPopup);
+
+// ------------------------------------------------------------------ Ask AI (a streamed Gemini chat about a word of the sentence)
+// Like Android's ChatSheet: the sentence with the word marked stays on top, the answer streams in below (Markdown as
+// DOM nodes, never innerHTML), follow-ups go in the box at the bottom. Chats are kept per word so reopening shows them again.
+const convs = new Map(); // key -> {key, sentenceId, start, end, lemma, ko, en, messages: [{role, text, error?, stopped?}], streaming, ctrl}
+let chat = null; // {conv, node, list, input, send, again, stick}
+
+const chatOpen = () => !!chat;
+
+function openChat(anchor) {
+  const p = R.card?.prompt;
+  const start = Number(anchor.dataset.start), end = Number(anchor.dataset.end);
+  if (!p?.sentenceId || !Number.isInteger(start) || !Number.isInteger(end)) return;
+  const lemma = anchor.dataset.lemma;
+  const key = `${p.sentenceId}:${start}:${lemma}`;
+  let conv = convs.get(key);
+  if (!conv) { conv = { key, sentenceId: p.sentenceId, start, end, lemma, ko: p.ko, en: p.en ?? "", messages: [], streaming: false, ctrl: null }; convs.set(key, conv); }
+  closePopup();
+  closeChat();
+  const ko = el("div", { class: "chat-ko" }, conv.ko.slice(0, start), el("mark", { text: conv.ko.slice(start, end) }), conv.ko.slice(end));
+  const list = el("div", { class: "chat-messages", id: "chat-messages" });
+  const input = el("input", { type: "text", id: "chat-input", class: "chat-input", placeholder: "Ask a follow-up question", autocomplete: "off", enterkeyhint: "send" });
+  const send = el("button", { type: "button", id: "chat-send", class: "primary", onclick: () => (conv.streaming ? stopChat() : sendChat()) });
+  const again = el("button", { type: "button", id: "chat-again", class: "chat-icon", title: "Ask again", "aria-label": "Ask again", onclick: askAgain, text: "↻" });
+  const node = el("div", { id: "chat", class: "chat", role: "dialog", "aria-label": "Ask AI" },
+    el("div", { class: "chat-panel" },
+      el("div", { class: "chat-head" },
+        el("span", { class: "chat-spark", text: "✦" }),
+        el("div", { class: "chat-title" }, el("div", { text: "Ask AI" }), el("div", { class: "chat-lemma", id: "chat-lemma", text: lemma })),
+        again,
+        el("button", { type: "button", id: "chat-close", class: "chat-icon", title: "Close", "aria-label": "Close", onclick: closeChat, text: "✕" })),
+      el("div", { class: "chat-context" }, ko, conv.en ? el("div", { class: "chat-en", text: conv.en }) : null),
+      list,
+      el("form", { class: "chat-form", onsubmit: (e) => { e.preventDefault(); if (!conv.streaming) sendChat(); } }, input, send)));
+  list.addEventListener("scroll", () => { if (chat) chat.stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40; });
+  node.addEventListener("pointerdown", (e) => { if (e.target === node) closeChat(); }); // the dim area outside the panel
+  document.body.append(node);
+  chat = { conv, node, list, input, send, again, stick: true };
+  renderChat();
+  if (!conv.messages.length && !conv.streaming) askChat(conv);
+}
+
+function closeChat() {
+  if (!chat) return;
+  chat.node.remove();
+  chat = null; // an answer still coming in is kept for when the chat is opened again
+}
+
+/** Redraws the messages and the buttons of the open chat (the input box is left alone, so typing is never lost). */
+function renderChat() {
+  if (!chat) return;
+  const { conv, list } = chat;
+  const waiting = conv.streaming && conv.messages.at(-1)?.role !== "model";
+  const last = conv.messages.length - 1;
+  list.replaceChildren(...conv.messages.map((m, i) => {
+    if (m.role === "user") return el("div", { class: "chat-msg chat-user", text: m.text });
+    const body = el("div", { class: "chat-msg chat-model" }, el("div", { class: "chat-who", text: "Gemini" }));
+    if (m.error) {
+      body.append(el("div", { class: "chat-error", id: "chat-error", text: m.text }),
+        el("button", { type: "button", id: "chat-retry", onclick: retryChat, text: "Try again" }));
+    } else {
+      const md = el("div", { class: "chat-md" });
+      md.append(renderMarkdown(m.text));
+      body.append(md);
+      if (m.stopped) body.append(el("div", { class: "chat-stopped", text: "(stopped)" }));
+      if (conv.streaming && i === last) md.classList.add("writing");
+    }
+    return body;
+  }), ...(waiting ? [el("div", { class: "chat-thinking", id: "chat-thinking", text: "Thinking" })] : [])); // (a null child would show as the text "null")
+  if (chat.stick) list.scrollTop = list.scrollHeight;
+  const blocked = conv.messages.at(-1)?.error || !conv.messages.length;
+  chat.input.disabled = conv.streaming || !!blocked;
+  chat.send.textContent = conv.streaming ? "Stop" : "Send";
+  chat.send.disabled = !conv.streaming && !!blocked;
+  chat.again.disabled = conv.streaming || !conv.messages.length;
+}
+
+function sendChat() {
+  const conv = chat?.conv;
+  const t = chat?.input.value.trim();
+  if (!conv || !t || conv.streaming) return;
+  chat.input.value = "";
+  chat.stick = true;
+  askChat(conv, [...conv.messages.filter((m) => !m.error), { role: "user", text: t }]);
+}
+
+/** Asks the first question again from scratch (a new answer; the follow-ups are dropped). */
+function askAgain() {
+  const conv = chat?.conv;
+  if (!conv || conv.streaming) return;
+  chat.stick = true;
+  askChat(conv, []);
+}
+
+/** Retries after a failed answer. */
+function retryChat() {
+  const conv = chat?.conv;
+  if (!conv || conv.streaming) return;
+  let msgs = conv.messages.filter((m) => !m.error);
+  while (msgs.length && msgs.at(-1).role === "model") msgs = msgs.slice(0, -1);
+  askChat(conv, msgs);
+}
+
+function stopChat() {
+  const conv = chat?.conv;
+  if (!conv?.streaming) return;
+  conv.ctrl?.abort();
+  conv.streaming = false;
+  const last = conv.messages.at(-1);
+  if (last?.role === "model") last.stopped = true;
+  conv.messages = conv.messages.filter((m) => m.role !== "model" || m.text.trim());
+  renderChat();
+}
+
+async function askChat(conv, messages = conv.messages) {
+  conv.ctrl?.abort();
+  const ctrl = new AbortController();
+  conv.ctrl = ctrl;
+  conv.messages = messages;
+  conv.streaming = true;
+  renderChat();
+  const live = () => conv.ctrl === ctrl && !ctrl.signal.aborted; // not stopped, and not replaced by a newer question
+  const fail = (text) => {
+    if (!live()) return;
+    const last = conv.messages.at(-1);
+    if (last?.role === "model" && !last.error) conv.messages = [...conv.messages.slice(0, -1), ...(last.text.trim() ? [{ ...last, stopped: true }] : [])];
+    conv.messages = [...conv.messages, { role: "model", text, error: true }];
+    conv.streaming = false;
+    renderChat();
+  };
+  try {
+    const res = await api.chatRaw({ sentence: conv.sentenceId, start: conv.start, end: conv.end, lemma: conv.lemma, messages: chatTurns(messages) }, ctrl.signal);
+    const end = await readChatStream(res, (ev) => {
+      if (!live()) return;
+      const last = conv.messages.at(-1);
+      conv.messages = last?.role === "model" && !last.error ? [...conv.messages.slice(0, -1), { ...last, text: last.text + ev.d }] : [...conv.messages, { role: "model", text: ev.d }];
+      renderChat();
+    });
+    if (!live()) return;
+    if (end.error) return fail(end.error);
+    conv.streaming = false;
+    renderChat();
+  } catch (e) {
+    if (!live()) return;
+    if (e.kind === "unauthorized" || e.kind === "forbidden") authProblem(e);
+    fail(e.kind === "network" || !e.kind ? "Can't reach the server." : e.message);
+  }
+}
 
 /** Hide the sentence again after revealing it by accident (listening cards; the audio and the 1 / 2 keys still work). */
 function hideAnswer() {
@@ -596,7 +747,8 @@ $("suspend").addEventListener("click", () => onWordAction("suspend"));
 $("know").addEventListener("click", () => onWordAction("known"));
 
 document.addEventListener("keydown", (e) => {
-  if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open) return;
+  if (chat && e.key === "Escape") { closeChat(); return; }
+  if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open || chat) return;
   const inInput = e.target instanceof HTMLInputElement;
   if ((e.ctrlKey && e.key === "z") || (!inInput && e.key === "z")) { e.preventDefault(); onUndo(); return; }
   if (inInput || e.ctrlKey || !R.card) return;

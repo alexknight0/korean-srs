@@ -488,6 +488,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     ctx.close()
 
     test_word_popup(browser, base, info, admin, errors)
+    test_ask_ai(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -527,7 +528,7 @@ POPUP_WORDS = {
 }
 
 
-def popup_card():
+def popup_card(sid="sa1"):
     segs = []
     for lemma, surface in (("책", "책을"), ("고르다", "고르다"), ("달", "달이"), ("별", "별"), ("의자", "의자")):
         a = POPUP_KO.index(surface)
@@ -535,18 +536,18 @@ def popup_card():
     step = lambda n: {"state": 2, "due": 0, "in": n, "stability": 1}
     return {"id": "고르다:listening", "kind": "listening", "lemma": "고르다", "state": 2, "due": 0, "stability": 5, "reps": 3, "lapses": 0, "isNew": False,
             "preview": {"again": step(60000), "good": step(86400000)},
-            "prompt": {"sentenceId": "sa1", "audioUrl": "/audio/sa1", "ko": POPUP_KO, "en": "popup sentence", "lemma": "고르다", "word": "to choose", "origin": "고 (高): High\n르다 어원",
+            "prompt": {"sentenceId": sid, "audioUrl": "/audio/sa1", "ko": POPUP_KO, "en": "popup sentence", "lemma": "고르다", "word": "to choose", "origin": "고 (高): High\n르다 어원",
                        "segs": segs, "words": json.loads(json.dumps(POPUP_WORDS))}}
 
 
-def popup_context(browser, base, info, viewport=None, touch=False):
+def popup_context(browser, base, info, viewport=None, touch=False, sid="sa1"):
     """A signed-in context whose /sync/batch holds one crafted listening card (fixed sentence, fixed word states)."""
     ctx = new_context(browser, base, info, viewport=viewport, touch=touch)
 
     def serve(route):
         res = route.fetch()
         data = res.json()
-        data["cards"] = [popup_card()]
+        data["cards"] = [popup_card(sid)]
         route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
     ctx.route("**/sync/batch**", serve)
@@ -760,6 +761,124 @@ def test_word_popup(browser, base, info, admin, errors):
     page.tap('#ans-ko .w[data-lemma="별"]')
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
     check(page.locator("#word-card").count() == 1, "popup: tapping another word switches the card")
+    ctx.close()
+
+
+def test_ask_ai(browser, base, info, admin, errors):
+    """Ask AI on the word popup: a streamed chat (fake Gemini behind the local Worker) with the sentence and word marked."""
+    ctl = info["ctl"]
+    get_json(ctl + "/gemini-reset", method="POST", body={})
+    admin("/admin/sentences", "POST", {"sentences": [{"id": "askchat", "lemma": "고르다", "ko": POPUP_KO, "en": "popup sentence", "lemmas": ["책", "고르다", "달", "별", "의자"], "voice": "Leda"}]})
+    ctx = popup_context(browser, base, info, viewport={"width": 390, "height": 844}, sid="askchat")
+    chat_reqs = []
+    ctx.on("request", lambda r: r.url.endswith("/chat") and r.method == "POST" and chat_reqs.append({"auth": r.headers.get("authorization", ""), "body": json.loads(r.post_data)}))
+    urls = []
+    ctx.on("request", lambda r: urls.append(r.url))
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    b = word_box(page, "책")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card .wc-ask")
+    check(page.locator("#chat").count() == 0, "ask ai: no chat until the button is pressed")
+    page.click("#word-card .wc-ask")
+    page.wait_for_selector("#chat")
+    check(page.locator("#word-card").count() == 0, "ask ai: the popup makes way for the chat")
+    check(page.inner_text("#chat .chat-ko") == POPUP_KO and page.inner_text("#chat .chat-ko mark") == "책을" and page.inner_text("#chat-lemma") == "책",
+          "ask ai: the sentence is shown with the word (and its particle) marked")
+    check("popup sentence" in page.inner_text("#chat .chat-en"), "ask ai: the English is shown")
+    page.wait_for_selector("#chat-thinking, #chat .chat-model")
+    page.wait_for_selector("#chat .chat-md strong")
+    check(page.locator("#chat-send").inner_text() == "Stop", "ask ai: Stop is offered while the answer streams in")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    check(page.inner_text("#chat .chat-md strong >> nth=0") == "Meaning here" and page.inner_text("#chat .chat-md em") == "this"
+          and page.locator("#chat .md-marker").all_inner_texts() == ["1.", "2.", "•"], "ask ai: the answer is rendered as Markdown (bold, italic, numbers, bullets)")
+    check(len(chat_reqs) == 1 and chat_reqs[0]["auth"].startswith("Bearer ") and chat_reqs[0]["body"] == {"sentence": "askchat", "start": 0, "end": 2, "lemma": "책", "messages": []},
+          f"ask ai: the first request names the sentence, the word's place and no messages {chat_reqs[:1]}")
+    gem = get_json(ctl + "/gemini-calls")
+    check(len(gem) == 1 and "【책을】" in gem[0]["body"]["contents"][0]["parts"][0]["text"], "ask ai: Gemini got the opening question with the word marked")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-answer.png"))
+
+    # follow-up
+    page.fill("#chat-input", "Why the particle?")
+    page.press("#chat-input", "Enter")
+    page.wait_for_selector("#chat .chat-user")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send' && document.body.innerText.includes('3 messages so far')", timeout=15000)
+    check(page.locator("#chat .chat-user").inner_text() == "Why the particle?" and page.locator("#chat .chat-model").count() == 2, "ask ai: a follow-up shows the question and a second answer")
+    check([m["role"] for m in chat_reqs[-1]["body"]["messages"]] == ["model", "user"], "ask ai: the follow-up request carries the answer and the question")
+    check("null" not in page.inner_text("#chat-messages") and "undefined" not in page.inner_text("#chat-messages"), "ask ai: no null/undefined text in the messages")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-followup.png"))
+
+    # stop
+    page.fill("#chat-input", "And in the past tense?")
+    page.press("#chat-input", "Enter")
+    page.click("#chat-send")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send' && !document.querySelector('#chat-input').disabled", timeout=5000)
+    check(True, "ask ai: Stop ends the answer and gives the box back")
+
+    # ask again: a fresh first answer, follow-ups dropped
+    page.click("#chat-again")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    check(page.locator("#chat .chat-user").count() == 0 and page.locator("#chat .chat-model").count() == 1 and chat_reqs[-1]["body"]["messages"] == [],
+          "ask ai: Ask again starts over with the opening question")
+
+    # close and reopen keeps the chat; Escape closes
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#chat", state="detached")
+    page.click("#ans-ko .w[data-lemma='책']")
+    page.hover("#ans-ko .w[data-lemma='책']")
+    page.wait_for_selector("#word-card .wc-ask")
+    n = len(chat_reqs)
+    page.click("#word-card .wc-ask")
+    page.wait_for_selector("#chat .chat-md strong")
+    check(len(chat_reqs) == n, "ask ai: reopening the same word's chat shows it again without asking")
+    page.click("#chat-close")
+    check(page.locator("#chat").count() == 0, "ask ai: the close button closes it")
+
+    # an error event, then Try again
+    fail = {"on": True}
+
+    def route(r):
+        if fail["on"] and r.request.method == "POST":
+            fail["on"] = False
+            r.fulfill(status=200, content_type="text/event-stream", headers={"Access-Control-Allow-Origin": r.request.headers.get("origin", "*")},
+                      body='data: {"error":"Gemini is busy, try again in a minute.","code":"THROTTLED"}\n\n')
+        else:
+            r.fallback()
+
+    b = word_box(page, "별")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card .wc-ask")
+    page.route("**/chat", route)
+    page.click("#word-card .wc-ask")
+    page.wait_for_selector("#chat-error")
+    check("busy" in page.inner_text("#chat-error") and page.locator("#chat-input").is_disabled(), "ask ai: an error shows its message and waits for Try again")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-error.png"))
+    page.click("#chat-retry")
+    page.wait_for_selector("#chat .chat-md strong")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    check(page.locator("#chat-error").count() == 0 and page.locator("#chat .chat-model").count() == 1 and not page.locator("#chat-input").is_disabled(), "ask ai: Try again gets the answer")
+    check(chat_reqs[-1]["body"]["lemma"] == "별" and chat_reqs[-1]["body"]["messages"] == [], "ask ai: the retry asks the opening question again")
+
+    # the review keys do nothing while the chat is open
+    page.click("#chat-input")
+    page.keyboard.type("1 2 h r z")
+    check(page.locator("#chat").count() == 1 and page.locator("#ans-ko").count() == 1, "ask ai: typing in the chat does not rate, hide or undo")
+    check(not any("generativelanguage" in u for u in urls), "ask ai: nothing goes to Gemini from the page (only to the Worker)")
+    ctx.close()
+
+    # desktop width
+    ctx = popup_context(browser, base, info, viewport={"width": 1100, "height": 800}, sid="askchat")
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    b = word_box(page, "고르다")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.click("#word-card .wc-ask")
+    page.wait_for_function("document.querySelector('#chat-send')?.textContent === 'Send' && document.querySelectorAll('#chat .chat-model').length === 1", timeout=15000)
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-desktop.png"))
     ctx.close()
 
 
