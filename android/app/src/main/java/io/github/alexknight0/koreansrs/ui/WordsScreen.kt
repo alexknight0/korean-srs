@@ -5,6 +5,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +19,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalUriHandler
+import io.github.alexknight0.koreansrs.model.SyncInfo
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,7 +114,11 @@ private fun WordsBody(c: Controller, p: WordsPage, open: String?, toggle: (Strin
         Triple("Waiting for sentences", p.waiting, "No cards or no sentences yet."),
         Triple("Problems", p.problems, "Suspended, or sentences failed / too few."),
     )
+    // Auto refresh while a run is running; this screen leaves the composition when the user goes elsewhere, which stops it.
+    val running = p.sync?.running == true
+    LaunchedEffect(running) { while (running) { delay(4000); c.loadWords() } }
     LazyColumn(Modifier.fillMaxSize().testTag("words-list"), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        p.sync?.let { s -> item(key = "run") { RunPanel(c, s, p.now) } }
         item { Text("${p.counts.learningInVocab} words are marked learning.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         for ((title, list, sub) in sections) {
             item(key = "h-$title") {
@@ -119,6 +129,36 @@ private fun WordsBody(c: Controller, p: WordsPage, open: String?, toggle: (Strin
                 }
             }
             items(list, key = { "$title-${it.lemma}" }) { w -> WordItem(c, w, p.now, open == w.lemma) { toggle(w.lemma) } }
+        }
+    }
+}
+
+/** The newest generation run: state, source, start, duration, done/planned, Log link, error, Run now. */
+@Composable
+private fun RunPanel(c: Controller, s: SyncInfo, now: Long) {
+    val r = s.run
+    val uri = LocalUriHandler.current
+    val dark = isSystemInDarkTheme()
+    val chipColor = when (r?.state) { "running" -> Pal.accentText; "done" -> CountColors.review(dark); "failed" -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.onSurfaceVariant }
+    Card(
+        Modifier.fillMaxWidth().testTag("words-run"),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Pal.line),
+    ) {
+        Column(
+            Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Pal.a2.copy(alpha = 0.22f), Pal.card))).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(runChipText(r), Modifier.testTag("words-run-state"), color = chipColor, fontWeight = FontWeight.Bold)
+                if (r != null) Text(runSourceText(r), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                r?.runUrl?.let { url -> Text("Log", Modifier.clickable { uri.openUri(url) }.testTag("words-run-log"), color = Pal.accentText, style = MaterialTheme.typography.bodyMedium) }
+                Spacer(Modifier.weight(1f))
+                Button({ c.runSyncNow() }, Modifier.testTag("words-run-now"), enabled = !s.running) { Text("Run now") }
+            }
+            if (r != null) Text(runInfoText(r, now), Modifier.testTag("words-run-info"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (r?.state == "failed" && !r.error.isNullOrBlank()) Text(r.error, Modifier.testTag("words-run-error"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -147,6 +187,7 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
                     Text("· ${dueText(card, now)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            w.gen?.let { g -> Text(genText(g), Modifier.testTag("word-gen-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = if (g.stage == "failed") MaterialTheme.colorScheme.error else Pal.accentText) }
             queueText(w).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = CountColors.new(dark)) }
             issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             if (expanded) {

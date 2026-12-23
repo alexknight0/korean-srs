@@ -863,6 +863,21 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** "Run now" on the Words page: asks the Worker to start a generation run, then reloads the page. */
+    fun runSyncNow() {
+        val a = api ?: return
+        scope.launch {
+            try {
+                a.runSync()
+                say("Started")
+            } catch (e: ApiError) {
+                if (e.isAuth) { authProblem(e); return@launch }
+                say(when { e.status == 503 -> "Not set up yet"; e.status == 409 -> "Already running"; e.kind == ErrorKind.NETWORK -> "You need to be online to start a run."; else -> e.message ?: "Failed." })
+            }
+            loadWords()
+        }
+    }
+
     /** Move a word to the front of the new-card queue (online only), then reload the page and the batch. */
     fun wordFront(lemma: String) = wordAct(lemma) { it.wordFront(lemma) }
 

@@ -333,6 +333,34 @@ data class WordRow(
     @SerialName("queue_position") val queuePosition: Int? = null,
     @SerialName("eta_day") val etaDay: String? = null,
     @SerialName("eta_days") val etaDays: Int? = null,
+    /** Stage of this word in the newest generation run; absent on an older Worker. */
+    val gen: GenStage? = null,
+)
+
+/** `gen` of a Words row: stage is queued | sentences | audio | uploading | done | failed. */
+@Serializable
+data class GenStage(val stage: String = "", val n: Int? = null, val total: Int? = null, val reason: String? = null)
+
+/** The newest sentence/audio generation run (`sync.run` of GET /words). state: running | done | failed; source: cloud | mac. */
+@Serializable
+data class SyncRun(
+    val id: String = "",
+    val source: String = "",
+    val state: String = "",
+    @SerialName("started_at") val startedAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+    @SerialName("finished_at") val finishedAt: Long? = null,
+    val planned: Int = 0,
+    val done: Int = 0,
+    @SerialName("run_url") val runUrl: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class SyncInfo(
+    val run: SyncRun? = null,
+    val running: Boolean = false,
+    @SerialName("can_dispatch") val canDispatch: Boolean = false,
 )
 
 @Serializable
@@ -357,6 +385,8 @@ data class WordsPage(
     val next: List<WordRow> = emptyList(),
     val waiting: List<WordRow> = emptyList(),
     val problems: List<WordRow> = emptyList(),
+    /** Null on an older Worker. */
+    val sync: SyncInfo? = null,
 )
 
 @Serializable

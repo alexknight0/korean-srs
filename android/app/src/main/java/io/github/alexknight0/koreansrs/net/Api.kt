@@ -49,6 +49,7 @@ interface MalmunApi {
     suspend fun getStats(): Stats
     suspend fun getOverview(): Overview
     suspend fun getWords(): WordsPage // the Words page: learning words in groups
+    suspend fun runSync() // "Run now": 409 already running, 503 not set up on the Worker
     suspend fun wordFront(lemma: String) // move to the front of the new-card queue
     suspend fun audio(path: String): ByteArray
 }
@@ -108,6 +109,7 @@ class HttpMalmunApi(
     override suspend fun getStats(): Stats = get("/stats")
     override suspend fun getOverview(): Overview = get("/overview")
     override suspend fun getWords(): WordsPage = get("/words")
+    override suspend fun runSync() { call("/sync/run", "POST") }
     override suspend fun wordFront(lemma: String) { call("/words/${q(lemma)}/front", "POST") }
     override suspend fun audio(path: String): ByteArray = call(path)
 

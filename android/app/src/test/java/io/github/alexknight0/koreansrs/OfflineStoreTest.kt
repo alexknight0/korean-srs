@@ -66,6 +66,7 @@ class FakeApi : MalmunApi {
     var wordsPage = io.github.alexknight0.koreansrs.model.WordsPage()
     override suspend fun getWords() = wordsPage
     override suspend fun wordFront(lemma: String) { ops.add("front:$lemma") }
+    override suspend fun runSync() { ops.add("runsync") }
     override suspend fun audio(path: String) = ByteArray(0)
 }
 
