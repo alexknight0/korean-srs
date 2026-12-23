@@ -52,7 +52,9 @@ const jwks = createServer((req, res) => { res.setHeader("Content-Type", "applica
 // ---------- fake vocab API ----------
 function makeVocab() {
   const v = { rows: new Map(), ver: 1, calls: [], port: 0 };
-  v.set = (lemma, status, via = "explicit", probable = false) => { v.ver++; v.rows.set(lemma, { status, via, probable: !!probable, ver: v.ver }); };
+  v.deleted = new Map(); // lemma -> deleted_at (DELETE /words/<lemma>: the row stays as unknown so since readers hear of it)
+  v.failDelete = false;
+  v.set = (lemma, status, via = "explicit", probable = false) => { v.ver++; v.deleted.delete(lemma); v.rows.set(lemma, { status, via, probable: !!probable, ver: v.ver }); };
   // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
   v.setProbable = (lemma) => { v.ver++; v.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: v.ver }); };
   v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
@@ -66,6 +68,7 @@ function makeVocab() {
     v.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now() });
   };
   v.puts = () => v.calls.filter((c) => c.method === "PUT");
+  v.deletes = () => v.calls.filter((c) => c.method === "DELETE");
   v.server = createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     let body = "";
@@ -107,9 +110,20 @@ function makeVocab() {
         return res.end(JSON.stringify({ lemma, group: lemma, required_days: 60, previous: 60, delayed: false, qualifies: false }));
       }
       const one = url.pathname.match(/^\/words\/([^/]+)$/);
+      if (req.method === "DELETE" && one) { // the vocab API's DELETE /words/<lemma> (migration 0008): row gone, variants gone, since readers see unknown
+        if (v.failDelete) { res.statusCode = 500; return res.end("{}"); }
+        const lemma = decodeURIComponent(one[1]);
+        const had = v.rows.has(lemma) && !v.deleted.has(lemma);
+        v.ver++;
+        v.rows.set(lemma, { status: "unknown", via: "explicit", probable: false, ver: v.ver });
+        v.deleted.set(lemma, Date.now());
+        for (const k of [...v.variants.keys()]) if (k.startsWith(`${lemma}#`)) v.variants.delete(k);
+        return res.end(JSON.stringify({ deleted: had, variants_deleted: 0, applied: true, now: Date.now() }));
+      }
       if (req.method === "GET" && one) {
         const lemma = decodeURIComponent(one[1]);
         const r = v.rows.get(lemma);
+        if (v.deleted.has(lemma)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "no such word", deleted_at: v.deleted.get(lemma), deleted_by: "korean-dict" })); }
         return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? v.view(r) : { status: "unknown", via: "none" }) }));
       }
       const m = url.pathname.match(/^\/words\/(.+)$/);
@@ -160,6 +174,7 @@ gh.server.listen(gh.port, "127.0.0.1");
 
 // ---------- Worker instances ----------
 const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
+const STATE_ROOT = state; // (main() has a helper of its own called state)
 const procs = [];
 async function startInstance(name, write, extraVars = []) {
   const vocab = makeVocab();
@@ -1134,24 +1149,25 @@ async function main() {
   SV.vocab.failPut = false;
   check("variants: a failing variant write is 502 and the cache does not change", r.status === 502 && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.find((v) => v.key === VK).status === "learning");
 
-  // A variant deleted in the API suspends its word (nothing is written back); it returns when the key does.
+  // A variant deleted in the API (korean-dict's Remove) is purged from Malmun once /variants?lemma= confirms it is gone (nothing is written back).
   SV.vocab.calls.length = 0;
   SV.vocab.variants.delete(VK2);
   r = await SV.call("POST", "/admin/vocab-refresh");
   const w2 = async () => { const g = (await SV.call("GET", "/words")).data; return [...g.studying, ...g.next, ...g.waiting, ...g.problems].find((x) => x.lemma === VK2); };
   let x2 = await w2();
-  check("variants: a variant deleted in the API suspends its Malmun word and leaves the cache", x2?.state === "suspended" && x2.reason === "variant removed" && x2.issue === "suspended"
-    && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.length === 1 && SV.vocab.puts().length === 0, JSON.stringify(x2));
+  check("variants: a variant deleted in the API is purged from Malmun (word, cards) and leaves the cache and the Words page", x2 === undefined
+    && !(await SV.call("GET", "/sync/batch?limit=200")).data.cards.some((c) => c.lemma === VK2)
+    && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.length === 1 && SV.vocab.puts().length === 0 && SV.vocab.deletes().length === 0, JSON.stringify(x2));
   check("variants: the base word is untouched", (await SV.call("GET", "/admin/vocab-snapshot")).data.learning.includes("사과") && SV.vocab.rows.get("사과").status === "learning");
   SV.vocab.setVariant("사과", "od1", "apple (fruit)", "learning");
   await SV.call("POST", "/admin/vocab-refresh");
   x2 = await w2();
-  check("variants: the word comes back when the same key returns", x2?.state === "new" && x2.reason === null && x2.vocab_status === "learning", JSON.stringify(x2));
-  // An old API (404 on /variants) is ignored: nothing is suspended, the cached list stays.
+  check("variants: the key coming back does not resurrect the purged word (the next sync run adds it as a new one)", x2?.in_malmun === false && x2.vocab_status === "learning", JSON.stringify(x2));
+  // An old API (404 on /variants) is ignored: nothing is purged, the cached list stays.
   SV.vocab.noVariants = true;
   r = await SV.call("POST", "/admin/vocab-refresh");
   SV.vocab.noVariants = false;
-  check("variants: a 404 from an old API is ignored", r.status === 200 && r.data.refreshed === true && r.data.variants?.skipped === 404 && (await w2()).state === "new"
+  check("variants: a 404 from an old API is ignored", r.status === 200 && r.data.refreshed === true && r.data.variants?.skipped === 404 && (await w2()).in_malmun === false
     && (await SV.call("GET", "/admin/vocab-snapshot")).data.variants.length === 2, JSON.stringify(r.data));
   // A full refresh (the API's rules changed) keeps the variant rows.
   SV.vocab.rules = 2;
@@ -1162,8 +1178,227 @@ async function main() {
 
   }
 
+  // ---------- deleting a word (migration 0007, src/delete.js) ----------
+  // Fresh instance DL (own D1, own R2, own fake vocab API).
+  const enc = encodeURIComponent;
+  const DL = await startInstance("DL", "on");
+  const dv = DL.vocab;
+  const dsum = async () => (await DL.call("GET", "/stats")).data.reviews_per_day.reduce((n, d) => n + d.reviews, 0);
+  const r2has = (key) => { try { execFileSync("npx", ["wrangler", "r2", "object", "get", `korean-srs-audio/${key}`, "--local", "--persist-to", join(STATE_ROOT, "DL"), "--file", join(STATE_ROOT, "r2probe.bin")], { cwd: root, stdio: "pipe" }); return true; } catch (e) { if (process.env.R2_DEBUG) console.log(String(e.stderr ?? e)); return false; } };
+  for (const w of ["나", "먹다", "책", "있다", "좋다"]) dv.set(w, "known");
+  for (const w of ["삭제", "보존", "대기", "새삭제", "가짜"]) dv.set(w, "learning");
+  dv.set("사과", "learning");
+  dv.setVariant("사과", "kr15830.1", "apology", "learning");
+  dv.setVariant("사과", "od1", "apple (fruit)", "learning");
+  await DL.call("POST", "/admin/vocab-refresh");
+  const dvar = ["사과#kr15830.1", "사과#od1"];
+  r = await DL.call("POST", "/admin/words", { body: { words: [
+    ...["삭제", "보존", "대기", "사과"].map((lemma) => ({ lemma, english: `${lemma} english`, deck: "t" })),
+    { lemma: dvar[0], english: "apology", base: "사과", sense: "kr15830.1", sense_gloss: "apology" },
+    { lemma: dvar[1], english: "apple (fruit)", base: "사과", sense: "od1", sense_gloss: "apple (fruit)" },
+  ] } });
+  check("delete: setup words", r.status === 200 && r.data.words === 6 && r.data.skipped === 0, JSON.stringify(r.data));
+  const ds = (id, lemma, lemmas) => ({ id, lemma, ko: `${id} 문장`, en: `${id} sentence`, lemmas: lemmas ?? [lemma, "나"], voice: "Leda" });
+  r = await DL.call("POST", "/admin/sentences", { body: { sentences: [
+    ds("d1", "삭제"), ds("d2", "삭제"), ds("d3", "삭제"), ds("k1", "보존"), ds("k2", "보존"), ds("t1", "대기"),
+    ds("v1", dvar[0], ["사과", "나"]), ds("v2", dvar[1], ["사과", "나"]), ds("b1", "사과"),
+  ] } });
+  check("delete: setup sentences", r.status === 200 && r.data.stored === 9, JSON.stringify(r.data));
+  for (const id of ["d1", "d2", "d3", "k1", "k2", "t1", "v1", "v2", "b1"]) await DL.call("PUT", `/admin/audio/${id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+  check("delete: audio objects exist in R2", r2has("audio/d1.mp3") && r2has("audio/k1.mp3") && r2has("audio/v1.mp3"));
+  const dEarly = Date.now() - 3 * DAY;
+  const dEvs = (lemma, kinds = ["spelling", "listening"]) => kinds.flatMap((k) => [rev(`${lemma}:${k}`, dEarly, 3, k === "listening" ? { sentenceId: "d1" } : {}), rev(`${lemma}:${k}`, dEarly + 11 * MIN, 3, k === "listening" ? { sentenceId: "d2" } : {})]);
+  const keepEvs = dEvs("보존");
+  r = await DL.call("POST", "/sync/reviews", { body: { events: [...dEvs("삭제"), ...keepEvs, ...dEvs(dvar[0], ["spelling"]), ...dEvs("사과", ["spelling"])] } });
+  check("delete: setup reviews", r.status === 200 && r.data.applied.length === 12 && r.data.rejected.length === 0, JSON.stringify(r.data.rejected));
+  r = await DL.call("POST", "/admin/sync/runs", { body: { source: "cloud", planned: 2 } });
+  const dRun = r.data.id;
+  await DL.call("POST", "/admin/sync/words", { body: { run_id: dRun, words: [{ lemma: "삭제", stage: "done", n: 3, total: 3 }, { lemma: "보존", stage: "done", n: 2, total: 2 }] } });
+  const sumBefore = await dsum();
+  const dLearnBefore = (await DL.call("GET", "/words")).data.counts.learning_in_vocab;
+  check("delete: the stats aggregate is cached before the delete", (await DL.call("GET", "/stats")).data.agg.cached === true);
+
+  // delete-info
+  r = await DL.call("GET", `/words/${enc("삭제")}/delete-info`);
+  check("delete-info counts cards, reviews, sentences and audio", r.status === 200 && r.data.lemma === "삭제" && r.data.cards === 2 && r.data.reviews === 4 && r.data.sentences === 3 && r.data.audio === 3
+    && r.data.in_vocab === true && r.data.in_malmun === true && r.data.variants.length === 0 && r.data.english === "삭제 english", JSON.stringify(r.data));
+  r = await DL.call("GET", `/words/${enc("사과")}/delete-info`);
+  check("delete-info of a base word lists its variants with glosses and adds their counts", r.data.variants.length === 2 && r.data.variants.some((v) => v.key === dvar[0] && v.gloss === "apology")
+    && r.data.cards === 6 && r.data.sentences === 3 && r.data.reviews === 4, JSON.stringify(r.data));
+  r = await DL.call("GET", `/words/${enc(dvar[0])}/delete-info`);
+  check("delete-info of a variant covers only the variant", r.data.base === "사과" && r.data.sense_gloss === "apology" && r.data.cards === 2 && r.data.sentences === 1 && r.data.reviews === 2 && r.data.variants.length === 0, JSON.stringify(r.data));
+  r = await DL.call("GET", `/words/${enc("가짜")}/delete-info`);
+  check("delete-info of a word only the vocab API has (learning, no cards)", r.status === 200 && r.data.in_malmun === false && r.data.in_vocab === true && r.data.cards === 0 && r.data.reviews === 0 && r.data.sentences === 0, JSON.stringify(r.data));
+  check("delete-info of an unknown word is 404", (await DL.call("GET", `/words/${enc("없는말")}/delete-info`)).status === 404);
+  check("a device token can use delete-info", (await DL.call("GET", `/words/${enc("삭제")}/delete-info`, { token: (await DL.call("POST", "/devices", { token: fb, body: { label: "del" } })).data.token })).status === 200);
+
+  // dry: VOCAB_WRITE off changes nothing
+  r = await B.call("DELETE", `/words/${enc("삭제")}`);
+  check("VOCAB_WRITE off: delete is a dry no-op (404 here: B has no such word)", r.status === 404);
+  await B.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "x" }] } });
+  r = await B.call("DELETE", `/words/${enc("삭제")}`);
+  check("VOCAB_WRITE off: {deleted:false, dry:true}, nothing sent, word kept", r.status === 200 && r.data.deleted === false && r.data.dry === true && B.vocab.deletes().length === 0
+    && (await B.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "삭제"), JSON.stringify(r.data));
+
+  // the vocab API fails: 502 and nothing changed
+  dv.failDelete = true;
+  r = await DL.call("DELETE", `/words/${enc("삭제")}`);
+  dv.failDelete = false;
+  check("a vocab API failure is 502 and nothing changes here", r.status === 502 && (await dsum()) === sumBefore && (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "삭제") && r2has("audio/d1.mp3"), JSON.stringify(r.data));
+  check("delete needs sign-in", (await DL.call("DELETE", `/words/${enc("삭제")}`, { token: null })).status === 401);
+  dv.calls.length = 0;
+  check("deleting an unknown name is 404 and does not call the vocab API", (await DL.call("DELETE", `/words/${enc("없는말")}`)).status === 404 && dv.deletes().length === 0);
+
+  // pending offline work for the word, queued before the delete
+  const pendingEv = rev("삭제:spelling", Date.now() - 60_000);
+  const t1 = Date.now();
+  dv.calls.length = 0; // (the failed attempt above was recorded too)
+  // the real delete
+  r = await DL.call("DELETE", `/words/${enc("삭제")}`);
+  const t2 = Date.now();
+  check("DELETE removes the word: one vocab API DELETE with source korean-srs and a time", r.status === 200 && r.data.deleted === true && r.data.removed.cards === 2 && r.data.removed.reviews === 4 && r.data.removed.sentences === 3 && r.data.removed.audio === 3
+    && dv.deletes().length === 1 && dv.deletes()[0].path === `/words/${enc("삭제")}` && dv.deletes()[0].query === "?lang=ko" && dv.deletes()[0].body.source === "korean-srs" && dv.deletes()[0].body.at >= t1 && dv.deletes()[0].body.at <= t2, JSON.stringify([r.data, dv.deletes()]));
+  const delAt = dv.deletes()[0].body.at;
+  check("the vocab fake no longer tracks it", dv.deleted.has("삭제"));
+  check("the cards leave the study batch", !(await DL.call("GET", "/sync/batch?limit=200")).data.cards.some((c) => c.lemma === "삭제"));
+  r = await DL.call("GET", "/words");
+  const dAll = [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems];
+  check("GET /words no longer lists it, and still lists the others", !dAll.some((x) => x.lemma === "삭제") && dAll.some((x) => x.lemma === "보존") && r.data.counts.learning_in_vocab === dLearnBefore - 1, JSON.stringify([dLearnBefore, r.data.counts]));
+  check("its audio is gone from R2, the others' stay", !r2has("audio/d1.mp3") && !r2has("audio/d3.mp3") && r2has("audio/k1.mp3") && r2has("audio/b1.mp3"));
+  r = await DL.call("POST", "/sentences/words", { body: { ids: ["d1", "k1"] } });
+  check("its sentences are gone (no audio, no word data), another word's stay", (await DL.call("GET", "/audio/d1")).status === 404 && (await DL.call("GET", "/audio/k1")).status === 200 && !("d1" in r.data.sentences), JSON.stringify(r.data));
+  r = await DL.call("GET", "/stats");
+  check("stats replay without it: its reviews are gone from the per-day totals and the aggregate was rebuilt", (await dsum()) === sumBefore - 4 && r.data.agg.cached === false && !r.data.most_again.some((x) => x.lemma === "삭제"), `${sumBefore} -> ${await dsum()}`);
+  check("another word's reviews are untouched (its cards keep their reps)", (await DL.call("GET", "/words")).data.studying.find((x) => x.lemma === "보존")?.cards.every((c) => c.reps === 2), JSON.stringify((await DL.call("GET", "/words")).data.studying.find((x) => x.lemma === "보존")));
+  r = await DL.call("GET", "/overview");
+  check("the overview still works", r.status === 200);
+  r = await DL.call("POST", "/sync/reviews", { body: { events: [pendingEv] } });
+  check("an offline review for the deleted word is rejected as an unknown card", r.status === 200 && r.data.applied.length === 0 && r.data.rejected.length === 1 && r.data.rejected[0].reason === "unknown card", JSON.stringify(r.data));
+  r = await DL.call("GET", "/admin/vocab-snapshot");
+  check("the vocab snapshot no longer has it", !r.data.learning.includes("삭제") && r.data.learning.includes("보존"));
+  r = await DL.call("GET", "/admin/outbox");
+  check("deleting a second time is 404 (it is gone)", (await DL.call("DELETE", `/words/${enc("삭제")}`)).status === 404 && dv.deletes().length === 1);
+  for (const route of [["POST", `/words/${enc("삭제")}/suspend`], ["POST", `/words/${enc("삭제")}/front`], ["POST", `/words/${enc("삭제")}/known`]]) {
+    check(`${route[1].split("/").pop()} on a deleted word is 404`, (await DL.call(...route)).status === 404);
+  }
+
+  // offline state ops
+  dv.calls.length = 0;
+  r = await DL.call("POST", `/words/${enc("삭제")}/state`, { body: { status: "learning" } });
+  check("a state op without `at` for a deleted word is 404 and sends nothing", r.status === 404 && dv.calls.length === 0, JSON.stringify(r.data));
+  r = await DL.call("POST", `/words/${enc("삭제")}/state`, { body: { status: "learning", at: t1 } });
+  check("a state op queued before the delete is 404", r.status === 404 && dv.puts().length === 0);
+  check("a bad `at` is 400", (await DL.call("POST", `/words/${enc("삭제")}/state`, { body: { status: "learning", at: "x" } })).status === 400);
+
+  // the sync race: /admin/words with snapshot_at
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "again" }], snapshot_at: delAt - 5000 } });
+  check("/admin/words with a snapshot older than the delete skips the word", r.status === 200 && r.data.words === 0 && r.data.skipped === 1 && !(await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "삭제"), JSON.stringify(r.data));
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "again" }] } });
+  check("/admin/words without snapshot_at skips a tombstoned word", r.data.skipped === 1 && r.data.words === 0, JSON.stringify(r.data));
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "again" }, { lemma: "새삭제", english: "fresh" }], snapshot_at: delAt - 1 } });
+  check("one skipped word does not stop the others in the same request", r.data.words === 1 && r.data.skipped === 1 && (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "새삭제"), JSON.stringify(r.data));
+  check("a bad snapshot_at is 400", (await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "x", english: "y" }], snapshot_at: -1 } })).status === 400);
+  r = await DL.call("POST", "/admin/sentences", { body: { sentences: [ds("d9", "삭제"), ds("k9", "보존")] } });
+  check("sentences posted for the deleted word are skipped, others stored", r.status === 200 && r.data.stored === 1 && r.data.skipped === 1 && r.data.ids.join() === "k9", JSON.stringify(r.data));
+  check("audio for a skipped sentence is 404", (await DL.call("PUT", "/admin/audio/d9", { raw: mp3 })).status === 404);
+  r = await DL.call("POST", "/admin/sync/words", { body: { run_id: dRun, words: [{ lemma: "삭제", stage: "done" }, { lemma: "보존", stage: "done" }] } });
+  check("generation progress for the deleted word is skipped", r.status === 200 && r.data.words === 1 && r.data.skipped === 1, JSON.stringify(r.data));
+  // a later snapshot (after a real re-add) works
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "re-added" }], snapshot_at: delAt + 60_000 } });
+  check("a newer snapshot re-adds the word and clears the tombstone", r.data.words === 1 && r.data.skipped === 0 && (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "삭제"), JSON.stringify(r.data));
+  r = await DL.call("POST", "/admin/sentences", { body: { sentences: [ds("d10", "삭제")] } });
+  check("and sentences are accepted again", r.data.stored === 1 && r.data.skipped === 0);
+  // a re-add through the app: a state op newer than the delete is applied
+  await DL.call("DELETE", `/words/${enc("삭제")}`);
+  const del2 = dv.deletes().at(-1).body.at;
+  await new Promise((res) => setTimeout(res, 20));
+  const reAt = Date.now();
+  r = await DL.call("POST", `/words/${enc("삭제")}/state`, { body: { status: "learning", at: reAt } });
+  check("a state op newer than the delete is applied (a real re-add) and passes `at` to the vocab API", r.status === 200 && r.data.applied === true && dv.puts().at(-1).body.at === reAt && reAt > del2, JSON.stringify([r.data, dv.puts().at(-1)]));
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "삭제", english: "x" }] } });
+  check("the state op cleared the tombstone", r.data.skipped === 0 && r.data.words === 1, JSON.stringify(r.data));
+
+  // pending outbox row removed with the word
+  dv.failPut = true;
+  await DL.call("POST", `/words/${enc("대기")}/suspend`); // the write fails: a pending row stays in the outbox
+  dv.failPut = false;
+  check("delete: a pending outbox row exists before the delete", (await DL.call("GET", "/admin/outbox")).data.outbox.some((o) => o.lemma === "대기" && o.sent_at === null));
+  r = await DL.call("DELETE", `/words/${enc("대기")}`);
+  const ob = (await DL.call("GET", "/admin/outbox")).data.outbox;
+  const putsBefore = dv.puts().length;
+  await DL.call("POST", "/sync/reviews", { body: { events: [rev("보존:spelling", Date.now() - 1000)] } }); // (every review request flushes the outbox)
+  check("a suspended word with a pending outbox row: delete removes the row and a later flush sends nothing", r.status === 200 && !ob.some((o) => o.lemma === "대기") && !dv.puts().slice(putsBefore).some((c) => c.path.includes(enc("대기"))), JSON.stringify(ob));
+
+  // a base word deletes its variants
+  dv.calls.length = 0;
+  r = await DL.call("DELETE", `/words/${enc("사과")}`);
+  check("deleting a base word deletes its variants (one vocab DELETE for the base: the API removes its variants itself)", r.status === 200 && r.data.removed.words === 3 && r.data.removed.cards === 6 && r.data.removed.sentences === 3
+    && dv.deletes().length === 1 && dv.deletes()[0].path === `/words/${enc("사과")}` && dv.variants.size === 0, JSON.stringify([r.data, dv.deletes()]));
+  r = await DL.call("GET", "/admin/vocab-snapshot");
+  check("the base's variants are out of the snapshot and the pool", r.data.variants.length === 0 && !(await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma.startsWith("사과")) && !r2has("audio/v1.mp3") && !r2has("audio/b1.mp3"));
+  check("their cards are out of the study batch", !(await DL.call("GET", "/sync/batch?limit=200")).data.cards.some((c) => c.lemma.startsWith("사과")));
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: dvar[0], english: "apology", base: "사과", sense: "kr15830.1", sense_gloss: "apology" }], snapshot_at: dv.deleted.get("사과") - 1 } });
+  check("a variant of the deleted base is not added back by an older snapshot", r.data.skipped === 1);
+
+  // deleting only a variant (the vocab API call is DELETE /variants/<base>/<sense>)
+  dv.set("물", "learning"); dv.setVariant("물", "od9", "water (drink)", "learning");
+  await DL.call("POST", "/admin/vocab-refresh");
+  await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "물", english: "water" }, { lemma: "물#od9", english: "water (drink)", base: "물", sense: "od9", sense_gloss: "water (drink)" }] } });
+  dv.calls.length = 0;
+  r = await DL.call("DELETE", `/words/${enc("물#od9")}`);
+  check("deleting a variant calls DELETE /variants/<base>/<sense> only and keeps the base", r.status === 200 && dv.deletes().length === 1 && dv.deletes()[0].path === `/variants/${enc("물")}/od9`
+    && dv.rows.get("물").status === "learning" && (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "물") && !(await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "물#od9"), JSON.stringify(dv.calls));
+  dv.set("물", "known");
+
+  // mirror: a delete made in the vocab API (korean-dict's Remove) reaches Malmun
+  r = await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "가짜", english: "fake" }, { lemma: "새삭제", english: "fresh" }] } });
+  await DL.call("POST", "/admin/vocab-refresh");
+  await DL.call("POST", "/sync/reviews", { body: { events: dEvs("가짜", ["spelling"]) } });
+  await DL.call("PUT", "/admin/audio/k1", { raw: mp3 }).catch(() => null);
+  dv.rows.set("새삭제", { status: "unknown", via: "explicit", probable: false, ver: ++dv.ver }); // a plain status change to unknown: the API still answers 200
+  dv.deleted.set("가짜", Date.now()); dv.rows.set("가짜", { status: "unknown", via: "explicit", probable: false, ver: ++dv.ver }); // a real delete
+  const getsBefore = dv.calls.length;
+  r = await DL.call("POST", "/admin/vocab-refresh");
+  const poolNow = (await DL.call("GET", "/admin/pool")).data.words.map((w) => w.lemma);
+  check("mirror: a word deleted in the vocab API is purged here after the 404 with deleted_at; a word only set to unknown stays", !poolNow.includes("가짜") && poolNow.includes("새삭제")
+    && dv.calls.slice(getsBefore).some((c) => c.method === "GET" && c.path === `/words/${enc("가짜")}`) && !dv.deletes().some((c) => c.path === `/words/${enc("가짜")}`), JSON.stringify(poolNow));
+  check("mirror: it left a tombstone and its cards and reviews are gone", (await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "가짜", english: "again" }] } })).data.skipped === 1
+    && !(await DL.call("GET", "/sync/batch?limit=200")).data.cards.some((c) => c.lemma === "가짜"));
+  // a word that turns known (Anki) is confirmed with a GET and kept
+  dv.set("보존", "known");
+  const g2 = dv.calls.length;
+  await DL.call("POST", "/admin/vocab-refresh");
+  check("mirror: a learning word that became known is checked with one GET (200) and kept", dv.calls.slice(g2).filter((c) => c.method === "GET" && c.path === `/words/${enc("보존")}`).length === 1
+    && (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "보존"));
+  // an old API without deleted_at: the 404 alone does not purge
+  dv.set("보존", "learning"); await DL.call("POST", "/admin/vocab-refresh");
+  dv.deleted.set("보존", null); dv.rows.set("보존", { status: "unknown", via: "explicit", probable: false, ver: ++dv.ver });
+  await DL.call("POST", "/admin/vocab-refresh");
+  check("mirror: a 404 without deleted_at (an old API) does not purge", (await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "보존"));
+  dv.set("보존", "learning");
+
+  // mirror of a variant removed in the vocab API
+  dv.set("공", "learning"); dv.setVariant("공", "kr1.1", "ball", "learning"); dv.setVariant("공", "kr1.2", "zero", "learning");
+  await DL.call("POST", "/admin/vocab-refresh");
+  await DL.call("POST", "/admin/words", { body: { words: [{ lemma: "공", english: "ball; zero" }, { lemma: "공#kr1.1", english: "ball", base: "공", sense: "kr1.1", sense_gloss: "ball" }, { lemma: "공#kr1.2", english: "zero", base: "공", sense: "kr1.2", sense_gloss: "zero" }] } });
+  await DL.call("PUT", "/admin/audio/k2", { raw: mp3 });
+  await DL.call("POST", "/admin/sentences", { body: { sentences: [ds("g1", "공#kr1.1", ["공", "나"])] } });
+  await DL.call("PUT", "/admin/audio/g1", { raw: mp3 });
+  dv.variants.delete("공#kr1.1"); dv.ver++;
+  dv.calls.length = 0;
+  r = await DL.call("POST", "/admin/vocab-refresh");
+  const poolV = (await DL.call("GET", "/admin/pool")).data.words.map((w) => w.lemma);
+  check("mirror: a variant removed in the vocab API is purged (cards, sentences, audio) after /variants?lemma= confirms; the sibling and base stay",
+    !poolV.includes("공#kr1.1") && poolV.includes("공#kr1.2") && poolV.includes("공") && !r2has("audio/g1.mp3") && dv.calls.some((c) => c.path === "/variants" && c.query.includes("lemma=")), JSON.stringify([poolV, r.data]));
+  check("mirror: no vocab API write was made for a purge", dv.puts().length === 0 && dv.deletes().length === 0);
+  dv.setVariant("공", "kr1.1", "ball", "learning"); // the key coming back does not bring the Malmun word back by itself
+  await DL.call("POST", "/admin/vocab-refresh");
+  check("mirror: the variant returning in the API does not resurrect a purged word (the next sync run adds it as new)", !(await DL.call("GET", "/admin/pool")).data.words.some((w) => w.lemma === "공#kr1.1"));
+
+  check("every delete call went to the fake vocab API", DL.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+
   // ---------- real vocab API is never contacted ----------
-  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && SV.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
+  check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && SV.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && DL.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }
 
 try {

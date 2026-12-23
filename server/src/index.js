@@ -12,6 +12,7 @@ import {
 import { WORD_STATUSES, flushOutbox, loadVocab, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
 import { createRun, patchRun, putWords } from "./syncruns.js";
+import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombstones } from "./delete.js";
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 export { GeminiRelay } from "./chat.js";
@@ -37,6 +38,9 @@ export default {
     await refreshCache(env, { force: true });
     await flushOutbox(env);
     await autoDispatch(env); // a new learning word starts the cloud sentence run (once per 30 min; no-op without the token)
+    try {
+      await env.DB.prepare("DELETE FROM deleted_words WHERE deleted_at < ?1").bind(Date.now() - TOMBSTONE_KEEP_MS).run();
+    } catch (err) { console.error("tombstone prune failed", err); }
   },
 };
 
@@ -44,7 +48,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
 ];
 
 function requireToken(identity) {
@@ -106,6 +110,14 @@ async function route(request, env, url, cors, identity) {
     return json(await markBad(db, decodeURIComponent(m[1])), 200, cors);
   }
 
+  if ((m = pathname.match(/^\/words\/([^/]+)\/delete-info$/)) && method === "GET") {
+    return json(await deleteInfo(env, decodeLemma(m[1])), 200, cors);
+  }
+
+  if ((m = pathname.match(/^\/words\/([^/]+)$/)) && method === "DELETE") {
+    return json(await deleteWord(env, decodeLemma(m[1])), 200, cors);
+  }
+
   if ((m = pathname.match(/^\/words\/([^/]+)\/front$/)) && method === "POST") {
     return json(await moveToFront(db, decodeLemma(m[1])), 200, cors);
   }
@@ -120,7 +132,13 @@ async function route(request, env, url, cors, identity) {
     if (lemma.length > 60) throw new HttpError(400, "bad lemma");
     const body = await readJson(request);
     if (!WORD_STATUSES.includes(body.status)) throw new HttpError(400, `status must be one of ${WORD_STATUSES.join(", ")}`);
-    const result = await setWordState(env, lemma, body.status, HttpError);
+    // `at` = when the user made the change (clients queue it offline). A word deleted since then, or a change that names no
+    // time, cannot bring a deleted word back: 404, which clients drop from their queue. A newer `at` is a real re-add.
+    if (body.at !== undefined && !(Number.isInteger(body.at) && body.at > 0)) throw new HttpError(400, "at must be a time in ms");
+    const goneAt = (await tombstones(db, [lemma])).get(lemma);
+    if (goneAt !== undefined && !(body.at > goneAt)) throw new HttpError(404, "no such word");
+    const result = await setWordState(env, lemma, body.status, HttpError, body.at === undefined ? null : Math.min(body.at, Date.now()));
+    if (goneAt !== undefined && result.applied) await db.prepare("DELETE FROM deleted_words WHERE lemma = ?1").bind(lemma).run();
     if (body.status === "learning" && result.applied) await autoDispatch(env); // (never throws)
     return json(result, 200, cors);
   }
@@ -169,7 +187,7 @@ async function route(request, env, url, cors, identity) {
     requireToken(identity);
     if (pathname === "/admin/words" && method === "POST") {
       const body = await readJson(request);
-      return json(await upsertWords(db, body.words), 200, cors);
+      return json(await upsertWords(db, body.words, body.snapshot_at ?? null), 200, cors);
     }
     if (pathname === "/admin/sentences" && method === "GET") {
       // missing=words: sentences without word data; missing=all (with after=<last id> to page): every active sentence, to redo them.
@@ -238,9 +256,13 @@ async function addSentences(db, list) {
   const now = Date.now();
   const stmts = [];
   const ids = [];
+  // Sentences of a deleted word (tombstone and no words row) are not stored: a run that began before the delete must not bring them back.
+  const gone = await tombstonedWithoutWord(db, list.map((s) => s?.lemma).filter((l) => typeof l === "string"));
+  let skipped = 0;
   for (const s of list) {
     const err = checkShape(s);
     if (err) throw new HttpError(400, err);
+    if (gone.has(s.lemma)) { skipped++; continue; }
     const id = typeof s.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(s.id) ? s.id : `s${hashString(s.lemma + s.ko).toString(36)}${hashString(s.ko + s.lemma).toString(36)}`;
     ids.push(id);
     stmts.push(db.prepare(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, voice, created_at, words, sense) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -248,8 +270,8 @@ async function addSentences(db, list) {
         words = excluded.words, sense = excluded.sense`)
       .bind(id, s.lemma, s.ko, s.en, JSON.stringify(s.lemmas), JSON.stringify(s.extras ?? []), s.voice ?? null, now, s.words ? JSON.stringify(s.words) : null, s.sense ?? null));
   }
-  await db.batch(stmts);
-  return { stored: ids.length, ids };
+  if (stmts.length) await db.batch(stmts);
+  return { stored: ids.length, ids, skipped };
 }
 
 async function putAudio(request, env, id) {

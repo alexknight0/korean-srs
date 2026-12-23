@@ -2,19 +2,21 @@
 // and the status writes (through status_outbox). Writes are real only when VOCAB_WRITE is 'on'.
 
 import { baseOf, isVariantKey, senseIdOf } from "./words.js";
+import { purgeLocal } from "./delete.js";
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CHUNK = 500;
-const SOURCE = "korean-srs";
+const MAX_CONFIRMS = 10; // vocab API confirm calls per refresh (subrequest limit)
+export const SOURCE = "korean-srs";
 
 // Rows the API sends again unchanged (many share one timestamp, so every incremental read repeats them)
 // are not rewritten: D1's free tier allows 100,000 row writes a day.
 // A Worker cannot fetch another Worker on the same workers.dev account over the public URL (it answers
 // 404), so production reaches vocab-api through a service binding (VOCAB_VIA=service). Tests and
 // local runs use plain fetch against VOCAB_API (a fake).
-const vocabFetch = (env, url, init) => (env.VOCAB_VIA === "service" && env.VOCAB_SVC ? env.VOCAB_SVC.fetch(url, init) : fetch(url, init));
+export const vocabFetch = (env, url, init) => (env.VOCAB_VIA === "service" && env.VOCAB_SVC ? env.VOCAB_SVC.fetch(url, init) : fetch(url, init));
 
-const authHeaders = (env) => ({ Authorization: `Bearer ${env.VOCAB_API_TOKEN ?? ""}`, Accept: "application/json" });
+export const authHeaders = (env) => ({ Authorization: `Bearer ${env.VOCAB_API_TOKEN ?? ""}`, Accept: "application/json" });
 
 export async function getMeta(db, key) {
   return (await db.prepare("SELECT value FROM meta WHERE key = ?1").bind(key).first())?.value ?? null;
@@ -50,8 +52,9 @@ async function fetchRows(env, query) {
 
 /** The vocab API's variants (GET /variants?lang=ko, the full list) go to variant_cache and, as one row per key
  *  '<base>#<sense>' with via 'variant', to vocab_cache. Unchanged rows are not rewritten. A variant deleted in the
- *  API suspends its Malmun word (reason 'variant removed', nothing is written back); the word comes back if the same
- *  key returns. An old API (404) or any error leaves everything as it was. Never throws. */
+ *  API (korean-dict's Remove) is purged from Malmun (cards, sentences, reviews) once GET /variants?lemma=<base> confirms the
+ *  sense is gone; nothing is written back. Old rows suspended as 'variant removed' (before purging existed) come back if the key
+ *  returns. An old API (404) or any error leaves everything as it was. Never throws. */
 async function refreshVariants(env) {
   const db = env.DB;
   try {
@@ -81,15 +84,36 @@ async function refreshVariants(env) {
     stmts.push(db.prepare("DELETE FROM vocab_cache WHERE via = 'variant' AND lemma NOT IN (SELECT value FROM json_each(?1))")
       .bind(JSON.stringify(live.map((r) => r.key))));
     stmts.push(...upsertRows(db, live.map((r) => ({ lemma: r.key, status: r.status, via: "variant" }))));
-    stmts.push(db.prepare("UPDATE words SET state = 'suspended', reason = 'variant removed' WHERE base IS NOT NULL AND state != 'suspended' AND lemma NOT IN (SELECT value FROM json_each(?1))").bind(allKeys));
     stmts.push(db.prepare(`UPDATE words SET reason = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM cards c WHERE c.lemma = words.lemma AND c.first_review_at IS NOT NULL)
       THEN 'active' ELSE 'new' END WHERE reason = 'variant removed' AND lemma IN (SELECT value FROM json_each(?1))`).bind(allKeys));
+    // Variant words Malmun has that the list no longer shows.
+    const missing = (await db.prepare("SELECT lemma, base FROM words WHERE base IS NOT NULL AND lemma NOT IN (SELECT value FROM json_each(?1))").bind(allKeys).all()).results;
     await db.batch(stmts);
-    return { variants: rows.length };
+    const purged = await purgeConfirmedVariants(env, missing);
+    return { variants: rows.length, ...(purged ? { purged } : {}) };
   } catch (err) {
     console.error("variant refresh failed", err);
     return { skipped: String(err?.message ?? err) };
   }
+}
+
+/** Of variant words missing from the API's list, purges those whose base word's own variant list (GET /variants?lemma=<base>)
+ *  confirms the sense is gone. At most MAX_CONFIRMS bases per call (Worker subrequest limit); the rest wait for the next refresh.
+ *  Any failure leaves the word as it is. Never throws. */
+async function purgeConfirmedVariants(env, missing) {
+  let purged = 0;
+  const bases = [...new Set(missing.map((m) => m.base))].slice(0, MAX_CONFIRMS);
+  for (const base of bases) {
+    try {
+      const res = await vocabFetch(env, `${env.VOCAB_API}/variants?lang=ko&lemma=${encodeURIComponent(base)}`, { headers: authHeaders(env) });
+      if (!res.ok) continue;
+      const list = (await res.json()).variants;
+      if (!Array.isArray(list)) continue;
+      const alive = new Set(list.map((v) => `${v.lemma}#${v.sense}`));
+      for (const m of missing.filter((x) => x.base === base && !alive.has(x.lemma))) { await purgeLocal(env, m.lemma); purged++; }
+    } catch (err) { console.error(`variant confirm failed for ${base}`, err); }
+  }
+  return purged;
 }
 
 /** Brings vocab_cache (and the variants) up to date. `force` ignores the 2 minute freshness. Never throws: on
@@ -98,6 +122,30 @@ export async function refreshCache(env, opts = {}) {
   const r = await refreshRows(env, opts);
   if (r.refreshed) r.variants = await refreshVariants(env);
   return r;
+}
+
+/** Of `lemmas`, the plain words (not variants) the cache still holds as learning and Malmun has a word row for. */
+async function learningAmong(db, lemmas) {
+  const out = [];
+  for (let i = 0; i < lemmas.length; i += CHUNK) {
+    const r = await db.prepare(`SELECT c.lemma FROM vocab_cache c JOIN words w ON w.lemma = c.lemma
+      WHERE c.status = 'learning' AND c.via IS NOT 'variant' AND c.lemma IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(lemmas.slice(i, i + CHUNK))).all();
+    out.push(...r.results.map((x) => x.lemma));
+  }
+  return out;
+}
+
+/** A word that was learning here and is not any more in the vocab API's rows may have been DELETED there (korean-dict's Remove).
+ *  A status change, or a family word whose root changed, looks the same, so only a 404 from GET /words/<lemma> that carries
+ *  `deleted_at` (the API's tombstone: it really was deleted) purges it from Malmun; any other answer, an old API without the field,
+ *  or a failure leaves it. At most MAX_CONFIRMS per refresh. Never throws. */
+async function mirrorDeletes(env, lemmas) {
+  for (const lemma of lemmas.slice(0, MAX_CONFIRMS)) {
+    try {
+      const res = await vocabFetch(env, `${env.VOCAB_API}/words/${encodeURIComponent(lemma)}?lang=ko`, { headers: authHeaders(env) });
+      if (res.status === 404 && Number.isInteger((await res.json().catch(() => ({}))).deleted_at)) await purgeLocal(env, lemma);
+    } catch (err) { console.error(`delete confirm failed for ${lemma}`, err); }
+  }
 }
 
 async function refreshRows(env, { force = false } = {}) {
@@ -126,8 +174,10 @@ async function refreshRows(env, { force = false } = {}) {
       }
       const gone = body.words.filter((w) => w.status === "unknown" || w.via === "none").map((w) => w.lemma);
       const keep = body.words.filter((w) => !(w.status === "unknown" || w.via === "none"));
+      const wasLearning = await learningAmong(db, body.words.filter((w) => w.status !== "learning").map((w) => w.lemma));
       const stmts = [...deleteRows(db, gone), ...upsertRows(db, keep)];
       if (stmts.length) await db.batch(stmts); // (an empty batch is an error: nothing changed since the last read)
+      await mirrorDeletes(env, wasLearning);
       n += body.words.length;
       last = body;
       if (!body.more) break;
@@ -251,7 +301,7 @@ export const WORD_STATUSES = ["known", "learning", "unknown"];
  *  there, not a delete). Setting a word to learning always asks the API to push it back (a no-op unless it is
  *  probably known) so a probably-known word stops counting as known; the cache is re-read for that word so the Worker agrees with the API. Throws HttpError
  *  502 (nothing changed here) when the vocab API fails. With VOCAB_WRITE off nothing is sent or changed. */
-export async function setWordState(env, lemma, status, HttpError) {
+export async function setWordState(env, lemma, status, HttpError, at = null) {
   const db = env.DB;
   const cached = await db.prepare("SELECT status, via FROM vocab_cache WHERE lemma = ?1").bind(lemma).first() ?? undefined;
   if (env.VOCAB_WRITE !== "on") return { lemma, status, applied: false, dry: true, state: stateOf(cached), delay: null };
@@ -261,7 +311,7 @@ export async function setWordState(env, lemma, status, HttpError) {
   let res;
   try {
     res = await vocabFetch(env, writeUrl(env, lemma), {
-      method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE }),
+      method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE, ...(at === null ? {} : { at }) }),
     });
   } catch (err) { throw fail("write", err); }
   if (!res.ok) throw fail(`write (${res.status})`, null);

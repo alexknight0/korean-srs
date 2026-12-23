@@ -2,6 +2,7 @@
 // Written by the tools through the admin routes; read by GET /words.
 
 import { HttpError } from "./http.js";
+import { tombstonedWithoutWord } from "./delete.js";
 
 export const STAGES = ["queued", "sentences", "audio", "uploading", "done", "failed"];
 export const KEEP_RUNS = 20;
@@ -80,15 +81,19 @@ export async function putWords(db, body, now = Date.now()) {
   const run = await db.prepare("SELECT id FROM sync_runs WHERE id = ?1").bind(runId).first();
   if (!run) throw new HttpError(404, "no such run");
   const stmts = [];
+  // A deleted word (tombstone, no words row) gets no progress record back.
+  const gone = await tombstonedWithoutWord(db, words.map((w) => (typeof w?.lemma === "string" ? w.lemma.normalize("NFC") : "")).filter(Boolean));
+  let skipped = 0;
   for (const w of words) {
     if (!w || typeof w.lemma !== "string" || !w.lemma || w.lemma.length > 100) throw new HttpError(400, "each word needs a lemma");
     if (!STAGES.includes(w.stage)) throw new HttpError(400, `stage must be one of ${STAGES.join(", ")}`);
     for (const k of ["n", "total"]) if (w[k] !== undefined && w[k] !== null && !int(w[k])) throw new HttpError(400, `${k} must be a whole number`);
+    if (gone.has(w.lemma.normalize("NFC"))) { skipped++; continue; }
     stmts.push(db.prepare(`INSERT INTO sync_words (lemma, run_id, stage, n, total, reason, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
       ON CONFLICT (lemma) DO UPDATE SET run_id = excluded.run_id, stage = excluded.stage, n = excluded.n, total = excluded.total, reason = excluded.reason, updated_at = excluded.updated_at`)
       .bind(w.lemma.normalize("NFC"), runId, w.stage, w.n ?? null, w.total ?? null, text(w.reason, 120), now));
   }
   stmts.push(db.prepare("UPDATE sync_runs SET updated_at = ?2, done = (SELECT COUNT(*) FROM sync_words WHERE run_id = ?1 AND stage = 'done') WHERE id = ?1").bind(runId, now));
   await db.batch(stmts);
-  return { run_id: runId, words: words.length };
+  return { run_id: runId, words: words.length - skipped, skipped };
 }

@@ -13,7 +13,8 @@
 // as on the Anki cards when the word has one clear hanja spelling. Learning variants (one meaning of a word that
 // is studied as a word of its own, vocab API /variants, key 사과#kr15830.1) become Malmun words with the meaning as
 // the English prompt; a dictionary word with several common senses is "spread" over them (words.senses, plan D3). Reads the vocab API through Malmun's Worker
-// (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it.
+// (/admin/vocab-snapshot) and directly (GET /words, for when each word was marked); never writes to it. A word Alex deleted
+// in Malmun is not added back by a run whose snapshot is older than the delete (POST /admin/words takes snapshot_at).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -24,6 +25,7 @@ import { englishFor } from './gemini.mjs';
 import { workerToken, vocabToken } from './env.mjs';
 import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet.mjs';
 import { startRun, finishRun, currentRunId } from './progress.mjs';
+import { wordsBody, skippedNote } from './snapshot.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const VOCAB = process.env.VOCAB_API_URL || 'https://vocab-api.alexknight0.workers.dev';
@@ -133,13 +135,14 @@ for (const w of pool.words.filter(needsUpgrade)) {
   if (senses.length) say(`  ${w.lemma}: now spread over ${senses.map((s) => s.g).join(' | ')}`);
 }
 if (upgrades.length) {
-  await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words: upgrades }) });
-  info(`checked ${upgrades.length} existing words for senses, ${upgrades.filter((u) => u.senses.length).length} spread`);
+  const res = await call(`${BASE}/admin/words`, token, { method: 'POST', body: wordsBody(upgrades, snap) });
+  info(`checked ${upgrades.length} existing words for senses, ${upgrades.filter((u) => u.senses.length).length} spread${skippedNote(res)}`);
 }
 if (opt['dry-run']) { info(`dry run: ${words.length} would be added`); return; }
 if (words.length) {
-  await call(`${BASE}/admin/words`, token, { method: 'POST', body: JSON.stringify({ words }) });
-  info(`added ${words.length} to Malmun`);
+  // snapshot_at: a word deleted in Malmun after the snapshot was read is skipped, not added back (see tools/snapshot.mjs).
+  const res = await call(`${BASE}/admin/words`, token, { method: 'POST', body: wordsBody(words, snap) });
+  info(`added ${res?.words ?? words.length} to Malmun${skippedNote(res)}`);
 } else info('no new words');
 // Sentences for every learning word in Malmun that has fewer than 15 (new ones, and words that became learning when
 // their spelling card was first studied); words already full are skipped quickly.

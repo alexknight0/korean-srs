@@ -217,11 +217,19 @@ for (const w of todo) {
       rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.sense ? { sense: a.sense } : {}), ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
     }
     stage(w.lemma, 'uploading');
-    await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
-    for (const r of rows) await api('PUT', `/admin/audio/${encodeURIComponent(r.id)}`, r.audio, { 'Content-Type': 'audio/mpeg' });
-    info(`   uploaded ${rows.length} sentences with audio`);
-    uploadedTotal += rows.length;
-    stage(w.lemma, 'done', rows.length, rows.length);
+    const posted = await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
+    // A word deleted since the run began has its sentences skipped (posted.ids lists the stored ones); one deleted
+    // between the two calls answers 404 to its audio. Neither is a failure of the run.
+    const stored = Array.isArray(posted?.ids) ? new Set(posted.ids) : null;
+    let uploaded = 0;
+    for (const r of rows) {
+      if (stored && !stored.has(r.id)) continue;
+      try { await api('PUT', `/admin/audio/${encodeURIComponent(r.id)}`, r.audio, { 'Content-Type': 'audio/mpeg' }); uploaded++; }
+      catch (err) { if (!/-> 404/.test(err.message)) throw err; }
+    }
+    info(`   uploaded ${uploaded} sentences with audio${uploaded < rows.length ? ` (${rows.length - uploaded} skipped: word deleted meanwhile)` : ''}`);
+    uploadedTotal += uploaded;
+    stage(w.lemma, 'done', uploaded, rows.length);
   }
   summary.push({ lemma: w.lemma, added: accepted.length, wanted: need });
   } catch (err) {

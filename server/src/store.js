@@ -10,6 +10,7 @@ import { baseOf, groupWords, isVariantKey } from "./words.js";
 export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
+import { tombstones } from "./delete.js";
 import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -583,10 +584,15 @@ function cleanSenses(list, lemma) {
 /** Words to study. An ordinary word has a plain lemma (no ':' or '#'); `senses` [{g, d?}] lists the senses a
  *  dictionary-derived word spreads over (omitted = unchanged, null = none). A variant has base, sense, sense_gloss
  *  (and optionally sense_detail), and its lemma must be '<base>#<sense>'. */
-export async function upsertWords(db, words) {
+export async function upsertWords(db, words, snapshotAt = null) {
   if (!Array.isArray(words) || !words.length || words.length > 500) throw new HttpError(400, "words must be a list of 1-500");
+  if (snapshotAt !== null && (!Number.isInteger(snapshotAt) || snapshotAt <= 0)) throw new HttpError(400, "snapshot_at must be a time in ms");
   const now = Date.now();
   const stmts = [];
+  // A word deleted after the caller read the vocab API (its snapshot_at is not newer than the delete) is skipped, not added
+  // back (decision: the vocab API's own tombstone also refuses older learning rows). Without snapshot_at any tombstone skips.
+  const deleted = await tombstones(db, words.map((w) => (typeof w?.lemma === "string" ? w.lemma.normalize("NFC").trim() : "")).filter(Boolean));
+  let skipped = 0;
   for (const w of words) {
     if (!w || typeof w.lemma !== "string" || !w.lemma.trim() || typeof w.english !== "string" || !w.english.trim()) {
       throw new HttpError(400, "each word needs lemma and english");
@@ -608,6 +614,9 @@ export async function upsertWords(db, words) {
     } else if (lemma.includes("#")) throw new HttpError(400, `bad lemma ${lemma}`);
     const sensesSet = w.senses !== undefined ? 1 : 0;
     const senses = sensesSet ? cleanSenses(w.senses, lemma) : null;
+    const goneAt = deleted.get(lemma);
+    if (goneAt !== undefined && (snapshotAt === null || snapshotAt <= goneAt)) { skipped++; continue; }
+    if (goneAt !== undefined) stmts.push(q(db, "DELETE FROM deleted_words WHERE lemma = ?1", lemma)); // a real re-add
     stmts.push(q(db, `INSERT INTO words (lemma, english, origin, deck, state, created_at, base, sense, sense_gloss, sense_detail, senses) VALUES (?1, ?2, ?3, ?4, 'new', ?5, ?6, ?7, ?8, ?9, ?10)
       ON CONFLICT (lemma) DO UPDATE SET english = excluded.english, origin = COALESCE(excluded.origin, origin), deck = COALESCE(excluded.deck, deck),
         base = COALESCE(excluded.base, base), sense = COALESCE(excluded.sense, sense), sense_gloss = COALESCE(excluded.sense_gloss, sense_gloss),
@@ -617,8 +626,8 @@ export async function upsertWords(db, words) {
       stmts.push(q(db, "INSERT OR IGNORE INTO cards (id, lemma, kind) VALUES (?1, ?2, ?3)", cardId(lemma, kind), lemma, kind));
     }
   }
-  await db.batch(stmts);
-  return { words: words.length };
+  if (stmts.length) await db.batch(stmts);
+  return { words: words.length - skipped, skipped };
 }
 
 export async function poolForGenerator(env, settings) {

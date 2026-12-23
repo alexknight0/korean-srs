@@ -35,7 +35,9 @@ const jwks = createServer((req, res) => { res.setHeader("Content-Type", "applica
 
 // Fake vocab API: status per lemma, records every call.
 const vocab = { rows: new Map(), ver: 1, calls: [] };
-vocab.set = (lemma, status, via = "explicit", probable = false) => { vocab.ver++; vocab.rows.set(lemma, { status, via, probable: !!probable, ver: vocab.ver }); };
+vocab.deleted = new Map(); // lemma -> deleted_at (DELETE /words/<lemma>: the row stays as unknown so since readers hear of it)
+vocab.failDelete = false;
+vocab.set = (lemma, status, via = "explicit", probable = false) => { vocab.ver++; vocab.deleted.delete(lemma); vocab.rows.set(lemma, { status, via, probable: !!probable, ver: vocab.ver }); };
   // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
 vocab.setProbable = (lemma) => { vocab.ver++; vocab.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: vocab.ver }); };
 vocab.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
@@ -89,9 +91,20 @@ createServer((req, res) => {
       return res.end(JSON.stringify({ lemma, group: lemma, required_days: 60, previous: 60, delayed: false, qualifies: false }));
     }
     const one = url.pathname.match(/^\/words\/([^/]+)$/);
+    if (req.method === "DELETE" && one) { // the vocab API's DELETE /words/<lemma>: row gone, variants gone, since readers see unknown
+      if (vocab.failDelete) { res.statusCode = 500; return res.end("{}"); }
+      const lemma = decodeURIComponent(one[1]);
+      const had = vocab.rows.has(lemma) && !vocab.deleted.has(lemma);
+      vocab.ver++;
+      vocab.rows.set(lemma, { status: "unknown", via: "explicit", probable: false, ver: vocab.ver });
+      vocab.deleted.set(lemma, Date.now());
+      for (const k of [...vocab.variants.keys()]) if (k.startsWith(`${lemma}#`)) vocab.variants.delete(k);
+      return res.end(JSON.stringify({ deleted: had, variants_deleted: 0, applied: true, now: Date.now() }));
+    }
     if (req.method === "GET" && one) {
       const lemma = decodeURIComponent(one[1]);
       const r = vocab.rows.get(lemma);
+      if (vocab.deleted.has(lemma)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "no such word", deleted_at: vocab.deleted.get(lemma), deleted_by: "korean-dict" })); }
       return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? vocab.view(r) : { status: "unknown", via: "none" }) }));
     }
     const m = url.pathname.match(/^\/words\/(.+)$/);
