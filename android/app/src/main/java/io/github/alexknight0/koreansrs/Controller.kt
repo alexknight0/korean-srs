@@ -20,6 +20,8 @@ import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.net.ApiError
 import io.github.alexknight0.koreansrs.net.AudioCache
+import io.github.alexknight0.koreansrs.net.audioPlan
+import io.github.alexknight0.koreansrs.net.readyCount
 import io.github.alexknight0.koreansrs.net.ChatClient
 import io.github.alexknight0.koreansrs.net.ChatEvent
 import io.github.alexknight0.koreansrs.net.ChatRequest
@@ -205,6 +207,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun changed() {
         ss = session.state
         runCatching { store.saveState(session.state) }
+        refreshReady()
     }
 
     private fun say(msg: String) { toast = msg }
@@ -331,7 +334,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                     // Connectivity regained: send the queue, and fetch cards if there is nothing to study.
                     scope.launch {
                         if (device == null) return@launch
-                        if (session.state.queue.isEmpty()) refill() else sync()
+                        if (session.state.queue.isEmpty()) refill() else { sync(); prefetch() } // back on Wi-Fi: the rest of the audio
                     }
                 }
             })
@@ -758,7 +761,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         device = n
     }
 
-    /** Downloads the audio of queued listening cards (3 at a time) and drops files nobody needs once the cache is over its cap. */
+    /** Downloads the audio of queued listening cards (3 at a time, see downloadAudio) and drops files nobody needs once the cache is over its cap. */
     private fun prefetch() {
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
@@ -790,24 +793,39 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Downloads the sentence audio of [cards] that is not saved yet, 3 at a time. */
+    /** Mobile data (or any metered connection) only gets the next sentences of each card; Wi-Fi gets every sentence of the queue. */
+    private fun wholeQueueAudio(): Boolean {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return runCatching { !cm.isActiveNetworkMetered }.getOrDefault(false)
+    }
+
+    /** Downloads the sentence audio of [cards] that is not saved yet (all sentences on Wi-Fi, see [audioPlan]), 3 at a time,
+     *  until the cache is full. */
     private suspend fun downloadAudio(cards: List<Card>) {
         val a = api ?: return
-        // Each card's sentence and the next two it would play if it comes back (Again / learning steps).
-        val todo = ArrayDeque(cards.filter { it.isListening }.flatMap { c -> listOf(c) + (1..2).runningFold(c) { x, _ -> x.nextSentence() }.drop(1) }
-            .filter { it.prompt.sentenceId != null && audioCache.get(it.prompt.sentenceId!!) == null }.distinctBy { it.prompt.sentenceId })
+        val todo = ArrayDeque(withContext(Dispatchers.IO) { audioPlan(cards, wholeQueueAudio()) { audioCache.has(it) } })
         val keep = wantedAudio()
         coroutineScope {
             (1..3).map {
                 async {
-                    while (true) {
+                    while (!audioCache.full()) {
                         val c = todo.removeFirstOrNull() ?: break
-                        try { audioCache.put(c.prompt.sentenceId!!, a.audio(c.prompt.audioUrl ?: "/audio/${c.prompt.sentenceId}"), keep) }
+                        try { audioCache.put(c.id, a.audio(c.url), keep); refreshReady() }
                         catch (e: ApiError) { if (e.kind == ErrorKind.NETWORK || e.isAuth) break }
                     }
                 }
             }.awaitAll()
         }
+        refreshReady()
+    }
+
+    /** Listening cards of the queue whose sentence is saved on the phone / listening cards in the queue; null until counted. */
+    var offlineReady by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+
+    private fun refreshReady() {
+        val q = session.state.queue.filter { session.mode == "all" || it.kind == session.mode }
+        scope.launch { offlineReady = withContext(Dispatchers.IO) { readyCount(q) { audioCache.has(it) } } }
     }
 
     // ---------------------------------------------------------------- stats and settings

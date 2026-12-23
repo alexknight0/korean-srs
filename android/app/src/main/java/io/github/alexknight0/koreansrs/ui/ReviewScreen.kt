@@ -35,6 +35,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -208,6 +210,11 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
                     textDecoration = if (i == now) TextDecoration.Underline else null)
             }
             now?.let { Text(kinds[it].third, color = kinds[it].second, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("count-word")) }
+        }
+        // How many listening cards of the queue have their audio saved on the phone (so they play with no network).
+        c.offlineReady?.takeIf { it.second > 0 }?.let { (n, total) ->
+            Text("↓$n/$total", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.semantics { contentDescription = "$n of $total listening cards ready offline" }.testTag("offline-ready"))
         }
         // Sync happens by itself; the symbol only says where things stand (a tap still sends now).
         val (icon, desc) = when {
