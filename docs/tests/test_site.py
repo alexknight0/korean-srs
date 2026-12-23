@@ -488,6 +488,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     ctx.close()
 
     test_word_popup(browser, base, info, admin, errors)
+    test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
@@ -605,27 +606,25 @@ def test_word_popup(browser, base, info, admin, errors):
     card = page.inner_text("#word-card")
     check("책" in card and "book" in card and "Known" in card, f"popup: hovering the particle opens the card with its meanings {card!r}")
     check(page.locator("#word-card .wc-state").count() == 0, "popup: a known word does not repeat its state above the buttons")
-    check(page.locator("#word-card .wc-hanja").count() == 0, "popup: the hanja are inside the meanings, not in a separate section")
+    check(page.locator("#word-card .wc-body > .wc-hanja").count() == 0 and page.locator("#word-card .wc-meaning .wc-hanja").count() == 1, "popup: the hanja are inside the meanings, not in a separate section")
     check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).outlineStyle") == "solid", "popup: the word whose card is open is outlined")
     check(page.eval_on_selector('#ans-ko .w[data-lemma="책"]', "e => getComputedStyle(e).cursor") == "pointer", "popup: words have a pointer cursor")
-    page.hover("#word-card .wc-meaning >> nth=0")
-    check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).backgroundColor") != "rgba(0, 0, 0, 0)", "popup: a clickable meaning lights up under the mouse")
-    check(page.eval_on_selector("#word-card .wc-meaning >> nth=0", "e => getComputedStyle(e).cursor") == "pointer", "popup: a clickable meaning has a pointer cursor")
+    check(page.locator("#word-card .wc-meaning").count() == 3 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book"),
+          "popup: the meanings are listed one per row")
+    check(page.locator("#word-card .wc-meaning .wc-mbody").count() == 2 and page.locator("#word-card .wc-mdefs").count() == 2 and "printed pages" in page.inner_text("#word-card .wc-mdefs >> nth=0") and "counting books" in page.inner_text("#word-card"),
+          "popup: every meaning is expanded with its definitions (nothing to click open)")
     check(page.eval_on_selector("#word-card .wc-mp >> nth=0", "e => getComputedStyle(e).cursor + ':' + e.title") == "help:noun", "popup: the part of speech is hover-only: help cursor and its full name")
-    check(page.eval_on_selector("#word-card .wc-meaning >> nth=2", "e => getComputedStyle(e).cursor") == "default", "popup: a meaning with nothing to open has the plain cursor")
-    check(page.locator("#word-card .wc-meaning").count() == 3 and page.inner_text("#word-card .wc-meaning >> nth=0").startswith("book") and page.locator("#word-card .wc-mbody").count() == 0,
-          "popup: the meanings are listed one per row, all closed")
-    page.click("#word-card .wc-mtop >> nth=0")
-    check(page.locator("#word-card .wc-mdefs li").count() == 2 and "printed pages" in page.inner_text("#word-card .wc-mdefs"), "popup: clicking a meaning opens its definitions")
     hj = page.eval_on_selector_all("#word-card .wc-meaning >> nth=0 >> .wc-hanja-rows > *", "es => es.map(e => e.textContent)")
     check(hj == ["冊", "책", "book"] and page.inner_text("#word-card .wc-hanja-word") == "冊", f"popup: the hanja of the meaning are shown inside it {hj}")
-    check(page.locator("#word-card .wc-meaning.has-defs").count() == 2, "popup: a meaning with no definitions and no hanja is not expandable")
-    page.click("#word-card .wc-mtop >> nth=1")
-    check(page.locator("#word-card .wc-mbody").count() == 1 and "counting books" in page.inner_text("#word-card .wc-mbody") and page.locator("#word-card .wc-hanja").count() == 0,
-          "popup: only one meaning is open at a time (opening another closes the first)")
-    page.click("#word-card .wc-mtop >> nth=1")
-    check(page.locator("#word-card .wc-mbody").count() == 0, "popup: clicking again closes the meaning")
-    page.click("#word-card .wc-mtop >> nth=0")  # open the first again: its hanja link is checked below
+    page.click("#word-card .wc-mtop >> nth=0")
+    check(page.locator("#word-card .wc-mbody").count() == 2, "popup: clicking a meaning changes nothing")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/word-popup-desktop.png"))
+    # layout: the word and Dictionary link on top, the buttons at the bottom, only the meanings in between scroll
+    lay = page.evaluate("""() => { const c = document.getElementById('word-card'), h = c.querySelector('.wc-head'), b = c.querySelector('.wc-body'), f = c.querySelector('.wc-foot');
+      return {ch: c.clientHeight, ov: getComputedStyle(c).overflowY, bo: getComputedStyle(b).overflowY, order: [...c.children].map(x => x.className),
+        inside: [h, f].every(x => x.getBoundingClientRect().top >= c.getBoundingClientRect().top && x.getBoundingClientRect().bottom <= c.getBoundingClientRect().bottom),
+        btns: f.querySelectorAll('[data-status]').length}; }""")
+    check(lay["order"] == ["wc-head", "wc-body", "wc-foot"] and lay["bo"] == "auto" and lay["ov"] == "hidden" and lay["inside"] and lay["btns"] == 3, f"popup: fixed head and foot, scrolling middle {lay}")
     card = page.inner_text("#word-card")
     check("null" not in card and "undefined" not in card, f"popup: the card shows no null/undefined text {card!r}")
     check(page.get_attribute("#word-card .wc-dict", "href") == "https://alexknight0.github.io/korean-dict/#w=%EC%B1%85" and page.get_attribute("#word-card .wc-dict", "target") == "_blank",
@@ -634,7 +633,7 @@ def test_word_popup(browser, base, info, admin, errors):
     with page.expect_popup() as pop0:
         page.click("#word-card .wc-hanja-char")
     pop0.value.close()
-    check(page.locator("#word-card .wc-mbody").count() == 1, "popup: clicking a hanja link does not close the opened meaning")
+    check(page.locator("#word-card .wc-mbody").count() == 2, "popup: clicking a hanja link leaves the meanings as they are")
     with page.expect_popup() as pop:  # the link opens in a new tab (the card must not swallow the click)
         page.click("#word-card .wc-dict")
     check("korean-dict/#w=" in pop.value.url, f"popup: clicking the dictionary link opens it {pop.value.url}")
@@ -675,6 +674,9 @@ def test_word_popup(browser, base, info, admin, errors):
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '책'")
     page.click('#word-card [data-status="learning"]')
     page.wait_for_function("document.querySelector('#ans-ko .w[data-lemma=\"책\"]').classList.contains('w-learning')")
+    for _ in range(100):  # the change is sent in the background
+        if get_json(ctl + "/vocab-delays") == ["달", "책"]: break
+        page.wait_for_timeout(100)
     check(get_json(ctl + "/vocab-delays") == ["달", "책"], "popup: known -> learning asks the API for a delay (it is a no-op there)")
     check("Pushed back" not in page.inner_text("#word-card"), "popup: no delay message for a known word")
     saved = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.words")
@@ -682,22 +684,34 @@ def test_word_popup(browser, base, info, admin, errors):
     page.click('#word-card [data-status="unknown"]')
     page.wait_for_function("document.querySelector('#ans-ko .w[data-lemma=\"책\"]').classList.contains('w-unknown')")
     check(page.get_attribute('#word-card [data-status="unknown"]', "aria-pressed") == "true", "popup: Unknown is marked after changing to it")
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).ops.length === 0")
     puts = [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT" and c["path"] == "/words/책"]
     check([c["body"]["status"] for c in puts] == ["learning", "unknown"], f"popup: fake vocab API history for 책 {[c['body'] for c in puts]}")
 
-    # a failed request leaves the state alone and shows a toast
+    # a state change applies at once and is sent in the background: a request that fails stays queued, nothing is lost
     ctx.route("**/words/*/state", lambda r: r.abort())
     page.click('#word-card [data-status="known"]')
-    page.wait_for_function("document.getElementById('toast').textContent.includes(\"Can't reach\")")
-    check(page.get_attribute('#ans-ko .w[data-lemma="책"]', "class") == "w w-unknown", "popup: a network error leaves the word unchanged")
+    check(page.get_attribute('#ans-ko .w[data-lemma="책"]', "class") == "w w-known" and page.get_attribute('#word-card [data-status="known"]', "aria-pressed") == "true",
+          "popup: a change shows at once, before (and without) the server's answer")
+    page.click('#word-card [data-status="learning"]')
+    page.click('#word-card [data-status="known"]')
+    ops = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).ops")
+    check(ops == [{"type": "state", "lemma": "책", "status": "known"}], f"popup: one pending change per word, the newest {ops}")
+    check("Can't reach" not in page.inner_text("#toast"), "popup: a failed send shows no error toast")
     ctx.unroute("**/words/*/state")
-
-    # offline: the buttons are disabled and say why
+    puts_before = len([c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT" and c["path"] == "/words/책"])
+    # offline: the buttons still work (queued), and the change is sent when the connection is back
     ctx.set_offline(True)
-    page.wait_for_function("document.querySelector('#word-card .wc-note')?.textContent.includes('Connect to change')")
-    check(page.is_disabled('#word-card [data-status="known"]'), "popup: offline the state buttons are disabled with 'Connect to change'")
+    page.click('#word-card [data-status="unknown"]')
+    check(page.get_attribute('#ans-ko .w[data-lemma="책"]', "class") == "w w-unknown" and not page.is_disabled('#word-card [data-status="known"]'),
+          "popup: offline the buttons still work and the change shows at once")
+    check(page.locator("#word-card .wc-note").count() == 0, "popup: no 'Connect to change' note any more")
     ctx.set_offline(False)
-    page.wait_for_function("!document.querySelector('#word-card [data-status=known]').disabled")
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).ops.length === 0")
+    puts = [c for c in get_json(ctl + "/vocab-calls") if c["method"] == "PUT" and c["path"] == "/words/책"]
+    check(len(puts) == puts_before + 1 and puts[-1]["body"]["status"] == "unknown", f"popup: only the newest queued change reached the fake vocab API {[c['body']['status'] for c in puts]}")
+    check(page.get_attribute('#ans-ko .w[data-lemma="책"]', "class") == "w w-unknown", "popup: the word stays unknown after the sync")
 
     # 1 / 2 work while the popup is open
     page.keyboard.press("2")
@@ -720,6 +734,7 @@ def test_word_popup(browser, base, info, admin, errors):
         if lemma == "의자":
             tops = page.eval_on_selector_all("#word-card .wc-hanja-char", "es => es.map(e => Math.round(e.getBoundingClientRect().top))")
             check(len(tops) == 2 and tops[0] < tops[1], f"popup: the hanja characters are listed one below the other {tops}")
+            page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/word-popup-phone.png"))
         page.mouse.move(5, 700)
         page.wait_for_selector("#word-card", state="detached")
     # a short window: the card stays BELOW the word (never over the sentence) and scrolls
@@ -727,12 +742,15 @@ def test_word_popup(browser, base, info, admin, errors):
     b = word_box(page, "별")
     page.mouse.move(b["l"] + 2, (b["t"] + b["b"]) / 2)
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
-    r = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, e.scrollHeight, e.clientHeight]; }")
+    r = page.eval_on_selector("#word-card", "e => { const r = e.getBoundingClientRect(), b = e.querySelector('.wc-body'); return [r.top, r.bottom, b.scrollHeight, b.clientHeight]; }")
     b = word_box(page, "별")
-    check(r[0] >= b["b"] and r[1] <= 480 and r[2] > r[3], f"popup: in a short window the card is below the word, inside the screen and scrollable {r} word bottom {b['b']}")
-    page.eval_on_selector("#word-card", "e => { e.scrollTop = 60; }")
-    page.click("#word-card .wc-meaning >> nth=7")  # opening a meaning must not scroll the card back to the top
-    check(page.eval_on_selector("#word-card", "e => e.scrollTop") > 0, "popup: opening a meaning keeps the scroll position")
+    check(r[0] >= b["b"] and r[1] <= 480 and r[2] > r[3], f"popup: in a short window the card is below the word, inside the screen and its meanings scroll {r} word bottom {b['b']}")
+    foot = page.eval_on_selector("#word-card .wc-foot", "e => e.getBoundingClientRect().bottom")
+    page.eval_on_selector("#word-card .wc-body", "e => { e.scrollTop = 60; }")
+    page.click('#word-card [data-status="known"]')  # a state change must not scroll the meanings back to the top
+    check(page.eval_on_selector("#word-card .wc-body", "e => e.scrollTop") > 0, "popup: a state change keeps the scroll position of the meanings")
+    check(page.eval_on_selector("#word-card .wc-foot", "e => e.getBoundingClientRect().bottom") == foot and page.is_visible('#word-card [data-status="unknown"]'), "popup: the buttons stay in place while the meanings scroll")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/word-popup-short.png"))
     page.set_viewport_size({"width": 390, "height": 844})
     page.mouse.move(5, 700)
     page.wait_for_selector("#word-card", state="detached")
@@ -761,6 +779,37 @@ def test_word_popup(browser, base, info, admin, errors):
     page.tap('#ans-ko .w[data-lemma="별"]')
     page.wait_for_function("document.querySelector('#word-card .wc-lemma')?.textContent === '별'")
     check(page.locator("#word-card").count() == 1, "popup: tapping another word switches the card")
+    ctx.close()
+
+
+def test_listening_rotation(browser, base, info, errors):
+    """Again on a listening card brings it back with the word's next sentence (prompt.alts), and its popup has word data."""
+    ctx = new_context(browser, base, info)
+    card = popup_card("sa1")
+    alt = lambda sid: {"sentenceId": sid, "audioUrl": f"/audio/{sid}", "ko": POPUP_KO, "en": f"alt {sid}", "lemma": "고르다", "word": "to choose", "origin": ""}
+    card["prompt"]["alts"] = [alt("sa2"), alt("sa3")]
+    card["state"] = 1
+    card["preview"] = {"again": {"state": 1, "due": int(time.time() * 1000) + 60000, "in": 60000, "stability": 1}, "good": {"state": 2, "due": 0, "in": 86400000, "stability": 5}}
+
+    def serve(route):
+        data = route.fetch().json()
+        data["cards"] = [card]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+    ctx.route("**/sync/batch**", serve)
+    ctx.route("**/sentences/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"sentences": {
+        sid: {"segs": card["prompt"]["segs"], "words": POPUP_WORDS} for sid in ("sa2", "sa3")}})))
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    first = lambda: page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.sentenceId")
+    check(first() == "sa1", "rotation: the card starts with its own sentence")
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.alts.every(a => a.segs)", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    page.keyboard.press("1")
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.sentenceId !== 'sa1'", timeout=10000)
+    st = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt")
+    check(st["sentenceId"] == "sa2" and [a["sentenceId"] for a in st["alts"]] == ["sa3", "sa1"] and st["segs"], f"rotation: Again brings the card back with the next sentence, with word data {st['sentenceId']} {[a['sentenceId'] for a in st['alts']]}")
     ctx.close()
 
 

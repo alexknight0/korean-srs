@@ -16,7 +16,7 @@ export const S = {
   meta: null, // {now, day, settings, counts} of the last batch
   queue: [], // cards still to study, in order; learning cards carry localDue (ms) until they are due
   events: [], // review/undo events not yet accepted by the server
-  ops: [], // word/sentence actions not yet accepted: {type: bad|suspend|known, sentenceId|lemma}
+  ops: [], // word/sentence actions not yet accepted: {type: bad|suspend|known|state, sentenceId|lemma, status (state)}
   history: [], // answered cards, newest last: {eventId, card} (the card as it was before the answer)
   rejected: 0, // events the server refused (shown nowhere but kept for debugging)
 };
@@ -36,6 +36,9 @@ export function reset() {
   Object.assign(S, { uid: null, meta: null, queue: [], events: [], ops: [], history: [], rejected: 0 });
   try { localStorage.removeItem(KEY); } catch {}
 }
+
+/** Set by the page: called with the server's answer to a queued word state change. */
+export const hooks = { onWordState: null };
 
 export const pendingCount = () => S.events.length + S.ops.length;
 
@@ -131,6 +134,18 @@ export function wordAction(lemma, type) {
   save();
 }
 
+/** Known / Learning / Unknown from the word popup: applied here at once and sent later with the rest (one pending change
+ *  per word: a newer tap replaces an unsent one). */
+export function queueWordState(lemma, status) {
+  setWordState(lemma, status);
+  S.ops = S.ops.filter((o) => !(o.type === "state" && o.lemma === lemma));
+  S.ops.push({ type: "state", lemma, status });
+  save();
+}
+
+/** A word change is still waiting to be sent. */
+export const hasPendingState = (lemma) => S.ops.some((o) => o.type === "state" && o.lemma === lemma);
+
 /** After a word's state changed: every saved card (queue and undo history) whose sentence has that lemma shows the new state. */
 export function setWordState(lemma, state) {
   for (const c of [...S.queue, ...S.history.map((h) => h.card)]) {
@@ -178,7 +193,13 @@ async function doFlush() {
       const op = S.ops[0];
       try {
         if (op.type === "bad") await api.markBad(op.sentenceId);
-        else await api.wordAction(op.lemma, op.type === "known" ? "known" : "suspend");
+        else if (op.type === "state") {
+          const r = await api.setWordState(op.lemma, op.status);
+          S.ops = S.ops.filter((x) => x !== op); // (a tap meanwhile replaced it with a newer op: that one stays)
+          save();
+          hooks.onWordState?.(r);
+          continue;
+        } else await api.wordAction(op.lemma, op.type === "known" ? "known" : "suspend");
       } catch (e) {
         if (e.kind !== "notfound") throw e; // a word or sentence the server does not know is dropped
       }

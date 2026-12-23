@@ -364,26 +364,21 @@ const dictLink = (lemma) => `${DICT_URL}#w=${encodeURIComponent(lemma.normalize(
 const hanjaLink = (c) => `${DICT_URL}#h=${encodeURIComponent(c)}`;
 const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: "_blank", rel: "noopener", title, text });
 
-/** The dictionary's meanings as one numbered list (like the Smarter Subtitles popup): the gloss, its part of speech and
- *  the homonym's hanja; a click opens a meaning's English definitions. Without a list, the short gloss. */
+/** The dictionary's meanings as one numbered list (like the Android popup): the gloss, its part of speech, its English
+ *  definitions and the homonym's hanja, every meaning expanded. Without a list, the short gloss. */
 const POS_NAMES = { "n.": "noun", "pron.": "pronoun", "v.": "verb", "adj.": "adjective", "adv.": "adverb", "aux. v.": "auxiliary verb", "aux. adj.": "auxiliary adjective",
   "det.": "determiner", "num.": "numeral", "interj.": "interjection", "conj.": "conjunction", "part.": "particle", "suf.": "suffix", "pref.": "prefix" };
 
 function meaningsView(info) {
   const ms = info.meanings ?? [];
   if (!ms.length) return el("div", { class: "wc-en", text: info.en || "No meaning found" });
-  return el("ol", { class: "wc-meanings" }, ms.map((m, i) => {
-    const expandable = (m.d ?? []).length > 0 || !!m.h; // definitions and/or hanja to show
-    const open = expandable && popup.open === i; // one meaning is open at a time
-    return el("li", { class: "wc-meaning" + (expandable ? " has-defs" : "") + (open ? " open" : ""), "aria-expanded": expandable ? String(open) : null },
-      // Only the heading row toggles, so clicking a link inside the opened meaning does not close it.
-      el("div", { class: "wc-mtop", onclick: expandable ? () => { popup.open = open ? null : i; renderPopup(); } : null },
-        el("span", { class: "wc-mg", text: m.g }),
-        m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null),
-      open ? el("div", { class: "wc-mbody" },
-        (m.d ?? []).length ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null,
-        m.h ? hanjaOfMeaning(m.h, info.hanja ?? []) : null) : null);
-  }));
+  return el("ol", { class: "wc-meanings" }, ms.map((m) => el("li", { class: "wc-meaning" },
+    el("div", { class: "wc-mtop" },
+      el("span", { class: "wc-mg", text: m.g }),
+      m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null),
+    (m.d ?? []).length || m.h ? el("div", { class: "wc-mbody" },
+      (m.d ?? []).length ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null,
+      m.h ? hanjaOfMeaning(m.h, info.hanja ?? []) : null) : null)));
 }
 
 /** The hanja of one meaning: its spelling and a row per character; a spelling with no character details (a loanword's
@@ -409,27 +404,30 @@ function renderPopup() {
   if (!info) return closePopup();
   const online = navigator.onLine !== false;
   const btn = (status, label) => el("button", {
-    type: "button", "data-status": status, "aria-pressed": String(info.state === status), disabled: online ? null : true,
+    type: "button", "data-status": status, "aria-pressed": String(info.state === status),
     onclick: () => changeWord(popup.lemma, status),
   }, label);
-  // replaceChildren turns a null into the text "null", so the list is filtered first.
-  const kids = [
-    el("div", { class: "wc-head" },
-      el("div", { class: "wc-lemma", text: popup.lemma }),
-      extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`)),
+  // replaceChildren turns a null into the text "null", so the lists are filtered first.
+  // Fixed at the top: the word and the Dictionary link (the sentence stays visible above the card). Only the meanings
+  // scroll. Fixed at the bottom: the state buttons, Ask AI and notes.
+  const head = el("div", { class: "wc-head" },
+    el("div", { class: "wc-lemma", text: popup.lemma }),
+    extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${popup.lemma} in the dictionary`));
+  const body = el("div", { class: "wc-body" }, ...[
     meaningsView(info),
     ...((info.meanings ?? []).length ? [] : (info.hanja ?? []).map(hanjaView)), // with a meaning list the hanja are inside the meanings
+  ].filter(Boolean));
+  const foot = el("div", { class: "wc-foot" }, ...[
     // The pressed Known / Learning / Unknown button already says the state; only probably known and ignored have none.
     info.state === "probable" || info.state === "ignored" ? el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }) : null,
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
     R.card.prompt.sentenceId ? el("button", { type: "button", class: "wc-ask", disabled: online ? null : true, onclick: () => openChat(popup.anchor) }, "✦ Ask AI") : null,
-    online ? null : el("div", { class: "wc-note", text: "Connect to change" }),
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
-  ].filter(Boolean);
-  const scrolled = popup.node.scrollTop; // a re-render (opening a meaning, a state change) must not jump back to the top
-  popup.node.replaceChildren(...kids);
+  ].filter(Boolean));
+  const scrolled = popup.node.querySelector(".wc-body")?.scrollTop ?? 0; // a re-render (a state change) must not jump back to the top
+  popup.node.replaceChildren(head, body, foot);
   positionPopup();
-  popup.node.scrollTop = scrolled;
+  body.scrollTop = scrolled;
 }
 
 function openPopup(anchor) {
@@ -453,23 +451,27 @@ function scheduleClose() {
   popupCloseTimer = setTimeout(closePopup, 250);
 }
 
-async function changeWord(lemma, status) {
-  if (navigator.onLine === false) return;
-  let r;
-  try {
-    r = await api.setWordState(lemma, status);
-  } catch (e) {
-    if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
-    return toast(e.kind === "network" ? "Can't reach the server. The word was not changed." : e.message);
-  }
+/** Known / Learning / Unknown: shown at once (spans, popup, saved cards) and sent in the background, also offline. */
+function changeWord(lemma, status) {
+  off.queueWordState(lemma, status);
+  for (const n of wordSpans(lemma)) n.className = `w w-${status}`;
+  if (popup?.lemma === lemma) { popup.delay = null; renderPopup(); }
+  syncNow();
+}
+
+/** The server's answer for a queued word change (called from the flush): a newer tap for the same word wins over it. */
+off.hooks.onWordState = (r) => {
   if (r.applied === false) { toast("The server has word changes switched off."); return; }
-  off.setWordState(lemma, r.state);
-  for (const n of wordSpans(lemma)) n.className = `w w-${r.state}`;
-  if (popup?.lemma === lemma) {
-    popup.delay = r.delay ? `Pushed back: needs ${r.delay.required_days} days (was ${r.delay.previous})` : null;
+  if (!off.hasPendingState(r.lemma)) {
+    off.setWordState(r.lemma, r.state);
+    if (R.card) for (const p of [R.card.prompt, ...(R.card.prompt.alts ?? [])]) if (p.words?.[r.lemma]) p.words[r.lemma].state = r.state;
+    for (const n of wordSpans(r.lemma)) n.className = `w w-${r.state}`;
+  }
+  if (popup?.lemma === r.lemma) {
+    popup.delay = r.delay?.delayed ? `Pushed back: needs ${r.delay.required_days} days (was ${r.delay.previous})` : null;
     renderPopup();
   }
-}
+};
 
 // Mouse: hover opens, leaving closes (unless the pointer moved onto the card). Touch: tap toggles, a tap elsewhere closes.
 const answerWord = (t) => (t instanceof Element ? t.closest("#ans-ko .w") : null);
