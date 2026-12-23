@@ -119,14 +119,15 @@ for (const lemma of todo) {
   words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning', senses });
   say(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}${senses.length ? `, ${senses.length} senses` : ''}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
 }
-// One-off: words already in Malmun that were never checked for senses (senses null). A word whose English is exactly
-// the dictionary's (made by this tool, no note) and that has several common senses gets them and the joined English;
-// every other word (note, phrase, Gemini or Anki English) is marked "no senses" ([]) and keeps its English.
+// One-off: words already in Malmun that were never checked for senses (senses null). A word this tool added from the
+// vocab API (deck 'vocab-api learning') whose English is exactly the dictionary's (no note) and that has several common
+// senses gets them and the joined English; every other word (note, phrase, Gemini English, and every Anki-imported
+// word even when its English matches the dictionary's) is marked "no senses" ([]) and keeps its English.
 const upgrades = [];
 for (const w of pool.words.filter(needsUpgrade)) {
   if (opt['dry-run'] || upgrades.length >= 200) break;
   dict ??= openDict();
-  const own = !noteOf.has(w.lemma) && !/\s/.test(w.lemma) && w.english === await dict.gloss(w.lemma);
+  const own = w.deck === 'vocab-api learning' && !noteOf.has(w.lemma) && !/\s/.test(w.lemma) && w.english === await dict.gloss(w.lemma);
   const senses = own ? await dict.spreadSenses(w.lemma) : [];
   upgrades.push({ lemma: w.lemma, english: senses.length ? joinedEnglish(senses) : w.english, senses });
   if (senses.length) say(`  ${w.lemma}: now spread over ${senses.map((s) => s.g).join(' | ')}`);

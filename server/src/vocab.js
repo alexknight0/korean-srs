@@ -222,6 +222,13 @@ export async function flushOutbox(env) {
         headers: { ...authHeaders(env), "Content-Type": "application/json" },
         body: JSON.stringify({ status: row.status, source: SOURCE }),
       });
+      // A 400 never succeeds on a retry (e.g. a variant deleted in the API, whose PUT needs a gloss to recreate it), and
+      // since the outbox goes in order it would block every later write: record it and move on.
+      if (res.status === 400) {
+        await db.prepare("UPDATE status_outbox SET sent_at = ?2, error = ?3 WHERE id = ?1")
+          .bind(row.id, Date.now(), `refused: vocab API answered 400 ${(await res.text().catch(() => "")).slice(0, 200)}`).run();
+        continue;
+      }
       if (!res.ok) throw new Error(`vocab API answered ${res.status}`);
       await db.batch([
         db.prepare("UPDATE status_outbox SET sent_at = ?2, error = NULL WHERE id = ?1").bind(row.id, Date.now()),

@@ -625,7 +625,7 @@ export async function poolForGenerator(env, settings) {
   const db = env.DB;
   const statuses = await loadStatuses(db);
   const known = knownSetFrom(statuses);
-  const words = await rowsOf(db.prepare("SELECT lemma, english, state, base, sense, sense_gloss, sense_detail, senses FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
+  const words = await rowsOf(db.prepare("SELECT lemma, english, deck, state, base, sense, sense_gloss, sense_detail, senses FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
   const sentences = await loadSentences(db, words.map((w) => w.lemma));
   const gen = await loadGen(db); // (newest run only: `failed` lets the cloud run back off words that just failed)
   // Active sentences per sense (the gloss each sentence was written for): the generator spreads new ones over the least covered.
@@ -636,7 +636,7 @@ export async function poolForGenerator(env, settings) {
   for (const w of words) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
     const { seen } = await seenFor(db, w.lemma);
-    out.push({ lemma: w.lemma, english: w.english, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
+    out.push({ lemma: w.lemma, english: w.english, deck: w.deck, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
       base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
   }
   return { words: out };

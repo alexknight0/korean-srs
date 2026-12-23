@@ -577,6 +577,7 @@ async function main() {
   const p삽 = r.data.words.find((w) => w.lemma === "삽");
   check("admin pool lists valid and unseen sentence counts per word", p삽 && p삽.valid >= 2 && p삽.valid <= 3 /* sa1 was marked bad; sp1 counts once 먹다 is known in the cache */ && p삽.unseen >= 0, JSON.stringify(p삽));
   check("admin pool marks no word failed without a failed run stage", r.data.words.every((w) => w.failed === false));
+  check("admin pool gives each word's deck (the sense upgrade only touches 'vocab-api learning' words)", "deck" in p삽 && r.data.words.every((w) => "deck" in w), JSON.stringify(p삽));
   r = await A.call("GET", "/stats");
   check("stats: fields present", r.status === 200 && r.data.reviews_per_day.length === 30 && r.data.due && typeof r.data.known === "number"
     && typeof r.data.learning === "number" && Array.isArray(r.data.sentence_pool) && typeof r.data.needs_sentences === "number", JSON.stringify(r.data).slice(0, 300));

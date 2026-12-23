@@ -79,26 +79,29 @@ export function buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedba
  *  knownSample: known lemmas to offer (up to 3000). avoid: Korean sentences already made.
  *  allowExtra: a word outside the known list that may be used (or null).
  *  feedback: lemmas the previous round used that were not allowed. */
-export async function generate(target, gloss, knownSample, n = 10, avoid = [], allowExtra = null, feedback = [], sensing = {}) {
-  const known = knownSample.slice(0, 3000);
-  const input = buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedback, ...sensing });
-  // A dropped connection on a long run is retried a few times instead of ending it.
-  let res;
+/** A dropped connection on a long run is retried a few times instead of ending it (an HTTP error from Gemini is not
+ *  a dropped connection, so it is thrown at once). */
+async function withRetry(call) {
   for (let attempt = 0; ; attempt++) {
     try {
-      res = await getClient().interactions.create({
-    model: MODEL,
-    input,
-    store: false,
-    response_format: { type: 'text', mime_type: 'application/json', schema: schemaFor(!!sensing.senses) },
-  });
-      break;
+      return await call();
     } catch (err) {
-      if (attempt >= 4 || err?.status) throw err; // (an HTTP error from Gemini is not a dropped connection)
+      if (attempt >= 4 || err?.status) throw err;
       console.error(`  Gemini ${isQuiet() ? errText(err) : err.cause?.code || err.message}, retrying`);
       await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
     }
   }
+}
+
+export async function generate(target, gloss, knownSample, n = 10, avoid = [], allowExtra = null, feedback = [], sensing = {}) {
+  const known = knownSample.slice(0, 3000);
+  const input = buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedback, ...sensing });
+  const res = await withRetry(() => getClient().interactions.create({
+    model: MODEL,
+    input,
+    store: false,
+    response_format: { type: 'text', mime_type: 'application/json', schema: schemaFor(!!sensing.senses) },
+  }));
   const u = res.usage || {};
   logUsage({
     kind: 'gemini', model: MODEL, target,
@@ -122,10 +125,10 @@ export async function verifySenses(base, senses, sentences) {
     `For each numbered sentence below, say which meaning (by number) the word ${base} has in that sentence. Judge only from the sentence. Answer 0 if it is none of the listed meanings or the word is not in the sentence.`,
     ...sentences.map((s, i) => `${i + 1}. ${s}`),
   ].join('\n');
-  const res = await getClient().interactions.create({
+  const res = await withRetry(() => getClient().interactions.create({
     model: MODEL, input, store: false,
     response_format: { type: 'text', mime_type: 'application/json', schema: { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { i: { type: 'integer' }, sense: { type: 'integer' } }, required: ['i', 'sense'] } } }, required: ['answers'] } },
-  });
+  }));
   const u = res.usage || {};
   logUsage({ kind: 'gemini', model: MODEL, target: base, input_tokens: u.total_input_tokens ?? u.input_tokens ?? 0, output_tokens: u.total_output_tokens ?? u.output_tokens ?? 0 });
   const out = sentences.map(() => 0);
