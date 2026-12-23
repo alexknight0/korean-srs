@@ -43,7 +43,7 @@ fun StatsScreen(c: Controller) {
 
 @Composable
 private fun Tile(label: String, value: Int, modifier: Modifier) {
-    Card(modifier) { Column(Modifier.padding(12.dp)) { Text(value.toString(), style = MaterialTheme.typography.headlineMedium); Text(label, style = MaterialTheme.typography.bodySmall) } }
+    Card(modifier, border = androidx.compose.foundation.BorderStroke(1.dp, Pal.line)) { Column(Modifier.padding(12.dp)) { Text(value.toString(), style = MaterialTheme.typography.headlineMedium); Text(label, style = MaterialTheme.typography.bodySmall) } }
 }
 
 /** "87%", or a dash when there were no review-card answers. */
@@ -60,7 +60,7 @@ private fun StatsBody(s: Stats) {
     }
     Text("Reviews per day (30 days)", style = MaterialTheme.typography.titleMedium)
     val max = maxOf(1, s.reviewsPerDay.maxOfOrNull { it.reviews } ?: 1)
-    val againColor = MaterialTheme.colorScheme.error
+    val againColor = CountColors.learning(Pal.dark)
     Row(Modifier.fillMaxWidth().height(100.dp).testTag("bars"), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         s.reviewsPerDay.forEachIndexed { i, d ->
             val last = i == s.reviewsPerDay.lastIndex
@@ -82,7 +82,7 @@ private fun StatsBody(s: Stats) {
     Text("Retention (Good on review cards, 30 days)", style = MaterialTheme.typography.titleMedium)
     Row(Modifier.testTag("retention"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((name, r) in listOf("Spelling" to s.retention.spelling, "Listening" to s.retention.listening)) {
-            Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) {
+            Card(Modifier.weight(1f), border = androidx.compose.foundation.BorderStroke(1.dp, Pal.line)) { Column(Modifier.padding(12.dp)) {
                 Text(retentionText(r), style = MaterialTheme.typography.headlineMedium)
                 Text("$name · ${r.good} of ${r.reviews}", style = MaterialTheme.typography.bodySmall)
             } }

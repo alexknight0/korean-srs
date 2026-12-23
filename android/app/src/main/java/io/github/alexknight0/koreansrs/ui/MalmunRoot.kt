@@ -29,6 +29,7 @@ fun MalmunRoot(c: Controller) {
     }
     BackHandler(enabled = c.screen == Screen.REVIEW || c.screen == Screen.STATS || c.screen == Screen.WORDS || c.screen == Screen.SETTINGS) { c.open(Screen.HOME) }
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = Modifier.fillMaxSize().imePadding().semantics { testTagsAsResourceId = true },
         snackbarHost = { SnackbarHost(snack) },
     ) { pad ->

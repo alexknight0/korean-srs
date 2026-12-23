@@ -130,7 +130,8 @@ private fun WordItem(c: Controller, w: WordRow, now: Long, expanded: Boolean, on
     Card(
         Modifier.fillMaxWidth().testTag("word-row-${w.lemma}").clickable(onClick = onTap),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        colors = CardDefaults.cardColors(containerColor = Pal.card),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Pal.line),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,6 +1,10 @@
 package io.github.alexknight0.koreansrs.ui
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +54,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -209,7 +214,7 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
                 Text(n.toString(), color = col, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     textDecoration = if (i == now) TextDecoration.Underline else null)
             }
-            now?.let { Text(kinds[it].third, color = kinds[it].second, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("count-word")) }
+            now?.let { Text(kinds[it].third + if (card?.isListening == true) " · listening" else if (card != null) " · spelling" else "", color = kinds[it].second, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("count-word")) }
         }
         // How many listening cards of the queue have their audio saved on the phone (so they play with no network).
         c.offlineReady?.takeIf { it.second > 0 }?.let { (n, total) ->
@@ -338,7 +343,7 @@ private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
 /** A word's origin note (e.g. "금 (金): Gold"), every hanja character a link to its page in Alex's dictionary, as on his Anki cards. */
 @Composable
 private fun OriginText(text: String, center: Boolean = false) {
-    val linkColor = MaterialTheme.colorScheme.primary
+    val linkColor = Pal.accentText
     val styled = remember(text, linkColor) {
         buildAnnotatedString {
             for (ch in text.codePoints().toArray()) {
@@ -387,12 +392,15 @@ private fun ListeningView(c: Controller, card: Card) {
             // once the answer shows; Show answer has the bottom row to itself, like Again / Good.
             Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
                 BigPlay(c, Modifier.fillMaxSize(), shape = NotchedShape(BOTTOM_LEFT_W + BUTTON_GAP, BOTTOM_ROW_H + BUTTON_GAP, 28.dp))
-                OutlinedButton({ c.undo() }, Modifier.align(Alignment.BottomStart).width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"),
-                    enabled = c.ss.history.isNotEmpty(), shape = RoundedCornerShape(20.dp)) {
+                SoftButton({ c.undo() }, Modifier.align(Alignment.BottomStart).width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"),
+                    enabled = c.ss.history.isNotEmpty()) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
                 }
             }
-            Button({ c.showAnswer() }, Modifier.fillMaxWidth().padding(vertical = 8.dp).height(BOTTOM_ROW_H).testTag("show"), shape = RoundedCornerShape(20.dp)) { Text("Show answer", fontSize = 18.sp) }
+            // A dark gradient bar in light mode, a light one in dark mode.
+            GradButton({ c.showAnswer() }, Pal.showBrush, Modifier.fillMaxWidth().padding(vertical = 8.dp).height(BOTTOM_ROW_H).testTag("show")) {
+                Text("Show answer", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Pal.showText)
+            }
         } else {
             // The answer scrolls, centred, in labelled parts. Only the Replay button plays (Alex: a tap on blank space
             // playing audio was confusing); words open their popup, links open.
@@ -401,27 +409,90 @@ private fun ListeningView(c: Controller, card: Card) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Section("Korean")
-                if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, selected = sel, center = true)
-                else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-ko"))
-                Section("English")
-                Text(p.en ?: "", fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-en"))
-                Section("Word")
-                Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-word"))
-                p.origin?.let { Section("Origin"); OriginText(it, center = true) }
-                if (p.sentenceId != null) TextButton({ c.openSentenceChat(p) }, Modifier.testTag("ask-sentence")) {
-                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFF9B72F2)); Spacer(Modifier.size(6.dp)); Text("Ask about the whole sentence")
+                val pal = Pal
+                // The sentence and its English in one card with a faint gradient.
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(24.dp))
+                    .background(Brush.linearGradient(listOf(pal.card, Color(0x0F7896B4))))
+                    .border(1.dp, pal.line, RoundedCornerShape(24.dp)).padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Section("Korean")
+                    if (p.segs.isNotEmpty() && p.words.isNotEmpty()) TappableKo(p, onWord = { sel = it }, selected = sel, center = true)
+                    else Text(WordJoined(p.ko).text, fontSize = 30.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-ko"))
+                    Section("English")
+                    Text(p.en ?: "", fontSize = 18.sp, color = pal.sub, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp).testTag("ans-en"))
+                }
+                FactCard("Word") {
+                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.testTag("ans-word")) {
+                        Text(p.lemma ?: card.lemma ?: "", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(p.word ?: "", fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+                p.origin?.let { origin ->
+                    val hanja = p.words[p.lemma ?: card.lemma]?.hanja?.firstOrNull { h -> h.ch.any { it.size >= 3 } }
+                    FactCard("Origin") { if (hanja != null) HanjaTable(hanja) else OriginText(origin, center = false) }
+                }
+                if (p.sentenceId != null) {
+                    val pill = RoundedCornerShape(50)
+                    Row(Modifier.padding(top = 4.dp).clip(pill).border(1.dp, pal.line, pill)
+                        .background(Brush.horizontalGradient(listOf(Color(0x1A4F8BFF), Color(0x1F9B72F2)))).clickable { c.openSentenceChat(p) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp).testTag("ask-sentence"), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = Color(0xFF7B8CF8)); Spacer(Modifier.size(8.dp))
+                        Text("Ask about the whole sentence", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = pal.ink)
+                    }
                 }
                 Spacer(Modifier.size(16.dp))
             }
             // Rehide exactly where Undo was (same size), Replay to its right at the same height; Again / Good below.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton({ c.hideAnswer() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("hide"), shape = RoundedCornerShape(20.dp)) {
+                SoftButton({ c.hideAnswer() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("hide")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Rehide")
                 }
                 PlayStrip(c, Modifier.weight(1f).height(BOTTOM_ROW_H))
             }
             RatingRow(c, card, suggested = null)
+        }
+    }
+}
+
+/** A card-coloured button with a thin border (Undo, Rehide). */
+@Composable
+private fun SoftButton(onClick: () -> Unit, modifier: Modifier, enabled: Boolean = true, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val p = Pal
+    OutlinedButton(onClick, modifier, enabled = enabled, shape = RoundedCornerShape(20.dp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = p.card, contentColor = p.sub, disabledContainerColor = p.card, disabledContentColor = p.sub.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, p.line), content = content)
+}
+
+/** A button drawn with a gradient (Show answer, Replay, Again, Good). */
+@Composable
+private fun GradButton(onClick: () -> Unit, brush: Brush, modifier: Modifier, border: BorderStroke? = null, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Box(modifier.clip(shape).background(brush).let { if (border != null) it.border(border, shape) else it }.clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) { content() }
+}
+
+/** A small card with a heading (Word, Origin). */
+@Composable
+private fun FactCard(title: String, content: @Composable () -> Unit) {
+    val p = Pal
+    Column(Modifier.fillMaxWidth().cardLook(p, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 12.dp).testTag("fact-${title.lowercase()}")) {
+        Text(title.uppercase(), fontSize = 11.sp, letterSpacing = 1.6.sp, fontWeight = FontWeight.SemiBold, color = p.sub)
+        Spacer(Modifier.size(4.dp))
+        content()
+    }
+}
+
+/** The hanja of the word as a table: character (gold serif, links to the dictionary), reading in bold, meaning. */
+@Composable
+private fun HanjaTable(h: HanjaSpelling) {
+    val uri = LocalUriHandler.current
+    val p = Pal
+    Column(Modifier.fillMaxWidth().testTag("origin"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (ch in h.ch.filter { it.size >= 3 }) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ch[0], fontSize = 22.sp, fontFamily = FontFamily.Serif, color = p.gold, modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("origin-hanja"))
+                Text(ch[1], fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(ch[2], Modifier.weight(1f), fontSize = 15.sp, color = p.sub)
+            }
         }
     }
 }
@@ -451,7 +522,7 @@ private fun UndoBanner(c: Controller) {
 @Composable
 private fun Section(title: String) {
     Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp).testTag("section-${title.lowercase()}"))
+        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp).testTag("section-${title.lowercase()}"))
 }
 
 /** Tap = play from the start; press and hold = slow down what is playing (or start it slowly), back to normal speed on
@@ -477,9 +548,12 @@ private fun PlaybackBar(c: Controller, color: androidx.compose.ui.graphics.Color
 private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCornerShape(28.dp)) {
     val r = c.rev
     var pressed by remember { mutableStateOf(false) }
-    val bg = (if (r.played) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary).let { if (pressed) it.copy(alpha = 0.85f) else it }
-    val fg = if (r.played) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
-    Box(modifier.clip(shape).background(bg).playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
+    val fg = Color.White
+    val p = Pal
+    val look = Brush.linearGradient(listOf(p.a1, p.a2)) // slate to teal
+    val glow = Brush.radialGradient(listOf(Color(0x24FFFFFF), Color.Transparent), center = androidx.compose.ui.geometry.Offset(300f, 250f), radius = 900f)
+    Box(modifier.clip(shape).background(look).background(glow).let { if (pressed) it.background(Color(0x26000000)) else it }
+        .playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         if (r.audioLoading) { // the first play is on its way: a spinner, and taps do nothing until it starts
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CircularProgressIndicator(Modifier.size(96.dp).testTag("play-loading"), color = fg, strokeWidth = 6.dp)
@@ -487,11 +561,16 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
             }
             return@Box
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(120.dp), tint = fg)
-            Text(when { c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, style = MaterialTheme.typography.titleMedium, color = fg)
-            Text("Hold to play slowly", style = MaterialTheme.typography.bodySmall, color = fg.copy(alpha = 0.75f))
-            PlaybackBar(c, fg, Modifier.width(200.dp).padding(top = 8.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // A translucent disc with a faint ring around the symbol.
+            Box(Modifier.size(148.dp).background(Color(0x0DFFFFFF), CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(116.dp).background(Color(0x26FFFFFF), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(84.dp), tint = fg)
+                }
+            }
+            Text(when { c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
+            Text("Hold to play slowly", fontSize = 14.sp, color = fg.copy(alpha = 0.75f), modifier = Modifier.padding(top = 6.dp))
+            PlaybackBar(c, fg, Modifier.width(200.dp).padding(top = 28.dp))
         }
     }
 }
@@ -500,9 +579,9 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
 @Composable
 private fun PlayStrip(c: Controller, modifier: Modifier) {
     var pressed by remember { mutableStateOf(false) }
-    val fg = MaterialTheme.colorScheme.onSecondaryContainer
-    val bg = MaterialTheme.colorScheme.secondaryContainer.let { if (pressed) it.copy(alpha = 0.8f) else it }
-    Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
+    val fg = Color.White
+    val bg = Brush.linearGradient(listOf(Pal.a1, Pal.a2))
+    Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).let { if (pressed) it.background(Color(0x26000000)) else it }.playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
             Spacer(Modifier.size(8.dp))
@@ -544,6 +623,10 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
                     "probable" -> SpanStyle(textDecoration = TextDecoration.Underline)
                     "ignored" -> SpanStyle(color = muted)
                     else -> SpanStyle()
+                }.let { st ->
+                    // The word this card is about: a green to teal gradient with an underline.
+                    if (s.lemma == p.lemma && p.words[s.lemma]?.state != "ignored") SpanStyle(brush = Brush.horizontalGradient(if (dark) listOf(Color(0xFF8FE0BB), Color(0xFF86D3E0)) else listOf(Color(0xFF2F8A66), Color(0xFF3A9A96))),
+                        textDecoration = TextDecoration.Underline).merge(st.copy(color = Color.Unspecified, textDecoration = TextDecoration.Underline)) else st
                 }.let { if (s.lemma == selected) it.merge(SpanStyle(background = mark)) else it } // the word whose popup is open
                 withStyle(style) { append(joined.text.substring(joined.toMapped(s.a), joined.toMapped(s.b))) }
                 at = s.b
@@ -554,7 +637,7 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val slop = with(LocalDensity.current) { 24.dp.toPx() }
     Text(
-        text, fontSize = size.sp, lineHeight = (size * 1.6f).sp, fontWeight = FontWeight.SemiBold,
+        text, fontSize = size.sp, lineHeight = (size * 1.6f).sp, fontWeight = FontWeight.Bold,
         textAlign = if (center) TextAlign.Center else TextAlign.Start,
         onTextLayout = { layout = it },
         modifier = Modifier.testTag("ans-ko").pointerInput(p) {
@@ -582,7 +665,7 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
         // A little smaller than the screen, so there is room around it to tap and close.
         Surface(
             Modifier.fillMaxWidth(0.9f).heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.72f).dp).testTag("word-sheet"),
-            shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp,
+            shape = RoundedCornerShape(24.dp), color = Pal.sheet, border = BorderStroke(1.dp, Pal.line),
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
                 // Fixed at the top: the sentence (tap another word to switch to it), the word and the Dictionary link.
@@ -628,7 +711,7 @@ private fun HanjaBlock(h: HanjaSpelling) {
         Text(h.sp, fontSize = 26.sp, fontFamily = FontFamily.Serif, letterSpacing = 1.sp)
         for (ch in h.ch.filter { it.size >= 3 }) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
-                Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, textDecoration = TextDecoration.Underline,
+                Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, color = Pal.gold, textDecoration = TextDecoration.Underline,
                     modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
                 Text(ch[1], fontWeight = FontWeight.Bold)
                 Text(ch[2], Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -665,14 +748,16 @@ private fun RatingRow(c: Controller, card: Card, suggested: Int?, leading: (@Com
     val now = System.currentTimeMillis()
     @Composable
     fun Btn(rating: Int, label: String, tag: String, step: io.github.alexknight0.koreansrs.model.Step?, mod: Modifier) {
-        val body: @Composable () -> Unit = {
+        val p = Pal
+        val again = rating == 1
+        // Soft red / green gradient tiles with coloured text; the suggested one (spelling) has a thicker border in its colour.
+        val text = if (again) p.againText else p.goodText
+        GradButton({ c.rate(rating) }, if (again) p.againBrush else p.goodBrush, mod.testTag(tag), border = if (suggested == rating) BorderStroke(2.dp, text.copy(alpha = 0.8f)) else null) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(label)
-                step?.let { Text(spanLabel(maxOf(0L, it.inMs ?: (it.due - now))), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center) }
+                Text(label, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = text)
+                step?.let { Text(spanLabel(maxOf(0L, it.inMs ?: (it.due - now))), fontSize = 13.sp, color = text.copy(alpha = 0.8f), textAlign = TextAlign.Center) }
             }
         }
-        if (suggested == rating) Button({ c.rate(rating) }, mod.testTag(tag), shape = RoundedCornerShape(20.dp), content = { body() })
-        else FilledTonalButton({ c.rate(rating) }, mod.testTag(tag), shape = RoundedCornerShape(20.dp), content = { body() })
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         leading?.invoke()

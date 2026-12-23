@@ -83,7 +83,7 @@ private val GEMINI_VIOLET = Color(0xFF9B72F2)
 @Composable
 fun ChatSheet(c: Controller, conv: ChatConv) {
     Dialog(c::closeChat, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize().testTag("chat"), color = MaterialTheme.colorScheme.surface) {
+        Surface(Modifier.fillMaxSize().background(Pal.background).testTag("chat"), color = androidx.compose.ui.graphics.Color.Transparent) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                 ChatHeader(c, conv)
                 ChatContext(conv)

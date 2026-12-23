@@ -1,6 +1,14 @@
 package io.github.alexknight0.koreansrs.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,76 +40,99 @@ import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Screen
 import io.github.alexknight0.koreansrs.model.ModeCounts
 
-/** Anki-style count colours: new blue, learning red, review green. */
+/** Anki-style count colours (new blue, learning red, review green), softer than Anki's. */
 object CountColors {
-    fun new(dark: Boolean) = if (dark) Color(0xFF64B5F6) else Color(0xFF1565C0)
-    fun learning(dark: Boolean) = if (dark) Color(0xFFEF9A9A) else Color(0xFFC62828)
-    fun review(dark: Boolean) = if (dark) Color(0xFF81C784) else Color(0xFF2E7D32)
+    fun new(dark: Boolean) = if (dark) Color(0xFF8DB4E6) else Color(0xFF4A7FC1)
+    fun learning(dark: Boolean) = if (dark) Color(0xFFE7A09A) else Color(0xFFC05A52)
+    fun review(dark: Boolean) = if (dark) Color(0xFF97CFA4) else Color(0xFF4F9562)
 }
 
+private data class ModeRow(val key: String, val title: String, val sub: String, val icon: String, val from: Color, val to: Color)
+
 private val MODES = listOf(
-    Triple("all", "Mixed", "Spelling and listening cards together"),
-    Triple("spelling", "Spelling", "See the English, type the Korean"),
-    Triple("listening", "Listening", "Hear sentences, check you understood"),
+    ModeRow("all", "Mixed", "Spelling and listening", "✦", Color(0xFF4D6D8F), Color(0xFF3F8A8C)),
+    ModeRow("spelling", "Spelling", "See the English, type the Korean", "가", Color(0xFFB9825A), Color(0xFFB3666C)),
+    ModeRow("listening", "Listening", "Hear it, check you understood", "♪", Color(0xFF4F8A6C), Color(0xFF4B8AA0)),
 )
 
-/** The start screen, like Anki's deck list: one row per way of studying with its counts, today's numbers, Stats and Options. */
+/** The start screen, like Anki's deck list: today's progress, one card per way of studying with its counts, a few numbers, Words, Stats and Options. */
 @Composable
 fun HomeScreen(c: Controller) {
     LaunchedEffect(Unit) { c.loadOverview() }
     val ov = c.overview
-    val dark = isSystemInDarkTheme()
+    val p = Pal
+    val dark = p.dark
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Malmun 말문", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
-        for ((key, title, sub) in MODES) {
-            val counts = when (key) { "spelling" -> ov?.modes?.spelling; "listening" -> ov?.modes?.listening; else -> ov?.modes?.all }
-            val last = c.mode == key
-            val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-            val border = if (last) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null
-            Card({ c.startMode(key) }, Modifier.fillMaxWidth().testTag("home-$key"), shape = RoundedCornerShape(16.dp), colors = colors, border = border) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
+            Text("Malmun", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold,
+                style = androidx.compose.ui.text.TextStyle(brush = Brush.horizontalGradient(if (dark) listOf(Color(0xFFF0F1F4), Color(0xFF8FB7CF)) else listOf(p.ink, Color(0xFF4D7A95)))))
+            Text(" 말문", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = p.sub, modifier = Modifier.padding(start = 6.dp))
+            Spacer(Modifier.weight(1f))
+            if (ov != null && ov.streakDays > 0) Text("${ov.streakDays}-day streak", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.sub, modifier = Modifier.testTag("home-streak"))
+        }
+        if (ov != null) {
+            val total = ov.reviewsDoneToday + ov.remainingToday
+            val frac = if (total > 0) ov.reviewsDoneToday.toFloat() / total else 1f
+            Column(Modifier.fillMaxWidth().cardLook(p).padding(horizontal = 18.dp, vertical = 14.dp).testTag("home-today")) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row {
+                        Text("${ov.reviewsDoneToday} of $total", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.ink)
+                        Text(" done today", fontSize = 14.sp, color = p.sub, modifier = Modifier.padding(top = 1.dp))
                     }
-                    CountsRow(counts, dark)
+                    if (ov.remainingToday > 0) Text("~${ov.minutesLeft} min left", fontSize = 14.sp, color = p.sub)
+                }
+                Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(p.soft)) {
+                    Box(Modifier.fillMaxWidth(frac).height(6.dp).background(Brush.horizontalGradient(listOf(p.a1, p.a2, Color(0xFF7FB8A4)))))
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Text("New", color = CountColors.new(dark), style = MaterialTheme.typography.labelMedium)
-            Text(" · ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Learning", color = CountColors.learning(dark), style = MaterialTheme.typography.labelMedium)
-            Text(" · ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Review", color = CountColors.review(dark), style = MaterialTheme.typography.labelMedium)
+        for (m in MODES) {
+            val counts = when (m.key) { "spelling" -> ov?.modes?.spelling; "listening" -> ov?.modes?.listening; else -> ov?.modes?.all }
+            val last = c.mode == m.key
+            val shape = RoundedCornerShape(20.dp)
+            val bg = if (last) Modifier.background(Brush.linearGradient(listOf(Color(0x294D6D8F), Color(0x1A3F8A8C))), shape).border(1.dp, Color(0x734D7896), shape)
+            else Modifier.cardLook(p, shape)
+            Row(Modifier.fillMaxWidth().clip(shape).then(bg).clickable { c.startMode(m.key) }.padding(horizontal = 16.dp, vertical = 18.dp).testTag("home-${m.key}"),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(m.from, m.to)), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    Text(m.icon, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(m.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.ink)
+                    Text(m.sub, fontSize = 12.sp, color = p.sub, modifier = Modifier.padding(top = 3.dp))
+                }
+                CountsRow(counts, dark)
+            }
         }
-        c.overviewNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("home-note")) }
-        if (ov != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((v, label) in listOf(ov.wordsReviewedToday.toString() to "reviewed today", ov.known.toString() to "known words", "${ov.introducedToday}/${ov.newLimit}" to "new today")) {
-                OutlinedCard(Modifier.weight(1f)) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(v, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    }
+        c.overviewNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = p.sub, modifier = Modifier.testTag("home-note")) }
+        if (ov != null) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val rate = ov.retention30d.rate
+            for ((v, label) in listOf(ov.known.toString() to "known words", "${ov.introducedToday}/${ov.newLimit}" to "new today", (rate?.let { "${Math.round(it * 100)}%" } ?: "–") to "retention")) {
+                Column(Modifier.weight(1f).padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(v, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = p.ink)
+                    Text(label, fontSize = 12.sp, color = p.sub, textAlign = TextAlign.Center)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ c.open(Screen.WORDS) }, Modifier.weight(1f).testTag("home-words")) { Text("Words") }
-            OutlinedButton({ c.open(Screen.STATS) }, Modifier.weight(1f).testTag("home-stats")) { Text("Stats") }
-            OutlinedButton({ c.open(Screen.SETTINGS) }, Modifier.weight(1f).testTag("home-settings")) { Text("Options") }
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, tag, screen) in listOf(Triple("Words", "home-words", Screen.WORDS), Triple("Stats", "home-stats", Screen.STATS), Triple("Options", "home-settings", Screen.SETTINGS))) {
+                val shape = RoundedCornerShape(14.dp)
+                Box(Modifier.weight(1f).clip(shape).cardLook(p, shape).clickable { c.open(screen) }.padding(13.dp).testTag(tag), contentAlignment = Alignment.Center) {
+                    Text(label, fontWeight = FontWeight.SemiBold, color = p.ink)
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun CountsRow(c: ModeCounts?, dark: Boolean) {
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         for ((n, col) in listOf((c?.new) to CountColors.new(dark), (c?.learning) to CountColors.learning(dark), (c?.review) to CountColors.review(dark))) {
-            Text(n?.toString() ?: "–", color = col, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 18.dp))
+            Text(n?.toString() ?: "–", color = col, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 16.dp))
         }
     }
 }

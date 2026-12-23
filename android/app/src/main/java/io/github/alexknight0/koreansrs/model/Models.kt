@@ -298,6 +298,11 @@ data class Overview(
     @SerialName("introduced_today") val introducedToday: Int = 0,
     @SerialName("words_reviewed_today") val wordsReviewedToday: Int = 0,
     val known: Int = 0,
+    @SerialName("reviews_done_today") val reviewsDoneToday: Int = 0,
+    @SerialName("remaining_today") val remainingToday: Int = 0,
+    @SerialName("minutes_left") val minutesLeft: Int = 0,
+    @SerialName("streak_days") val streakDays: Int = 0,
+    @SerialName("retention_30d") val retention30d: Retention = Retention(),
 )
 
 /** One card of a word on the Words page: [state] 0 new, 1 learning, 2 review, 3 relearning; [due] (ms) is null for a new card. */
