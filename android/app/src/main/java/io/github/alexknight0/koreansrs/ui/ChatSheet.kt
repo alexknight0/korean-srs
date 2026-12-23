@@ -69,6 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.alexknight0.koreansrs.ChatConv
 import io.github.alexknight0.koreansrs.ChatMsg
 import io.github.alexknight0.koreansrs.Controller
+import io.github.alexknight0.koreansrs.chatChips
 
 // Gemini's colours, for the spark and the "Thinking" shimmer (as in the Smarter Subtitles chat).
 private val GEMINI_BLUE = Color(0xFF4F8BFF)
@@ -101,7 +102,7 @@ private fun ChatHeader(c: Controller, conv: ChatConv) {
         Spacer(Modifier.size(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Ask AI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(conv.lemma, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("chat-lemma"))
+            Text(conv.lemma ?: "Whole sentence", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("chat-lemma"))
         }
         IconButton(c::askAgain, Modifier.testTag("chat-again"), enabled = !conv.streaming && conv.messages.isNotEmpty()) {
             Icon(Icons.Filled.Refresh, "Ask again")
@@ -115,8 +116,8 @@ private fun ChatHeader(c: Controller, conv: ChatConv) {
 private fun ChatContext(conv: ChatConv) {
     val hi = MaterialTheme.colorScheme.primary
     val wj = remember(conv.ko) { WordJoined(conv.ko) } // (words don't break across lines)
-    val a = wj.toMapped(conv.start)
-    val b = wj.toMapped(conv.end)
+    val a = if (conv.whole) 0 else wj.toMapped(conv.start)
+    val b = if (conv.whole) 0 else wj.toMapped(conv.end)
     val ko = buildAnnotatedString {
         append(wj.text.substring(0, a))
         pushStyle(SpanStyle(color = hi, fontWeight = FontWeight.Bold, background = hi.copy(alpha = 0.14f)))
@@ -136,13 +137,27 @@ private fun ChatMessages(c: Controller, conv: ChatConv, modifier: Modifier) {
     val waiting = conv.streaming && conv.messages.lastOrNull()?.role != "model"
     val count = conv.messages.size + if (waiting) 1 else 0
     // Follow the answer as it grows (the last item's length changes as text streams in).
-    LaunchedEffect(count, conv.messages.lastOrNull()?.text?.length) { if (count > 0) list.animateScrollToItem(count - 1, Int.MAX_VALUE / 2) }
+    val chips = !conv.streaming && conv.messages.lastOrNull()?.let { it.role == "model" && !it.error } == true
+    LaunchedEffect(count, conv.messages.lastOrNull()?.text?.length, chips) { if (count > 0) list.animateScrollToItem(count - 1 + if (chips) 1 else 0, Int.MAX_VALUE / 2) }
     LazyColumn(modifier.fillMaxWidth().testTag("chat-messages"), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         itemsIndexed(conv.messages) { i, m ->
             if (m.role == "user") UserBubble(m) else ModelAnswer(c, m, writing = conv.streaming && i == conv.messages.lastIndex)
         }
         if (waiting) item { Thinking() }
+        // Suggested follow-ups under the last finished answer (a fixed list, see chatChips).
+        val last = conv.messages.lastOrNull()
+        if (!conv.streaming && last?.role == "model" && !last.error && last.text.isNotBlank()) item { ChatChips(c, conv) }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ChatChips(c: Controller, conv: ChatConv) {
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().testTag("chat-chips"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (q in chatChips(conv.whole)) {
+            androidx.compose.material3.AssistChip({ c.sendChat(q) }, { Text(q) }, Modifier.testTag("chat-chip"))
+        }
     }
 }
 

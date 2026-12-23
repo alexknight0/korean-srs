@@ -22,12 +22,18 @@ export const CHAT_SYSTEM =
   "is played, then shown with its English translation. Answer briefly in plain English, using Korean only for the forms " +
   "themselves. Use **bold** for Korean forms and short bullet lists where they help. No preamble.";
 
-/** Checks the request body: { sentence, start, end, lemma, messages: [{role: user|model, text}] }. */
+/**
+ * Checks the request body: { sentence, start, end, lemma, messages: [{role: user|model, text}] }.
+ * Without start, end and lemma (all three missing) the chat is about the whole sentence.
+ */
 export function checkChatBody(body) {
   const { sentence, start, end, lemma, messages = [] } = body ?? {};
   if (typeof sentence !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(sentence)) throw new HttpError(400, "sentence must be a sentence id");
-  if (typeof lemma !== "string" || !lemma.trim() || lemma.length > 60) throw new HttpError(400, "lemma must be the word's dictionary form");
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) throw new HttpError(400, "start and end must be the word's place in the sentence");
+  const whole = start == null && end == null && lemma == null;
+  if (!whole) {
+    if (typeof lemma !== "string" || !lemma.trim() || lemma.length > 60) throw new HttpError(400, "lemma must be the word's dictionary form");
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) throw new HttpError(400, "start and end must be the word's place in the sentence");
+  }
   if (!Array.isArray(messages) || messages.length > MAX_MESSAGES) throw new HttpError(400, `messages must be a list of at most ${MAX_MESSAGES}`);
   for (const [i, m] of messages.entries()) {
     if (!m || (m.role !== "user" && m.role !== "model") || typeof m.text !== "string" || !m.text.trim() || m.text.length > MAX_TEXT) {
@@ -37,7 +43,26 @@ export function checkChatBody(body) {
     if (m.role !== (i % 2 === 0 ? "model" : "user")) throw new HttpError(400, "messages must take turns, starting with the model's answer");
   }
   if (messages.length && messages.at(-1).role !== "user") throw new HttpError(400, "the last message must be a question");
-  return { sentence, start, end, lemma: lemma.trim(), messages };
+  return whole ? { sentence, whole: true, messages } : { sentence, start, end, lemma: lemma.trim(), messages };
+}
+
+/** The opening question for the whole sentence: how it is built and what it means. */
+export function sentencePrompt({ ko, en, known = [], learning = [] }) {
+  const list = (words) => (words.length ? words.join(", ") : "(none)");
+  return [
+    "Tell me about this whole sentence.",
+    "Give:",
+    "1. **Meaning**: a natural English rendering and, if it differs, what the Korean literally says, in a line or two.",
+    "2. **How it is built**: the parts in order (subject, object, verb, modifiers, ...), with each particle and ending as it appears here and what it adds, one bullet each.",
+    "3. **Tone**: the speech level and any nuance, and anything a learner would likely trip over, in a line or two.",
+    "Keep it short and plain, written for a learner. I may ask follow-up questions afterwards; answer them like a friendly tutor, briefly.",
+    "",
+    `Words I know: ${list(known)}`,
+    `Words I am learning: ${list(learning)}`,
+    "",
+    `Sentence: ${ko}`,
+    `English: ${en ?? ""}`,
+  ].join("\n");
 }
 
 /** The opening question: what the word does in this sentence. */
@@ -66,20 +91,20 @@ export function chatPrompt({ ko, en, start, end, lemma, gloss = "", meanings = [
 export async function chatContents(env, req) {
   const row = await env.DB.prepare("SELECT ko, en, lemmas, words FROM sentences WHERE id = ?1").bind(req.sentence).first();
   if (!row) throw new HttpError(404, "no such sentence");
-  if (req.end > row.ko.length) throw new HttpError(400, "the word is not in the sentence");
+  if (!req.whole && req.end > row.ko.length) throw new HttpError(400, "the word is not in the sentence");
   let glossInfo = {};
-  try { glossInfo = JSON.parse(row.words || "{}")?.glosses?.[req.lemma] ?? {}; } catch {}
+  try { glossInfo = req.whole ? {} : JSON.parse(row.words || "{}")?.glosses?.[req.lemma] ?? {}; } catch {}
   const statuses = await loadStatuses(env.DB);
   const known = [], learning = [];
   let lemmas = [];
   try { lemmas = JSON.parse(row.lemmas || "[]"); } catch {}
   for (const l of lemmas) {
-    if (l === req.lemma) continue;
+    if (!req.whole && l === req.lemma) continue;
     const st = statuses.get(l);
     if (st === "known" || st === "ignored") known.push(l);
     else if (st === "learning") learning.push(l);
   }
-  const opening = chatPrompt({ ko: row.ko, en: row.en, start: req.start, end: req.end, lemma: req.lemma,
+  const opening = req.whole ? sentencePrompt({ ko: row.ko, en: row.en, known, learning }) : chatPrompt({ ko: row.ko, en: row.en, start: req.start, end: req.end, lemma: req.lemma,
     gloss: glossInfo.en ?? "", meanings: glossInfo.meanings ?? [], known, learning });
   return [{ role: "user", parts: [{ text: opening }] }, ...req.messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] }))];
 }

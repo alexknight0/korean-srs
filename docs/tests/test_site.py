@@ -490,6 +490,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_word_popup(browser, base, info, admin, errors)
     test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
+    test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -928,6 +929,69 @@ def test_ask_ai(browser, base, info, admin, errors):
     page.click("#word-card .wc-ask")
     page.wait_for_function("document.querySelector('#chat-send')?.textContent === 'Send' && document.querySelectorAll('#chat .chat-model').length === 1", timeout=15000)
     page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-desktop.png"))
+    ctx.close()
+
+
+def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
+    """Ask AI: chats survive a reload (localStorage), suggested follow-up chips, and the whole-sentence chat."""
+    ctl = info["ctl"]
+    get_json(ctl + "/gemini-reset", method="POST", body={})
+    admin("/admin/sentences", "POST", {"sentences": [{"id": "askchat2", "lemma": "고르다", "ko": POPUP_KO, "en": "popup sentence", "lemmas": ["책", "고르다", "달", "별", "의자"], "voice": "Leda"}]})
+    ctx = popup_context(browser, base, info, viewport={"width": 390, "height": 844}, sid="askchat2")
+    chat_reqs = []
+    ctx.on("request", lambda r: r.url.endswith("/chat") and r.method == "POST" and chat_reqs.append(json.loads(r.post_data)))
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#show", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.locator("#ask-sentence").count() == 1, "ask ai: the answer has an 'Ask about the whole sentence' button")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-sentence-button.png"))
+
+    # whole sentence: no word in the request, nothing marked, a different list of chips
+    page.click("#ask-sentence")
+    page.wait_for_selector("#chat")
+    page.wait_for_selector("#chat-chips")
+    check(chat_reqs[0] == {"sentence": "askchat2", "messages": []}, f"ask ai: the whole-sentence request has no word {chat_reqs[:1]}")
+    check(page.locator("#chat .chat-ko mark").count() == 0 and page.inner_text("#chat-lemma") == "Whole sentence", "ask ai: the whole sentence is shown with nothing marked")
+    check(page.locator("#chat-chips button").count() >= 3 and "Break it down word by word" in page.locator("#chat-chips").inner_text(), "ask ai: the sentence chat suggests follow-up questions")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-sentence-chips.png"))
+
+    # a chip asks its question and the chips come back under the new answer
+    page.click("#chat-chips button >> nth=2")
+    page.wait_for_function("document.querySelectorAll('#chat .chat-model').length === 2 && document.querySelector('#chat-chips')", timeout=15000)
+    check(page.locator("#chat .chat-user").inner_text() == "Say it more casually" and chat_reqs[-1]["messages"][-1] == {"role": "user", "text": "Say it more casually"},
+          "ask ai: a chip sends its question as a follow-up")
+    check(page.locator("#chat-chips").count() == 1, "ask ai: the chips are only under the last answer")
+    page.click("#chat-close")
+
+    # a word chat has the word chips
+    b = word_box(page, "책")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card .wc-ask")
+    page.click("#word-card .wc-ask")
+    page.wait_for_selector("#chat-chips")
+    check("More examples" in page.locator("#chat-chips").inner_text() and "Break it down" not in page.locator("#chat-chips").inner_text(), "ask ai: the word chat has its own chips")
+    n = len(chat_reqs)
+    page.click("#chat-close")
+
+    # reload the page: both chats are still there, and opening them asks nothing
+    stored = page.evaluate("localStorage.getItem('korean-srs:chats')")
+    check(stored and "askchat2:all" in stored and "askchat2:0:책" in stored, "ask ai: the chats are saved in localStorage")
+    page.reload()
+    page.wait_for_selector("#show", timeout=20000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    page.click("#ask-sentence")
+    page.wait_for_selector("#chat .chat-md")
+    check(page.locator("#chat .chat-model").count() == 2 and page.locator("#chat .chat-user").count() == 1 and len(chat_reqs) == n,
+          "ask ai: after a reload the sentence chat shows the saved conversation without a request")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-saved.png"))
+    page.click("#chat-close")
+    b = word_box(page, "책")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.click("#word-card .wc-ask")
+    page.wait_for_selector("#chat .chat-md")
+    check(page.locator("#chat .chat-model").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
     ctx.close()
 
 

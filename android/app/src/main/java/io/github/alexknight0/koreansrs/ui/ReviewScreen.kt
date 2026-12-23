@@ -402,6 +402,9 @@ private fun ListeningView(c: Controller, card: Card) {
                 Section("Word")
                 Text("${p.lemma ?: card.lemma} · ${p.word ?: ""}", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.testTag("ans-word"))
                 p.origin?.let { Section("Origin"); OriginText(it, center = true) }
+                if (p.sentenceId != null) TextButton({ c.openSentenceChat(p) }, Modifier.testTag("ask-sentence")) {
+                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFF9B72F2)); Spacer(Modifier.size(6.dp)); Text("Ask about the whole sentence")
+                }
                 Spacer(Modifier.size(16.dp))
             }
             // Rehide exactly where Undo was (same size), Replay to its right at the same height; Again / Good below.

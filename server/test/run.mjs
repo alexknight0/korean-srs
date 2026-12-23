@@ -637,6 +637,15 @@ async function main() {
   const asked = gem.calls.at(-1);
   check("chat: the Worker's key and the opening question (word marked) go to Gemini", asked.key === "fake-gemini-key" &&
     asked.body.contents.length === 1 && asked.body.contents[0].parts[0].text.includes("【사과를】 먹어요") && asked.body.systemInstruction, JSON.stringify(asked.body).slice(0, 300));
+  r = await chat({ sentence: "chat1", messages: [] });
+  evs = sse(r.buf.toString());
+  const whole = gem.calls.at(-1).body.contents[0].parts[0].text;
+  check("chat: without a word it asks about the whole sentence", r.status === 200 && evs.at(-1).done === true && whole.includes("whole sentence") &&
+    whole.includes("Sentence: 사과를 먹어요") && !whole.includes("【"), whole.slice(0, 200));
+  r = await chat({ sentence: "chat1", messages: [{ role: "model", text: "answer" }, { role: "user", text: "why?" }] });
+  check("chat: whole-sentence follow-ups go after the opening question", r.status === 200 && JSON.stringify(gem.calls.at(-1).body.contents.map((c) => c.role)) === '["user","model","user"]');
+  r = await chat({ sentence: "chat1", lemma: "사과", messages: [] });
+  check("chat: a lemma without its place is refused (not a half-whole-sentence chat)", r.status === 400);
   r = await chat({ ...first, messages: [{ role: "model", text: "answer" }, { role: "user", text: "why?" }] });
   check("chat: follow-ups go after the opening question", r.status === 200 && JSON.stringify(gem.calls.at(-1).body.contents.map((c) => c.role)) === '["user","model","user"]');
   gem.mode = "throttle-first";

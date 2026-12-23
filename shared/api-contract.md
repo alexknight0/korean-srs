@@ -135,6 +135,9 @@ with a user question (empty = ask the opening question). The Worker builds the o
 Answer `text/event-stream`: `data: {"d": "text"}` pieces, then `data: {"done": true, "model"}` or
 `data: {"error", "code": "THROTTLED"|"SLOW"|"FAILED"}`. Models: gemini-3.5-flash-lite, gemini-flash-lite-latest,
 gemini-3.1-flash-lite (a 429/503/404/timeout before any text tries the next). 400 for a bad body, 404 for no sentence.
+**Whole sentence:** leave out `start`, `end` and `lemma` (all three) and the chat is about the whole sentence: the opening
+question asks for its meaning, how it is built and its tone (the sentence's known / learning words are still sent). Giving only
+some of the three is a 400. Follow-ups work the same way.
 The website calls it too (Firebase ID token, any allowed identity): the stream carries the CORS headers and the preflight
 allows `Authorization` + `Content-Type`; the page reads it with `fetch` + `ReadableStream` (docs/chat.js `readChatStream`).
 

@@ -113,3 +113,36 @@ export async function readChatStream(res, onEvent) {
   }
   return buf.trim() ? handle(buf) ?? { error: "The answer was cut off.", code: "FAILED" } : { error: "The answer was cut off.", code: "FAILED" };
 }
+
+/**
+ * Suggested follow-up questions: a fixed list (no Gemini call, so they cost no quota and show at once). Word chats
+ * and whole-sentence chats have their own lists; Android has the same ones (ChatSheet).
+ */
+export function chatChips(whole) {
+  return whole
+    ? ["Break it down word by word", "More examples with this grammar", "Say it more casually", "Say it more formally"]
+    : ["Why this particle / ending?", "More examples", "Similar words?", "Say it more casually"];
+}
+
+/** Chats kept in localStorage: the newest `cap` with an answer, as a list (errors and unfinished answers are not kept). */
+export function packChats(convs, cap = 40) {
+  return [...convs.values()]
+    .map((c) => ({ ...c, messages: chatTurns(c.messages.filter((m) => !m.error)) }))
+    .filter((c) => c.messages.some((m) => m.role === "model"))
+    .sort((a, b) => (b.t ?? 0) - (a.t ?? 0))
+    .slice(0, cap)
+    .map((c) => ({ key: c.key, sentenceId: c.sentenceId, start: c.start, end: c.end, lemma: c.lemma, ko: c.ko, en: c.en, t: c.t, messages: c.messages }));
+}
+
+/** The saved list back as chats (anything malformed is skipped). */
+export function unpackChats(json) {
+  const map = new Map();
+  let list = [];
+  try { list = JSON.parse(json || "[]"); } catch {}
+  for (const c of Array.isArray(list) ? list : []) {
+    if (!c || typeof c.key !== "string" || typeof c.sentenceId !== "string" || typeof c.ko !== "string" || !Array.isArray(c.messages)) continue;
+    const messages = c.messages.filter((m) => m && (m.role === "user" || m.role === "model") && typeof m.text === "string");
+    if (messages.length) map.set(c.key, { ...c, en: c.en ?? "", messages, streaming: false, ctrl: null });
+  }
+  return map;
+}

@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
 data class ChatTurn(val role: String, val text: String) // role: "model" | "user"
 
 @Serializable
-data class ChatRequest(val sentence: String, val start: Int, val end: Int, val lemma: String, val messages: List<ChatTurn>)
+data class ChatRequest(val sentence: String, val start: Int? = null, val end: Int? = null, val lemma: String? = null, val messages: List<ChatTurn>) // no word = the whole sentence
 
 /** One event of the Worker's answer stream (POST /chat): a piece of text, the end, or an error. */
 sealed interface ChatEvent {

@@ -67,16 +67,38 @@ data class ReviewState(
 )
 
 /** One message of an Ask AI chat. The opening question is built by the Worker, so the list starts with its answer. */
+@kotlinx.serialization.Serializable
 data class ChatMsg(val role: String, val text: String, val error: Boolean = false, val stopped: Boolean = false)
 
-/** Ask AI about one word of a listening sentence (Gemini through the Worker), kept for the app's lifetime. */
+/**
+ * Ask AI about one word of a listening sentence (Gemini through the Worker), or about the whole sentence (no [lemma];
+ * [start] and [end] are then unused). Saved on the device (chats.json) so it survives closing the app.
+ */
+@kotlinx.serialization.Serializable
 data class ChatConv(
-    val key: String, val sentenceId: String, val start: Int, val end: Int, val lemma: String,
+    val key: String, val sentenceId: String, val start: Int, val end: Int, val lemma: String?,
     val ko: String, val en: String,
     val messages: List<ChatMsg> = emptyList(),
-    /** An answer is on its way (the last message is the one being written, or none has arrived yet). */
+    /** An answer is on its way (the last message is the one being written, or none has arrived yet). Never saved as true. */
     val streaming: Boolean = false,
-)
+    /** When the chat was last opened (ms), to keep the newest ones. */
+    val t: Long = 0,
+) {
+    val whole get() = lemma == null
+}
+
+const val MAX_SAVED_CHATS = 40
+
+/** The chats worth saving: the newest [cap] that have an answer, without failed answers and never mid-answer. */
+fun packChats(convs: Collection<ChatConv>, cap: Int = MAX_SAVED_CHATS): List<ChatConv> =
+    convs.map { it.copy(messages = it.messages.filter { m -> !m.error && m.text.isNotBlank() }, streaming = false) }
+        .filter { c -> c.messages.any { it.role == "model" } }
+        .sortedByDescending { it.t }.take(cap)
+
+/** Suggested follow-up questions under an answer: a fixed list (no Gemini call, so no quota and no wait). Same as the website's. */
+fun chatChips(whole: Boolean): List<String> =
+    if (whole) listOf("Break it down word by word", "More examples with this grammar", "Say it more casually", "Say it more formally")
+    else listOf("Why this particle / ending?", "More examples", "Similar words?", "Say it more casually")
 
 /** The turns sent to the Worker: answers and questions, without failed answers (and the question they failed on is resent). */
 fun chatTurns(messages: List<ChatMsg>): List<ChatTurn> = messages.filter { !it.error && it.text.isNotBlank() }.map { ChatTurn(it.role, it.text) }
@@ -450,7 +472,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     // ----- Ask AI (a chat with Gemini about a word of a listening sentence) -----
     private var chatClient: ChatClient? = null
-    private val convs = mutableMapOf<String, ChatConv>()
+    private val convs = store.loadChats().associateBy { it.key }.toMutableMap()
     private val chatJobs = mutableMapOf<String, Job>()
     /** The chat on screen, or null. */
     var chat by mutableStateOf<ChatConv?>(null)
@@ -459,6 +481,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun putConv(c: ChatConv) {
         convs[c.key] = c
         if (chat?.key == c.key) chat = c
+        if (!c.streaming) runCatching { store.saveChats(packChats(convs.values)) }
     }
 
     /** Opens the chat about [lemma] in the prompt's sentence (its first place there); a chat already had is shown again. */
@@ -466,7 +489,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val id = p.sentenceId ?: return
         val seg = p.segs.firstOrNull { it.lemma == lemma } ?: return
         val key = "$id:${seg.a}:$lemma"
-        val conv = convs[key] ?: ChatConv(key, id, seg.a, seg.b, lemma, p.ko, p.en ?: "").also { convs[key] = it }
+        showChat(convs[key] ?: ChatConv(key, id, seg.a, seg.b, lemma, p.ko, p.en ?: ""))
+    }
+
+    /** Opens the chat about the whole sentence ("Ask about the whole sentence"). */
+    fun openSentenceChat(p: Prompt) {
+        val id = p.sentenceId ?: return
+        showChat(convs["$id:all"] ?: ChatConv("$id:all", id, 0, 0, null, p.ko, p.en ?: ""))
+    }
+
+    private fun showChat(c: ChatConv) {
+        val conv = c.copy(t = System.currentTimeMillis())
+        convs[conv.key] = conv
         chat = conv
         if (conv.messages.isEmpty() && !conv.streaming) askChat(conv)
     }
@@ -504,7 +538,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun askChat(conv: ChatConv) {
         val client = chatClient ?: return
         putConv(conv.copy(streaming = true))
-        val req = ChatRequest(conv.sentenceId, conv.start, conv.end, conv.lemma, chatTurns(conv.messages))
+        val req = if (conv.whole) ChatRequest(conv.sentenceId, messages = chatTurns(conv.messages))
+        else ChatRequest(conv.sentenceId, conv.start, conv.end, conv.lemma, chatTurns(conv.messages))
         chatJobs[conv.key]?.cancel()
         chatJobs[conv.key] = scope.launch {
             client.ask(req) { ev ->

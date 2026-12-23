@@ -5,7 +5,7 @@ import { VERSION } from "./version.js";
 import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
-import { renderMarkdown, chatTurns, readChatStream } from "./chat.js";
+import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
 /** Tiny DOM builder; null/undefined/false children are skipped (never rendered as the text "null"). */
@@ -304,6 +304,7 @@ function renderListening(card, area, dock) {
   } else {
     area.append(koBig(p), el("div", { class: "en-line", id: "ans-en", text: p.en }),
       el("div", { class: "en-line", id: "ans-word", text: `${p.lemma} · ${p.word}` }));
+    if (p.sentenceId) area.append(el("button", { type: "button", id: "ask-sentence", class: "ask-sentence", onclick: () => openChat(null), text: "✦ Ask about the whole sentence" }));
     if (p.origin) area.append(originView(p.origin));
     dock.append(el("button", { id: "hide", type: "button", class: "hide-btn", title: "Hide the sentence again (key h)", onclick: hideAnswer, text: "Hide sentence" }), ratingRow(card, null));
   }
@@ -497,23 +498,29 @@ window.addEventListener("offline", renderPopup);
 
 // ------------------------------------------------------------------ Ask AI (a streamed Gemini chat about a word of the sentence)
 // Like Android's ChatSheet: the sentence with the word marked stays on top, the answer streams in below (Markdown as
-// DOM nodes, never innerHTML), follow-ups go in the box at the bottom. Chats are kept per word so reopening shows them again.
-const convs = new Map(); // key -> {key, sentenceId, start, end, lemma, ko, en, messages: [{role, text, error?, stopped?}], streaming, ctrl}
+// DOM nodes, never innerHTML), follow-ups go in the box at the bottom. Chats are kept per word (or per sentence, for "Ask
+// about the whole sentence") so reopening shows them again, and are saved in localStorage (the newest 40) so they survive
+// closing the page.
+const CHATS_KEY = "chats";
+const convs = unpackChats(api.getPref(CHATS_KEY, "[]")); // key -> {key, sentenceId, start, end, lemma, ko, en, t, messages: [{role, text, error?, stopped?}], streaming, ctrl}; a whole-sentence chat has no start/end/lemma
+const saveChats = () => api.setPref(CHATS_KEY, JSON.stringify(packChats(convs)));
 let chat = null; // {conv, node, list, input, send, again, stick}
 
 const chatOpen = () => !!chat;
 
+/** Opens the chat about a word of the sentence (anchor = its .w span), or about the whole sentence (no anchor). */
 function openChat(anchor) {
   const p = R.card?.prompt;
-  const start = Number(anchor.dataset.start), end = Number(anchor.dataset.end);
-  if (!p?.sentenceId || !Number.isInteger(start) || !Number.isInteger(end)) return;
-  const lemma = anchor.dataset.lemma;
-  const key = `${p.sentenceId}:${start}:${lemma}`;
+  const start = anchor ? Number(anchor.dataset.start) : undefined, end = anchor ? Number(anchor.dataset.end) : undefined;
+  if (!p?.sentenceId || (anchor && (!Number.isInteger(start) || !Number.isInteger(end)))) return;
+  const lemma = anchor?.dataset.lemma;
+  const key = anchor ? `${p.sentenceId}:${start}:${lemma}` : `${p.sentenceId}:all`;
   let conv = convs.get(key);
   if (!conv) { conv = { key, sentenceId: p.sentenceId, start, end, lemma, ko: p.ko, en: p.en ?? "", messages: [], streaming: false, ctrl: null }; convs.set(key, conv); }
+  conv.t = Date.now();
   closePopup();
   closeChat();
-  const ko = el("div", { class: "chat-ko" }, conv.ko.slice(0, start), el("mark", { text: conv.ko.slice(start, end) }), conv.ko.slice(end));
+  const ko = el("div", { class: "chat-ko" }, ...(anchor ? [conv.ko.slice(0, start), el("mark", { text: conv.ko.slice(start, end) }), conv.ko.slice(end)] : [conv.ko]));
   const list = el("div", { class: "chat-messages", id: "chat-messages" });
   const input = el("input", { type: "text", id: "chat-input", class: "chat-input", placeholder: "Ask a follow-up question", autocomplete: "off", enterkeyhint: "send" });
   const send = el("button", { type: "button", id: "chat-send", class: "primary", onclick: () => (conv.streaming ? stopChat() : sendChat()) });
@@ -522,7 +529,7 @@ function openChat(anchor) {
     el("div", { class: "chat-panel" },
       el("div", { class: "chat-head" },
         el("span", { class: "chat-spark", text: "✦" }),
-        el("div", { class: "chat-title" }, el("div", { text: "Ask AI" }), el("div", { class: "chat-lemma", id: "chat-lemma", text: lemma })),
+        el("div", { class: "chat-title" }, el("div", { text: "Ask AI" }), el("div", { class: "chat-lemma", id: "chat-lemma", text: lemma ?? "Whole sentence" })),
         again,
         el("button", { type: "button", id: "chat-close", class: "chat-icon", title: "Close", "aria-label": "Close", onclick: closeChat, text: "✕" })),
       el("div", { class: "chat-context" }, ko, conv.en ? el("div", { class: "chat-en", text: conv.en }) : null),
@@ -569,6 +576,21 @@ function renderChat() {
   chat.send.textContent = conv.streaming ? "Stop" : "Send";
   chat.send.disabled = !conv.streaming && !!blocked;
   chat.again.disabled = conv.streaming || !conv.messages.length;
+  // Suggested follow-ups under the last finished answer (a fixed list, see chat.js chatChips).
+  const lastMsg = conv.messages.at(-1);
+  if (!conv.streaming && lastMsg?.role === "model" && !lastMsg.error && lastMsg.text.trim()) {
+    list.append(el("div", { class: "chat-chips", id: "chat-chips" }, ...chatChips(conv.lemma == null).map((q) =>
+      el("button", { type: "button", class: "chat-chip", onclick: () => askChip(q), text: q }))));
+    if (chat.stick) list.scrollTop = list.scrollHeight;
+  }
+}
+
+/** A suggested question works like typing it into the box. */
+function askChip(q) {
+  const conv = chat?.conv;
+  if (!conv || conv.streaming) return;
+  chat.stick = true;
+  askChat(conv, [...conv.messages.filter((m) => !m.error), { role: "user", text: q }]);
 }
 
 function sendChat() {
@@ -605,6 +627,7 @@ function stopChat() {
   const last = conv.messages.at(-1);
   if (last?.role === "model") last.stopped = true;
   conv.messages = conv.messages.filter((m) => m.role !== "model" || m.text.trim());
+  saveChats();
   renderChat();
 }
 
@@ -622,10 +645,12 @@ async function askChat(conv, messages = conv.messages) {
     if (last?.role === "model" && !last.error) conv.messages = [...conv.messages.slice(0, -1), ...(last.text.trim() ? [{ ...last, stopped: true }] : [])];
     conv.messages = [...conv.messages, { role: "model", text, error: true }];
     conv.streaming = false;
+    saveChats();
     renderChat();
   };
   try {
-    const res = await api.chatRaw({ sentence: conv.sentenceId, start: conv.start, end: conv.end, lemma: conv.lemma, messages: chatTurns(messages) }, ctrl.signal);
+    const word = conv.lemma == null ? {} : { start: conv.start, end: conv.end, lemma: conv.lemma }; // no word = the whole sentence
+    const res = await api.chatRaw({ sentence: conv.sentenceId, ...word, messages: chatTurns(messages) }, ctrl.signal);
     const end = await readChatStream(res, (ev) => {
       if (!live()) return;
       const last = conv.messages.at(-1);
@@ -635,6 +660,7 @@ async function askChat(conv, messages = conv.messages) {
     if (!live()) return;
     if (end.error) return fail(end.error);
     conv.streaming = false;
+    saveChats();
     renderChat();
   } catch (e) {
     if (!live()) return;

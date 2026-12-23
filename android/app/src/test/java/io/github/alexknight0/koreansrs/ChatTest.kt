@@ -39,4 +39,39 @@ class ChatTest {
         assertEquals("2 * 3 = 6 and **open", chatMarkdown("2 * 3 = 6 and **open").plain())
         assertEquals("snake_case_word", chatMarkdown("snake_case_word").plain())
     }
+
+    private fun conv(key: String, t: Long, vararg m: ChatMsg, lemma: String? = "책") = ChatConv(key, "s1", 0, 2, lemma, "책을", "", m.toList(), streaming = true, t = t)
+
+    @Test fun savedChatsAreTheNewestWithAnAnswer() {
+        val packed = packChats(listOf(
+            conv("a", 1, ChatMsg("model", "A")),
+            conv("b", 3, ChatMsg("model", "B"), ChatMsg("user", "q"), ChatMsg("model", "boom", error = true)),
+            conv("c", 2),
+            conv("d", 4, ChatMsg("user", "x")),
+            conv("e", 5, ChatMsg("model", "E"), lemma = null),
+        ), cap = 2)
+        assertEquals(listOf("e", "b"), packed.map { it.key })
+        assertEquals(listOf(ChatMsg("model", "B"), ChatMsg("user", "q")), packed[1].messages)
+        assertTrue(packed.none { it.streaming })
+        assertTrue(packed[0].whole)
+    }
+
+    @Test fun chatsSurviveTheAppBeingKilled() {
+        val dir = java.nio.file.Files.createTempDirectory("malmun-chats").toFile()
+        val chats = packChats(listOf(conv("s1:0:책", 2, ChatMsg("model", "A"), ChatMsg("user", "q")), conv("s1:all", 3, ChatMsg("model", "S"), lemma = null)))
+        io.github.alexknight0.koreansrs.store.OfflineStore(dir).saveChats(chats)
+        assertEquals(chats, io.github.alexknight0.koreansrs.store.OfflineStore(dir).loadChats()) // a new store = the app started again
+        java.io.File(dir, "chats.json").writeText("{ not json")
+        assertTrue(io.github.alexknight0.koreansrs.store.OfflineStore(dir).loadChats().isEmpty())
+    }
+
+    @Test fun chipsDifferForWordAndSentence() {
+        assertTrue(chatChips(true).size >= 3 && chatChips(false).size >= 3)
+        assertTrue(chatChips(true) != chatChips(false))
+    }
+
+    @Test fun wholeSentenceRequestHasNoWord() {
+        val j = io.github.alexknight0.koreansrs.model.MalmunJson.encodeToString(io.github.alexknight0.koreansrs.net.ChatRequest.serializer(), io.github.alexknight0.koreansrs.net.ChatRequest("s1", messages = emptyList()))
+        assertEquals("""{"sentence":"s1","messages":[]}""", j)
+    }
 }
