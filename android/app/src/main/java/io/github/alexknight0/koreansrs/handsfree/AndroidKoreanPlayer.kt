@@ -2,18 +2,21 @@ package io.github.alexknight0.koreansrs.handsfree
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 
-/** Plays the sentence audio on its own MediaPlayer (the review screen's player and its progress bar are not involved). */
+/** Plays the sentence audio on its own MediaPlayer; it reports how far it is, and the Controller shows that on the review screen's bar. */
 class AndroidKoreanPlayer : KoreanPlayer {
     private var current: MediaPlayer? = null
 
-    override suspend fun play(audio: AudioRef): PlayResult {
+    override suspend fun play(audio: AudioRef, onProgress: (Float) -> Unit): PlayResult {
         val path = (audio as? AudioRef.File)?.path ?: return PlayResult.Failed
         val mp = try {
             withContext(Dispatchers.IO) {
@@ -30,11 +33,24 @@ class AndroidKoreanPlayer : KoreanPlayer {
         current = mp
         Log.d(TAG, "play ${path.substringAfterLast('/')} (${mp.duration} ms)")
         return try {
-            suspendCancellableCoroutine { k ->
-                mp.setOnCompletionListener { if (k.isActive) k.resume(PlayResult.Done) }
-                mp.setOnErrorListener { _, what, extra -> Log.w(TAG, "player error $what/$extra"); if (k.isActive) k.resume(PlayResult.Failed); true }
-                k.invokeOnCancellation { runCatching { mp.stop() } }
+            coroutineScope {
+                val ended = CompletableDeferred<PlayResult>()
+                mp.setOnCompletionListener { ended.complete(PlayResult.Done) }
+                mp.setOnErrorListener { _, what, extra -> Log.w(TAG, "player error $what/$extra"); ended.complete(PlayResult.Failed); true }
                 mp.start()
+                val ticker = launch {
+                    val dur = mp.duration.toFloat().coerceAtLeast(1f)
+                    var shown = 0f // ms the bar shows: a steady clock leaning toward the player's own (coarse) position
+                    var last = SystemClock.uptimeMillis()
+                    while (true) {
+                        delay(16)
+                        val now = SystemClock.uptimeMillis()
+                        val target = runCatching { mp.currentPosition }.getOrDefault(0).toFloat()
+                        shown += (now - last) * (1f + ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)); last = now
+                        onProgress((shown / dur).coerceIn(0f, 1f))
+                    }
+                }
+                try { ended.await() } finally { ticker.cancel(); if (!ended.isCompleted) runCatching { mp.stop() } }
             }
         } finally {
             if (current === mp) current = null

@@ -62,10 +62,14 @@ class HandsFreeEngineTest {
             override fun listeningCount() = cards.size
         }
         val player = object : KoreanPlayer {
-            override suspend fun play(audio: AudioRef): PlayResult {
+            override suspend fun play(audio: AudioRef, onProgress: (Float) -> Unit): PlayResult {
                 plays += scope.currentTime to (audio as AudioRef.File).path.substringAfterLast('/')
                 current = "playing"
-                try { delay(playMs) } finally { current = "" }
+                try {
+                    // progress every 100 ms of the sentence, like the Android player's ticker
+                    var t = 0L
+                    while (t < playMs) { val step = minOf(100L, playMs - t); delay(step); t += step; if (t < playMs) onProgress(t.toFloat() / playMs) }
+                } finally { current = "" }
                 return PlayResult.Done
             }
             override fun cancel() { log += "player.cancel" }
@@ -88,7 +92,9 @@ class HandsFreeEngineTest {
             override fun request(onEvent: (FocusEvent) -> Unit): Boolean { focusCb = onEvent; return focusGranted }
             override fun abandon() { focusAbandoned = true }
         }
-        fun engine() = HandsFreeEngine(scope.backgroundScope, host, player, speaker, listener, focus) { HfSettings(pause, idle) }
+        /** What the review screen would show: (virtual time, playing, progress), one entry per change. */
+        val shown = mutableListOf<Triple<Long, Boolean, Float>>()
+        fun engine() = HandsFreeEngine(scope.backgroundScope, host, player, speaker, listener, focus, { p, f -> shown += Triple(scope.currentTime, p, f) }) { HfSettings(pause, idle) }
         fun say(text: String, partial: Boolean = false) = onHeard!!(Heard.Text(listOf(text), partial))
         fun say(vararg alts: String) = onHeard!!(Heard.Text(alts.toList(), false))
     }
@@ -567,6 +573,77 @@ class HandsFreeEngineTest {
         assertEquals("w1:listening", f.plays.last().second)
         e.manualPlayEnded(); at(3_100) // late notice for the old card: no second loop
         assertEquals(2, f.plays.size)
+        e.stop()
+    }
+
+    @Test fun theLoopReportsItsPlaybackProgress() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(1_000)
+        val first = f.shown.filter { it.first <= 1_000 }
+        assertEquals(Triple(0L, true, 0f), first.first())
+        assertTrue(first.any { it.second && it.third == 0.5f && it.first == 500L })
+        assertEquals(Triple(1_000L, false, 1f), first.last()) // the end is reported when the sentence ends
+        val mid = f.shown.size
+        at(4_900)
+        assertEquals(mid, f.shown.size) // nothing in the pause
+        at(5_500)
+        assertEquals(Triple(5_000L, true, 0f), f.shown[mid]) // the next play starts from the beginning
+        e.stop()
+    }
+
+    @Test fun aCommandCutsTheReportedPlaybackOff() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(400)
+        f.say("stop"); runCurrent()
+        assertEquals(Triple(400L, false, 0f), f.shown.last())
+        e.stop()
+    }
+
+    @Test fun aTapStepsInWithoutTheLoopReportingAnything() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(400)
+        val n = f.shown.size
+        assertTrue(e.manualPlayStarted()) // the Controller shows the tap's own playback; the loop reports nothing more
+        at(3_000)
+        assertEquals(n, f.shown.size)
+        e.stop()
+    }
+
+    @Test fun theReplayComesOnePauseAfterTheLastPlaybackEndedWhetherLoopOrTap() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent()
+        at(2_000)                                   // loop played 0..1000, pause until 5000
+        assertTrue(e.manualPlayStarted())           // tap at 2000, sound lasts 1500 ms
+        at(3_500); e.manualPlayEnded()
+        at(7_499); assertEquals(1, f.plays.size)
+        at(7_500); assertEquals(listOf(0L, 7_500L), f.plays.map { it.first }) // 3500 + 4000
+        at(8_500)                                    // loop's own playback ended at 8500
+        at(12_499); assertEquals(2, f.plays.size)
+        at(12_500); assertEquals(listOf(0L, 7_500L, 12_500L), f.plays.map { it.first }) // 8500 + 4000
+        e.stop()
+    }
+
+    @Test fun aTapDuringThePauseResetsTheTimerAndASecondTapDuringATapResetsAgain() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent()
+        at(4_000)                                   // 3 s into the pause
+        assertTrue(e.manualPlayStarted())
+        at(4_500)
+        assertTrue(e.manualPlayStarted())           // tapped again while the first tap still plays
+        at(6_000); e.manualPlayEnded()              // the second playback ends
+        at(9_999); assertEquals(1, f.plays.size)    // the old 5000 ms replay never happens
+        at(10_000); assertEquals(listOf(0L, 10_000L), f.plays.map { it.first })
+        e.stop()
+    }
+
+    @Test fun aTapAfterStopPlaysOnceAndDoesNotRestartTheLoop() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(100)
+        f.say("stop"); at(2_000)
+        assertFalse(e.manualPlayStarted())          // the loop stays stopped; the tap's sound is just played
+        e.manualPlayEnded(); at(30_000)
+        assertEquals(1, f.plays.size)
+        assertEquals(HfPhase.STOPPED, e.state.value.phase)
         e.stop()
     }
 

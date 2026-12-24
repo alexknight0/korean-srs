@@ -739,7 +739,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
     private fun setSpeed(mp: MediaPlayer, speed: Float) {
-        if (playing) runCatching {
+        if (playing && !hfPlaying) runCatching { // (voice control's own sound is not this player)
             speedChanged = true
             reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed) // (before start: just the new speed)
             mp.playbackParams = mp.playbackParams.setSpeed(speed)
@@ -760,7 +760,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (rev.audioLoading || holding) return
         val mp = player ?: return
         holding = true
-        if (playing) setSpeed(mp, slowSpeed)
+        if (playing && !hfPlaying) setSpeed(mp, slowSpeed)
         else if (startPlayer(mp, slow = true)) { rev = rev.copy(played = true); hfManualPlay() }
     }
 
@@ -916,22 +916,36 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** The Play button played the sentence by hand: the voice loop steps aside until it has ended, then goes on after a pause. */
     private var manualWatch: kotlinx.coroutines.Job? = null
+    /** The sound on screen is the voice loop's own (not this class's MediaPlayer); `playing` and `progress` then mirror it. */
+    private var hfPlaying = false
     private fun hfManualPlay() {
+        hfPlaying = false // a tap's sound has replaced the loop's
         val e = hfEngine ?: return
         if (!e.manualPlayStarted()) return
         manualWatch?.cancel()
         manualWatch = scope.launch {
-            delay(150)
             var n = 0
-            while (playing && n++ < 600) delay(100)
+            while (playing && n++ < 3000) delay(20) // the moment the bar shows the end: the pause counts from here
             e.manualPlayEnded()
+        }
+    }
+
+    /** The voice loop plays the sentence: the Play button and the bar show it like a tap's playback. */
+    private fun hfPlayback(isPlaying: Boolean, p: Float) {
+        if (isPlaying) {
+            if (!hfPlaying) { hfPlaying = true; manualWatch?.cancel() }
+            playing = true; progress = p
+            if (!rev.played) rev = rev.copy(played = true)
+        } else if (hfPlaying) {
+            hfPlaying = false
+            playing = false; progress = p
         }
     }
 
     /** The service is up: build the engine on its adapters and start. */
     fun startHandsFree(a: HfAdapters) {
         if (hfEngine?.state?.value?.on == true) return
-        val e = HandsFreeEngine(scope, hfHost, a.player, a.speaker, a.listener, a.focus) { hfPrefs.settings() }
+        val e = HandsFreeEngine(scope, hfHost, a.player, a.speaker, a.listener, a.focus, ::hfPlayback) { hfPrefs.settings() }
         hfEngine = e
         scope.launch {
             e.state.collect { s ->
@@ -961,6 +975,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun hfEnded(e: HandsFreeEngine) {
         if (hfEngine === e) hfEngine = null
         hfPending = false
+        if (hfPlaying) { hfPlaying = false; playing = false; progress = 0f }
         manualWatch?.cancel()
         hf = HfState(); _hfFlow.value = HfState()
     }

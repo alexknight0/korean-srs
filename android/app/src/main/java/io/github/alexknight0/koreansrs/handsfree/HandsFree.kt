@@ -45,8 +45,8 @@ sealed interface AudioRef {
 enum class PlayResult { Done, Failed }
 
 interface KoreanPlayer {
-    /** Plays the sentence once; returns when it ends. */
-    suspend fun play(audio: AudioRef): PlayResult
+    /** Plays the sentence once; returns when it ends. [onProgress] gets how far along it is (0..1) while it plays. */
+    suspend fun play(audio: AudioRef, onProgress: (Float) -> Unit = {}): PlayResult
     fun cancel()
 }
 
@@ -106,6 +106,8 @@ class HandsFreeEngine(
     private val speaker: EnglishSpeaker,
     private val listener: CommandListener,
     private val focus: FocusGate,
+    /** The loop's own sentence audio: (playing, progress 0..1). `(false, 1f)` = it ended, `(false, 0f)` = it was cut off or failed. */
+    private val onPlayback: (Boolean, Float) -> Unit = { _, _ -> },
     private val settings: () -> HfSettings = { HfSettings() },
 ) {
     private val _state = MutableStateFlow(HfState())
@@ -189,7 +191,7 @@ class HandsFreeEngine(
         return true
     }
 
-    /** The sentence played by hand has ended: the loop goes on from a pause. */
+    /** The sentence played by hand has ended: the loop goes on, one pause after this moment (the end of the last playback). */
     fun manualPlayEnded() {
         if (!on || !yielded) return
         startLoop(host.currentCard(), gapFirst = true)
@@ -208,6 +210,7 @@ class HandsFreeEngine(
         idleJob?.cancel(); idleJob = null
         player.cancel()
         speaker.cancel()
+        onPlayback(false, 0f)
     }
 
     private fun startLoop(first: Card?, gapFirst: Boolean = false) {
@@ -266,7 +269,10 @@ class HandsFreeEngine(
                 if (idleExpired) return timeout()
                 if (gap) { set { copy(phase = HfPhase.GAP) }; delay(pauseMs); gap = false; continue }
                 set { copy(phase = HfPhase.PLAYING) }
-                if (player.play(audio) == PlayResult.Failed) {
+                onPlayback(true, 0f)
+                val result = player.play(audio) { onPlayback(true, it) }
+                onPlayback(false, if (result == PlayResult.Done) 1f else 0f)
+                if (result == PlayResult.Failed) {
                     hostCall { host.skip(card) }
                     if (++skips >= host.listeningCount().coerceAtLeast(1)) return done("No listening audio is available offline")
                     say("Skipping, audio failed")
