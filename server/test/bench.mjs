@@ -63,8 +63,8 @@ try {
     if (i > 120) throw new Error("Worker did not start");
     await new Promise((r) => setTimeout(r, 500));
   }
-  const call = async (method, path, body) => {
-    const res = await fetch(base + path, { method, headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const call = async (method, path, body, extra = {}) => {
+    const res = await fetch(base + path, { method, headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined });
     await res.arrayBuffer();
     return { status: res.status, read: Number(res.headers.get("x-d1-rows-read")), written: Number(res.headers.get("x-d1-rows-written")), queries: Number(res.headers.get("x-d1-queries")) };
   };
@@ -86,4 +86,13 @@ try {
   console.log(`${label}  GET /sync/batch (after a review)  rows read ${after.read}`);
   const chat = await call("POST", "/chat", { sentence: "s0-0", whole: true, messages: [] });
   console.log(`${label}  POST /chat  status ${chat.status}  rows read ${chat.read}`);
+  // a new isolate (copies dropped: starts from the stored snapshots, if this build has them; x-d1-cold is ignored otherwise)
+  for (const [m, p] of routes) {
+    const r = await call(m, p, undefined, { "x-d1-cold": "1" });
+    console.log(`${label}  ${m} ${p} (new isolate)  rows read ${r.read}  written ${r.written}`);
+  }
+  // a sentence uploaded with audio (what a cloud run does), then the Words page poll
+  await call("POST", "/admin/sentences", { sentences: [{ id: "bench-new", lemma: lem(5), ko: "새 문장", en: "new", lemmas: [lem(5)], voice: "Leda" }] });
+  const w = await call("GET", "/words");
+  console.log(`${label}  GET /words (after a new sentence)  rows read ${w.read}`);
 } finally { stop(); }

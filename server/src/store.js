@@ -11,7 +11,7 @@ export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
 import { tombstones } from "./delete.js";
-import { loadDeck, loadSentenceCounts, loadSentences } from "./reads.js";
+import { loadDeck, loadHistory, loadSentenceCounts, loadSentences } from "./reads.js";
 import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -171,22 +171,18 @@ async function seenFor(db, lemma) {
   return seenOf(await rowsOf(q(db, "SELECT sentence_id, cycle, at FROM sentence_seen WHERE lemma = ?1 ORDER BY at, rowid", lemma)));
 }
 
-/** seenFor for many lemmas in one query (each D1 query is a network round trip). */
+/** seenFor for many lemmas, from the held copy of the seen log (src/reads.js). */
 async function seenForMany(db, lemmas) {
-  const by = new Map(lemmas.map((l) => [l, []]));
-  if (lemmas.length) {
-    const rows = await rowsOf(q(db, `SELECT lemma, sentence_id, cycle, at FROM sentence_seen WHERE lemma IN (SELECT value FROM json_each(?1))
-      ORDER BY at, rowid`, JSON.stringify(lemmas)));
-    for (const r of rows) by.get(r.lemma)?.push(r);
-  }
+  if (!lemmas.length) return new Map();
+  const by = (await loadHistory(db)).seenOf(lemmas);
   return new Map([...by].map(([l, rows]) => [l, seenOf(rows)]));
 }
 
 async function todayState(db, settings, now) {
   const start = dayStart(now, settings);
   const day = dayKey(now, settings);
-  const rows = await rowsOf(q(db, `SELECT card_id, id FROM reviews r WHERE kind = 'review' AND at >= ?1
-    AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, start));
+  // the live answers since the day began (no undo names them)
+  const rows = (await loadHistory(db)).live(start);
   const reviewedToday = new Map();
   for (const r of rows) {
     const { lemma, kind } = parseCardId(r.card_id);
@@ -236,18 +232,15 @@ const FIXED_SECONDS_PER_CARD = 20;
 const PACE_MAX_GAP_MS = 120_000;
 const PACE_MIN_GAPS = 20;
 
-/** Streak, pace and 30-day retention for the home screen. Two reads on `reviews`, run together with the queue. */
+/** Streak, pace and 30-day retention for the home screen, from the held copy of the review log (src/reads.js). */
 async function homeStats(db, settings, now) {
-  const [buckets, ret] = await Promise.all([
-    // 15-minute buckets that hold a live review (a bucket is mapped to its app day in JS; time zones can be off by 30/45 min).
-    rowsOf(q(db, `SELECT DISTINCT r.at / 900000 AS b FROM reviews r WHERE r.kind = 'review' AND r.at >= ?1
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, now - 400 * 86400_000)),
-    rowsOf(q(db, `SELECT rating, at, (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
-      FROM reviews r WHERE kind = 'review' AND at >= ?1
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id) ORDER BY at`, now - 30 * 86400_000)),
-  ]);
+  const h = await loadHistory(db);
+  // 15-minute buckets that hold a live review (a bucket is mapped to its app day; time zones can be off by 30/45 min).
+  const buckets = new Set(h.live(now - 400 * 86400_000).map((r) => Math.floor(r.at / 900_000)));
+  // the live answers of the last 30 days by time, each with the card's previous answer time
+  const ret = h.live(now - 30 * 86400_000).map((r) => ({ rating: r.rating, at: r.at, prev: h.prev(r) })).sort((a, b) => a.at - b.at);
   // Streak: consecutive app days with a review, ending today, or yesterday while today has none yet.
-  const days = new Set(buckets.map((x) => dayKey(x.b * 900_000, settings)));
+  const days = new Set([...buckets].map((b) => dayKey(b * 900_000, settings)));
   // One date format per day: step back 24 h from the middle of today (a DST change moves that by at most an hour).
   let streak = 0, t = dayStart(now, settings) + 12 * 3600_000;
   if (!days.has(dayKey(now, settings))) t -= 86400_000; // nothing yet today: count back from yesterday
@@ -485,17 +478,10 @@ export async function stats(env, settings) {
   const now = Date.now();
   const since = now - 31 * 86400_000;
   // Independent reads run together (each is a round trip to D1).
-  const [statuses, evs, deck, maxRow, cachedRaw] = await Promise.all([
-    loadStatuses(db),
-    // prev = this card's previous answer; a gap of a day or more means the card was a review card (learning steps are minutes).
-    rowsOf(q(db, `SELECT card_id, rating, at,
-        (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
-      FROM reviews r WHERE kind = 'review' AND at >= ?1
-      AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since)),
-    loadDeck(db),
-    q(db, "SELECT MAX(rowid) AS m FROM reviews").first(),
-    getMeta(db, "stats_agg"),
-  ]);
+  const [statuses, history, deck, cachedRaw] = await Promise.all([loadStatuses(db), loadHistory(db), loadDeck(db), getMeta(db, "stats_agg")]);
+  // prev = this card's previous answer; a gap of a day or more means the card was a review card (learning steps are minutes).
+  const evs = history.live(since).map((r) => ({ card_id: r.card_id, rating: r.rating, at: r.at, prev: history.prev(r) }));
+  const maxRow = { m: history.maxRowid || null };
   const allCards = deck.joined;
   const words = deck.words.filter((w) => w.state !== "suspended");
   const cards = allCards.filter((c) => c.wstate !== "suspended");
@@ -546,8 +532,7 @@ export async function stats(env, settings) {
   let agg = null, cached = false;
   try { const c = cachedRaw ? JSON.parse(cachedRaw) : null; if (c && c.key === aggKey) { agg = c.agg; cached = true; } } catch { /* rebuild */ }
   if (!agg) {
-    const log = await rowsOf(db.prepare("SELECT id, card_id, kind, rating, at, undoes, received_at, ms FROM reviews"));
-    agg = buildAgg(log, settings);
+    agg = buildAgg(history.reviews, settings);
     try { await setMeta(db, "stats_agg", JSON.stringify({ key: aggKey, agg })).run(); } catch (err) { console.error("stats_agg write failed", err); }
   }
   return {

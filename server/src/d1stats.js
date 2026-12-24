@@ -34,11 +34,16 @@ export function countingDb(db, tally) {
 }
 
 /** `env` with a counting DB when D1_STATS is on, else the same env; `done(response)` adds the headers. */
-export function withStats(env) {
+export function withStats(env, request) {
   if (env.D1_STATS !== "1") return { env, done: (res) => res };
   const tally = { queries: 0, read: 0, written: 0 };
+  const DB = countingDb(env.DB, tally);
+  // Test-only switches of the held copies (src/cache.js): x-d1-fresh: 1 reads everything from the tables and keeps nothing (to
+  // compare answers); x-d1-cold: 1 drops this isolate's copies first (as a new isolate: starts from the stored snapshots).
+  if (request?.headers.get("x-d1-fresh") === "1") DB.fresh = true;
+  if (request?.headers.get("x-d1-cold") === "1") DB.cold = true;
   return {
-    env: { ...env, DB: countingDb(env.DB, tally) },
+    env: { ...env, DB },
     done(res) {
       const out = new Response(res.body, res);
       out.headers.set("x-d1-rows-read", String(tally.read));

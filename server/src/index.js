@@ -15,6 +15,7 @@ import { createRun, patchRun, putWords } from "./syncruns.js";
 import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombstones } from "./delete.js";
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
 import { withStats } from "./d1stats.js";
+import { pruneLogs } from "./cache.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 export { GeminiRelay } from "./chat.js";
 
@@ -29,7 +30,7 @@ async function handle(request, env, cors) {
 export default {
   async fetch(request, rawEnv) {
     const cors = corsHeaders(request);
-    const { env, done } = withStats(rawEnv);
+    const { env, done } = withStats(rawEnv, request);
     try {
       return done(await handle(request, env, cors));
     } catch (err) {
@@ -47,6 +48,7 @@ export default {
     try {
       await env.DB.prepare("DELETE FROM deleted_words WHERE deleted_at < ?1").bind(Date.now() - TOMBSTONE_KEEP_MS).run();
     } catch (err) { console.error("tombstone prune failed", err); }
+    try { await pruneLogs(env.DB); } catch (err) { console.error("change log prune failed", err); }
   },
 };
 

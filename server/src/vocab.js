@@ -3,7 +3,7 @@
 
 import { baseOf, isVariantKey, senseIdOf } from "./words.js";
 import { purgeLocal } from "./delete.js";
-import { cached } from "./cache.js";
+import { newestSeqs, rowsByKey, syncedCopy } from "./cache.js";
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CHUNK = 500;
@@ -192,14 +192,26 @@ async function refreshRows(env, { force = false } = {}) {
   }
 }
 
-/** lemma -> {status, via} for every cached word. Kept in the isolate and checked against `ver_vocab` (src/cache.js): a request
- *  reads one row instead of the whole table. Do not change the Map. */
-export async function loadVocab(db) {
-  return await cached(db, "vocab", "ver_vocab", async () => {
-    const { results } = await db.prepare("SELECT lemma, status, via FROM vocab_cache").all();
-    return new Map(results.map((r) => [r.lemma, { status: r.status, via: r.via }]));
-  });
-}
+const VOCAB_SQL = "SELECT rowid AS _r, lemma, status, via FROM vocab_cache";
+const keyedVocab = (rows, map = new Map()) => { for (const r of rows) map.set(r.lemma, { r: r._r, v: { status: r.status, via: r.via } }); return map; };
+const vocabCopy = syncedCopy({
+  name: "vocab", logs: ["log_vocab"],
+  start: (db) => newestSeqs(db, ["log_vocab"]),
+  full: async (db) => keyedVocab((await db.prepare(VOCAB_SQL).all()).results),
+  apply: async (db, state, ch) => {
+    const keys = ch.log_vocab.map((x) => x.key);
+    const out = new Map(state);
+    for (const k of keys) out.delete(k);
+    return keyedVocab(await rowsByKey(db, `${VOCAB_SQL} WHERE lemma IN (SELECT value FROM json_each(?1))`, keys), out);
+  },
+  derive: (state) => new Map([...state].sort((a, b) => a[1].r - b[1].r).map(([l, x]) => [l, x.v])),
+  dump: (state) => [...state].map(([l, x]) => [l, x.r, x.v.status, x.v.via]),
+  restore: (d) => new Map(d.map(([l, r, status, via]) => [l, { r, v: { status, via } }])),
+});
+
+/** lemma -> {status, via} for every cached word, in table order. Kept in the isolate and brought up to date from log_vocab
+ *  (src/cache.js): a request reads a row or two instead of the whole table. Do not change the Map. */
+export const loadVocab = (db) => vocabCopy(db);
 
 export function statusesOf(vocab) {
   return new Map([...vocab].map(([lemma, r]) => [lemma, r.status]));

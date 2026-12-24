@@ -186,7 +186,7 @@ async function startInstance(name, write, extraVars = []) {
   const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", dir, "--test-scheduled",
     "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", `VOCAB_API_TOKEN:${VOCAB_TOKEN}`,
     "--var", `VOCAB_API:http://127.0.0.1:${vocab.port}`, "--var", `VOCAB_WRITE:${write}`, "--var", "VOCAB_VIA:fetch",
-    "--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${gem.port}`,
+    "--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${gem.port}`, "--var", "D1_STATS:1",
     ...extraVars.flatMap((v) => ["--var", v])],
   { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let log = "";
@@ -199,7 +199,7 @@ async function startInstance(name, write, extraVars = []) {
     await new Promise((r) => setTimeout(r, 500));
     if (i === 119) throw new Error(`Worker ${name} did not start:\n${log}`);
   }
-  inst.call = async (method, path, { token = TOKEN, body, raw, headers = {} } = {}) => {
+  const call = async (method, path, { token = TOKEN, body, raw, headers = {} } = {}) => {
     const res = await fetch(inst.base + path, {
       method,
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
@@ -210,8 +210,27 @@ async function startInstance(name, write, extraVars = []) {
     try { data = JSON.parse(buf.toString()); } catch { /* audio */ }
     return { status: res.status, data, buf, headers: res.headers };
   };
+  // Every read of the routes the held copies serve is asked again with x-d1-fresh (read from the tables, nothing held):
+  // the two answers must be the same (src/cache.js). Only `now` and the stats aggregate's cache flag may differ.
+  inst.call = async (method, path, opts = {}) => {
+    const r = await call(method, path, opts);
+    if (method === "GET" && COMPARED.test(path) && r.status === 200 && !opts.headers?.["x-d1-fresh"]) {
+      const f = await call(method, path, { ...opts, headers: { ...opts.headers, "x-d1-fresh": "1" } });
+      freshCompared++;
+      const a = normAnswer(r.data), b = normAnswer(f.data);
+      if (f.status !== r.status || a !== b) { let i = 0; while (a[i] === b[i]) i++; freshDiffs.push(`${name} ${path}: held ...${a.slice(Math.max(0, i - 150), i + 150)} | fresh ...${b.slice(Math.max(0, i - 150), i + 150)}`); }
+    }
+    return r;
+  };
+  inst.rawCall = call;
   return inst;
 }
+
+const COMPARED = /^\/(sync\/batch|overview|words|stats|admin\/pool|admin\/vocab-snapshot)(\?|$)/;
+let freshCompared = 0;
+/** An answer without what depends on the clock (now, the Good/Again previews) or on the stats cache (agg.cached). */
+const normAnswer = (d) => JSON.stringify(d, (k, v) => (k === "now" || k === "preview" || (k === "agg" && v && typeof v.cached === "boolean") ? undefined : v));
+const freshDiffs = [];
 
 function cleanup() {
   for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
@@ -1446,6 +1465,21 @@ async function main() {
   let w1 = await RB.call("GET", "/words"), b1 = await RB.call("GET", "/sync/batch"), s1 = await RB.call("GET", "/admin/vocab-snapshot"), t1r = await RB.call("GET", "/stats");
   check("reads: a repeated GET /words, /sync/batch, /admin/vocab-snapshot, /stats reads a handful of rows (copies held)",
     readOf(w1) < 60 && readOf(b1) < 60 && readOf(s1) < 15 && readOf(t1r) < 80, JSON.stringify([readOf(w1), readOf(b1), readOf(s1), readOf(t1r)]));
+  {
+    const o1 = await RB.call("GET", "/overview"), p1 = await RB.call("GET", "/admin/pool");
+    const o2 = await RB.call("GET", "/overview"), p2 = await RB.call("GET", "/admin/pool");
+    check("reads: a repeated GET /overview and /admin/pool read a handful of rows (the review and seen logs are held too)",
+      readOf(o2) < 60 && readOf(p2) < 60, JSON.stringify([readOf(o1), readOf(o2), readOf(p1), readOf(p2)]));
+    // a new isolate starts from the stored snapshots: a few rows, the same answers
+    const cold = {};
+    for (const path of ["/words", "/sync/batch", "/overview", "/stats", "/admin/pool"]) {
+      const c = await RB.rawCall("GET", path, { headers: { "x-d1-cold": "1" } });
+      const warm = await RB.rawCall("GET", path);
+      cold[path] = readOf(c);
+      if (normAnswer(c.data) !== normAnswer(warm.data)) cold[path] += " DIFFERENT";
+    }
+    check("reads: a new isolate (copies dropped) reads the snapshots, not the tables, and answers the same", Object.values(cold).every((n) => typeof n === "number" && n < 100), JSON.stringify(cold));
+  }
   check("reads: the same answer comes from the held copy", JSON.stringify({ ...(await RB.call("GET", "/words")).data, now: 0 }) === JSON.stringify({ ...w1.data, now: 0 }));
 
   // vocab_cache changed by another writer (a direct SQL write, as another isolate or a script would)
@@ -1512,6 +1546,21 @@ async function main() {
   wp = await rbWords();
   check("invalidates: a review changes the card shown on the Words page and the stats", r.status === 200 && rbRow(wp, "쓰기").cards.find((c) => c.kind === "spelling").reps === 1
     && (await RB.call("GET", "/stats")).data.reviews_per_day.reduce((n, d) => n + d.reviews, 0) === 1);
+  {
+    const ov = async () => (await RB.call("GET", "/overview")).data;
+    const o0 = await ov();
+    const ev = rev("쓰기:listening", Date.now() - 500);
+    await RB.call("POST", "/sync/reviews", { body: { events: [ev] } });
+    const o1 = await ov();
+    check("invalidates: a review shows in the home screen counts (review log held)", o1.reviews_done_today === o0.reviews_done_today + 1 && o1.words_reviewed_today >= o0.words_reviewed_today, JSON.stringify([o0.reviews_done_today, o1.reviews_done_today]));
+    await RB.call("POST", "/sync/reviews", { body: { events: [und("쓰기:listening", Date.now(), ev.id)] } });
+    const o2 = await ov();
+    check("invalidates: an undo takes it back out", o2.reviews_done_today === o0.reviews_done_today, JSON.stringify([o0.reviews_done_today, o2.reviews_done_today]));
+    sqlRB(`INSERT INTO reviews (id, card_id, kind, rating, at, received_at) VALUES ('sqlrev', '읽기:spelling', 'review', 1, ${Date.now() - 100}, ${Date.now()})`);
+    check("invalidates: a review written by SQL outside the Worker", (await ov()).reviews_done_today === o0.reviews_done_today + 1);
+    sqlRB("DELETE FROM reviews WHERE id = 'sqlrev'");
+    check("invalidates: a review deleted by SQL outside the Worker", (await ov()).reviews_done_today === o0.reviews_done_today);
+  }
   await RB.call("POST", "/admin/words", { body: { words: [{ lemma: "새말", english: "new word" }] } });
   rv0.set("새말", "learning"); await RB.call("POST", "/admin/vocab-refresh");
   check("invalidates: a word added shows in the pool and on the Words page", (await RB.call("GET", "/admin/pool")).data.words.some((x) => x.lemma === "새말") && !!rbRow(await rbWords(), "새말"));
@@ -1526,6 +1575,8 @@ async function main() {
   check("order: the batch's new cards keep the order of the SQL join (priority, creation, lemma)", served.filter((id) => pos(id) >= 0).every((id, i, a) => i === 0 || pos(a[i - 1]) < pos(id)), JSON.stringify([served, sqlOrder]));
 
   }
+
+  check(`held copies: every compared read (${freshCompared}) gave the same answer as a fresh read of the tables`, freshCompared > 100 && !freshDiffs.length, freshDiffs.slice(0, 3).join("\n"));
 
   // ---------- real vocab API is never contacted ----------
   check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && SV.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && DL.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));

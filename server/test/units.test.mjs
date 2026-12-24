@@ -490,18 +490,3 @@ test("cmpText orders text like SQLite's BINARY collation (UTF-8 bytes = code poi
   assert.equal(cmpText("\u{1F600}", "\uFF5E"), 1); // (UTF-16 order would put the emoji first)
 });
 
-test("cached keeps a copy while the version row is unchanged, reloads when it changes, never caches without a version row", async () => {
-  const { cached, dropCopies } = await import("../src/cache.js");
-  dropCopies();
-  const meta = { v: "1" };
-  const db = { prepare: () => ({ bind: () => ({ first: async () => (meta.v === null ? null : { value: meta.v }) }) }) };
-  let loads = 0;
-  const load = async () => ++loads;
-  assert.equal(await cached(db, "t", "ver_x", load), 1);
-  assert.equal(await cached(db, "t", "ver_x", load), 1);
-  meta.v = "2";
-  assert.equal(await cached(db, "t", "ver_x", load), 2);
-  meta.v = null;
-  assert.equal(await cached(db, "t", "ver_x", load), 3);
-  assert.equal(await cached(db, "t", "ver_x", load), 4);
-});

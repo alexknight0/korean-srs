@@ -1,7 +1,8 @@
 // Starts the GitHub Actions workflow that makes sentences (repository_dispatch). Needs the secret
 // GITHUB_DISPATCH_TOKEN (fine-grained token, only this repo, Contents: read and write); without it nothing is sent.
 
-import { getMeta, setMeta } from "./vocab.js";
+import { getMeta, loadVocab, setMeta } from "./vocab.js";
+import { loadDeck } from "./reads.js";
 import { runSummary } from "./syncruns.js";
 
 export const AUTO_THROTTLE_MS = 30 * 60_000;
@@ -35,11 +36,13 @@ export async function maybeDispatch(env, { force = false } = {}) {
   return { dispatched: true };
 }
 
-/** True when the vocab cache has a learning word (same filter as tools/sync-learning.mjs) that Malmun does not have yet. */
+/** True when the vocab cache has a learning word (same filter as tools/sync-learning.mjs: no ':', at most 100 characters) that
+ *  Malmun does not have yet. From the held copies (src/cache.js), not a scan of vocab_cache. */
 export async function hasNewLearningWord(db) {
-  const row = await db.prepare(`SELECT 1 AS x FROM vocab_cache c WHERE c.status = 'learning' AND instr(c.lemma, ':') = 0 AND length(c.lemma) <= 100
-    AND NOT EXISTS (SELECT 1 FROM words w WHERE w.lemma = c.lemma) LIMIT 1`).first();
-  return !!row;
+  const [vocab, deck] = await Promise.all([loadVocab(db), loadDeck(db)]);
+  const have = new Set(deck.words.map((w) => w.lemma));
+  for (const [lemma, r] of vocab) if (r.status === "learning" && !lemma.includes(":") && [...lemma].length <= 100 && !have.has(lemma)) return true;
+  return false;
 }
 
 /** Automatic trigger (cron, a word set to learning). Never throws. */
