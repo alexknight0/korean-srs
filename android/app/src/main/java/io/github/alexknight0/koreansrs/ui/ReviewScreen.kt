@@ -621,7 +621,7 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
                 append(joined.text.substring(joined.toMapped(at), joined.toMapped(s.a)))
                 val style = when (p.words[s.lemma]?.state) {
                     "unknown" -> SpanStyle(color = WordColors.unknown(dark))
-                    "learning" -> SpanStyle(color = WordColors.learning(dark), textDecoration = TextDecoration.Underline)
+                    "learning" -> SpanStyle(color = WordColors.learning(dark)) // (no underline: only the card's own word has one, Alex 2026-12-24)
                     "probable" -> SpanStyle(textDecoration = TextDecoration.Underline)
                     "ignored" -> SpanStyle(color = muted)
                     else -> SpanStyle()

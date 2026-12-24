@@ -182,7 +182,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .w:hover { background: var(--hover); } /* as in the extension: a word lights up under the mouse */
 .w[data-open] { outline: 1px solid var(--muted); outline-offset: 2px; } /* the word whose card is open */
 .w-unknown { color: var(--warn); }
-.w-learning { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 0.2em; }
+.w-learning { color: var(--accent); } /* (no underline: only the card's own word is underlined, Alex 2026-12-24) */
 .w-probable { text-decoration: underline dashed #9aa; text-underline-offset: 0.2em; }
 .w-ignored { color: var(--muted); }
 .word-card { position: fixed; z-index: 20; width: min(20rem, calc(100vw - 16px)); max-height: 60vh; overflow: hidden; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 0.7rem; background: var(--pop); box-shadow: 0 6px 24px var(--shadow); text-align: left; font-size: 0.9rem; display: flex; flex-direction: column; gap: 0.3rem; }
