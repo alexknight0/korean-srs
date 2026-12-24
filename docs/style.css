@@ -431,3 +431,12 @@ button, select, input[type=text], input[type=number] { background: var(--card); 
 .st-table th:first-child, .st-table td:first-child { text-align: left; }
 #tiles { margin-bottom: 0.6rem; }
 .st-sec .tile { padding: 0.5rem 0.6rem; font-size: 0.8rem; }
+
+/* ---- "What tripped you up?" (the optional step after Again on a listening card) ---- */
+.blame-step { display: flex; flex-direction: column; align-items: center; gap: 0.8rem; margin-top: 0.8rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1.2rem; background: linear-gradient(135deg, var(--accent-bg), var(--card)); }
+.blame-title { margin: 0; font-size: 1.1rem; }
+.blame-sentence { font-size: 1.15rem; text-align: center; color: var(--muted); }
+.blame-words, .blame-other { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+.blame-chip { display: inline-flex; align-items: baseline; gap: 0.35rem; padding: 0.5rem 0.9rem; border-radius: 1rem; font-size: 1.25rem; font-weight: 600; }
+.blame-chip small { font-size: 0.7rem; font-weight: 400; color: var(--muted); }
+.blame-other button { font-size: 0.95rem; }

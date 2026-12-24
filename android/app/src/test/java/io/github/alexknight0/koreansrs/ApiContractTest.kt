@@ -142,6 +142,20 @@ class ApiContractTest {
     }
 
     @Test
+    fun blameTapMarksAndResultMatchTheContract() {
+        val ev = Event("u4", "삽:listening", 8L, rating = 1, sentenceId = "sa1", blame = io.github.alexknight0.koreansrs.model.BlameTap("word", "먹다"),
+            marks = listOf(io.github.alexknight0.koreansrs.model.WordMark("책", "learning", true)))
+        val j = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), ev)).jsonObject
+        assertEquals("""{"kind":"word","lemma":"먹다"}""", j["blame"].toString())
+        assertEquals("""[{"lemma":"책","status":"learning","during":true}]""", j["marks"].toString())
+        val skip = Json.parseToJsonElement(MalmunJson.encodeToString(Event.serializer(), Event("u5", "삽:listening", 9L, rating = 1, sentenceId = "sa1", blame = io.github.alexknight0.koreansrs.model.BlameTap("speed")))).jsonObject
+        assertEquals("""{"kind":"speed"}""", skip["blame"].toString())
+        val r = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.ReviewsResponse>(
+            """{"applied":["u4"],"blame":[{"id":"u4","result":"hard","culprits":[{"lemma":"먹다","share":1}],"demoted":["책"],"broughtForward":[]}],"now":1}""")
+        assertEquals("hard", r.blame.single().result); assertEquals("먹다", r.blame.single().culprits.single().lemma); assertEquals(listOf("책"), r.blame.single().demoted)
+    }
+
+    @Test
     fun parsesDeleteInfoAndLinesNameTheLoss() {
         val info = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.DeleteInfo>(resource("delete-info.json"))
         assertEquals("사과", info.lemma); assertEquals(6, info.cards); assertEquals(31, info.reviews); assertEquals(12, info.sentences); assertEquals(12, info.audio)

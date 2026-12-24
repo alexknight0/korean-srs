@@ -1,6 +1,8 @@
 package io.github.alexknight0.koreansrs.session
 
 import io.github.alexknight0.koreansrs.model.BatchMeta
+import io.github.alexknight0.koreansrs.model.BlameTap
+import io.github.alexknight0.koreansrs.model.WordMark
 import io.github.alexknight0.koreansrs.model.Batch
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.nextSentence
@@ -17,7 +19,8 @@ import java.util.UUID
 
 /** An answered card, as it was before the answer (so undo can put it back). */
 @Serializable
-data class HistoryItem(val eventId: String, val card: Card, val rating: Int = 0, val typed: String? = null, val sentenceId: String? = null, val ms: Long? = null)
+data class HistoryItem(val eventId: String, val card: Card, val rating: Int = 0, val typed: String? = null, val sentenceId: String? = null, val ms: Long? = null,
+                       val blame: BlameTap? = null, val marks: List<WordMark> = emptyList())
 
 /** Everything the study screen needs to survive a process death; saved by OfflineStore. */
 @Serializable
@@ -73,8 +76,10 @@ class Session(
      * Records an answer (1 Again, 3 Good) for [card]. The card leaves the queue, or comes back at its learning-step
      * time when the server preview says it is learning within 20 minutes. Without a preview an Again retries in a minute.
      */
-    fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null, ms: Long? = null): Event {
-        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId, ms = ms)
+    fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null, ms: Long? = null,
+               blame: BlameTap? = null, marks: List<WordMark> = emptyList()): Event {
+        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId, ms = ms,
+            blame = blame, marks = marks.takeIf { it.isNotEmpty() })
         var queue = state.queue.filter { it.id != card.id }
         val p = card.preview?.let { if (rating == 3) it.good else it.again }
         if (p != null) {
@@ -86,7 +91,7 @@ class Session(
         } else if (rating == 1) {
             queue = queue + card.nextSentence().copy(isNew = false, preview = null, localDue = now + 60_000)
         }
-        val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId, ms)).takeLast(MAX_HISTORY)
+        val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId, ms, blame, marks)).takeLast(MAX_HISTORY)
         state = state.copy(queue = queue, events = state.events + ev, history = history)
         return ev
     }
@@ -177,6 +182,19 @@ class Session(
             }
         }
         state = state.copy(queue = queue)
+    }
+
+    /** The words of [card]'s sentence that the user re-marked and the server should know about: the ones changed while the card
+     *  was on screen ([during], word -> status) and the changes still queued from earlier cards. */
+    fun marksFor(card: Card, during: Map<String, String>): List<WordMark> {
+        val bases = card.prompt.words.keys.map { io.github.alexknight0.koreansrs.model.baseOf(it) }.toSet()
+        val out = ArrayList<WordMark>()
+        for ((l, st) in during) if (l in bases) out.add(WordMark(l, st, true))
+        for (op in state.ops) {
+            val b = if (op.type == "state" && op.lemma != null && op.status != null) io.github.alexknight0.koreansrs.model.baseOf(op.lemma) else null
+            if (b != null && b in bases && b !in during && op.status in listOf("known", "learning", "unknown")) out.add(WordMark(b, op.status!!, false))
+        }
+        return out.take(12)
     }
 
     /** The first pending action, or null. */

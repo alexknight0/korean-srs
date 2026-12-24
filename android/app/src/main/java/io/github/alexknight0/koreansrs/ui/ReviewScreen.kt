@@ -403,6 +403,7 @@ private fun ListeningView(c: Controller, card: Card) {
                 Text("Show answer", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Pal.showText)
             }
         } else {
+            if (r.asking) { BlameStep(c, card); return@Column }
             // The answer scrolls, centred, in labelled parts. Only the Replay button plays (Alex: a tap on blank space
             // playing audio was confusing); words open their popup, links open.
             Column(
@@ -452,6 +453,46 @@ private fun ListeningView(c: Controller, card: Card) {
                 PlayStrip(c, Modifier.weight(1f).height(BOTTOM_ROW_H))
             }
             RatingRow(c, card, suggested = null)
+        }
+    }
+}
+
+/** "What tripped you up?" after Again: tap a word of the sentence, the word itself, or speed / grammar; Skip answers without a tap. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.BlameStep(c: Controller, card: Card) {
+    val pal = Pal
+    val choices = remember(card.id, card.prompt.sentenceId) { c.culpritChoices(card) }
+    val pill = RoundedCornerShape(50)
+    @Composable
+    fun Chip(label: String, tag: String, big: Boolean, onClick: () -> Unit) {
+        Box(Modifier.clip(pill).border(1.dp, pal.line, pill).background(pal.card).clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = if (big) 10.dp else 8.dp).testTag(tag), contentAlignment = Alignment.Center) {
+            Text(label, fontSize = if (big) 22.sp else 15.sp, fontWeight = if (big) FontWeight.Bold else FontWeight.SemiBold, color = pal.ink)
+        }
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(pal.card, Color(0x0F7896B4))))
+        .border(1.dp, pal.line, RoundedCornerShape(24.dp)).padding(16.dp).testTag("blame-step"),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("What tripped you up?", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = pal.ink)
+        Text(card.prompt.ko, fontSize = 18.sp, color = pal.sub, textAlign = TextAlign.Center, modifier = Modifier.testTag("blame-ko"))
+        androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((lemma, text) in choices) Chip(text, "blame-word-$lemma", true) { c.answerWithBlame(io.github.alexknight0.koreansrs.model.BlameTap("word", lemma)) }
+        }
+        androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("The word itself: ${baseOf(card.prompt.lemma ?: card.lemma ?: "")}", "blame-target", false) { c.answerWithBlame(io.github.alexknight0.koreansrs.model.BlameTap("target")) }
+            Chip("Speed or grammar", "blame-speed", false) { c.answerWithBlame(io.github.alexknight0.koreansrs.model.BlameTap("speed")) }
+        }
+    }
+    Spacer(Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP), verticalAlignment = Alignment.CenterVertically) {
+        SoftButton({ c.cancelAsking() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("blame-back")) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Back")
+        }
+        GradButton({ c.answerWithBlame(null) }, Pal.showBrush, Modifier.weight(1f).height(BOTTOM_ROW_H).testTag("blame-skip")) {
+            Text("Skip", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Pal.showText)
         }
     }
 }

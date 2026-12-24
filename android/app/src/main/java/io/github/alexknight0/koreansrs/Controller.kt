@@ -9,6 +9,8 @@ import android.net.Network
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.alexknight0.koreansrs.model.BlameResult
+import io.github.alexknight0.koreansrs.model.BlameTap
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.DeleteInfo
 import io.github.alexknight0.koreansrs.model.WordRow
@@ -71,6 +73,8 @@ data class ReviewState(
     val audioLoading: Boolean = false,
     val loading: Boolean = false,
     val offlineEmpty: Boolean = false,
+    /** A listening Again was pressed and "What tripped you up?" is showing; nothing is answered until a choice (or Skip). */
+    val asking: Boolean = false,
 )
 
 /** One message of an Ask AI chat. The opening question is built by the Worker, so the list starts with its answer. */
@@ -213,7 +217,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val a = HttpMalmunApi(d.api, d.token, "android")
         api = a
         chatClient = ChatClient(d.api, d.token)
-        engine = SyncEngine(session, a, onChange = ::changed, onWordState = ::onWordState)
+        engine = SyncEngine(session, a, onChange = ::changed, onWordState = ::onWordState, onBlame = ::onBlame)
     }
 
     /** Publishes the session to Compose and writes it to disk (small file, atomic). */
@@ -367,6 +371,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val card = next
         if (card != null) emptyChecked = false
         token++
+        duringMarks.clear()
         rev = ReviewState(card = card, offlineEmpty = rev.offlineEmpty && card == null)
         shownAt = System.currentTimeMillis()
         if (card == null && !emptyChecked && device != null && engine != null && !rev.loading) {
@@ -399,18 +404,65 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** When the card on screen was shown; the answer time sent with a review is measured from here. */
     private var shownAt = System.currentTimeMillis()
 
-    fun rate(rating: Int) {
+    /** Answer time of the Again that opened "What tripped you up?". */
+    private var askMs = 0L
+    /** Words set in the popup while the card on screen is showing (base lemma -> status). */
+    private val duringMarks = HashMap<String, String>()
+
+    /** The sentence's words other than the target, in order (surface form, base lemma), for "What tripped you up?". */
+    fun culpritChoices(card: Card): List<Pair<String, String>> {
+        val p = card.prompt
+        val target = baseOf(p.lemma ?: card.lemma)
+        val seen = HashSet<String>()
+        val out = ArrayList<Pair<String, String>>()
+        for (s in p.segs.sortedBy { it.a }) {
+            val w = p.words[s.lemma] ?: continue
+            val base = baseOf(s.lemma)
+            if (w.state == "ignored" || base == target || s.b > p.ko.length || s.a >= s.b || !seen.add(base)) continue
+            out.add(base to p.ko.substring(s.a, s.b))
+        }
+        return out
+    }
+
+    fun rate(rating: Int) = answerCard(rating, null, ask = true)
+
+    /** The choice in "What tripped you up?": [blame] null = Skip. */
+    fun answerWithBlame(blame: BlameTap?) = answerCard(1, blame, ask = false)
+
+    /** Back from "What tripped you up?" to the card (nothing was answered). */
+    fun cancelAsking() { rev = rev.copy(asking = false) }
+
+    private fun answerCard(rating: Int, blame: BlameTap?, ask: Boolean) {
         val c = rev.card ?: return
         if (rev.phase != Phase.ANSWERED) return
         interacted = true
-        redo.clear(); undoBanner = null // a new answer: nothing to redo any more
         val now = System.currentTimeMillis()
-        val ms = (now - shownAt).coerceIn(0, MAX_ANSWER_MS)
+        val ms = if (rev.asking) askMs else (now - shownAt).coerceIn(0, MAX_ANSWER_MS)
+        val listening = c.kind != "spelling" && c.prompt.sentenceId != null
+        val marks = if (listening) session.marksFor(c, duringMarks) else emptyList()
+        // After an Again on a listening card: ask what tripped you up, unless a word was just re-marked as learning/unknown (that is
+        // the answer already) or the sentence has no word data. Skip answers with no tap.
+        if (ask && rating == 1 && listening && marks.none { it.during && it.status != "known" } && culpritChoices(c).isNotEmpty()) {
+            askMs = ms
+            rev = rev.copy(asking = true)
+            return
+        }
+        redo.clear(); undoBanner = null // a new answer: nothing to redo any more
         if (c.kind == "spelling") session.answer(c, rating, now, typed = rev.typed, ms = ms)
-        else session.answer(c, rating, now, sentenceId = c.prompt.sentenceId, ms = ms)
+        else session.answer(c, rating, now, sentenceId = c.prompt.sentenceId, ms = ms, blame = blame, marks = marks)
         changed()
         showCurrent()
         sync()
+    }
+
+    /** The server's verdict on listening answers: Hard instead of Again, who tripped you up, words set to learning. */
+    private fun onBlame(list: List<BlameResult>) {
+        val last = list.lastOrNull { it.result != "good" } ?: return
+        val names = last.culprits.filter { it.share >= 0.2 }.take(3).map { baseOf(it.lemma) }
+        var t = if (last.result == "hard") "Counted as Hard, not Again" else "Counted as Again"
+        if (names.isNotEmpty()) t += ". Tripped you up: ${names.joinToString(", ")}"
+        if (last.demoted.isNotEmpty()) t += ". Set to learning: ${last.demoted.joinToString(", ") { baseOf(it) }}"
+        say(t)
     }
 
     /** Answers taken back by Undo, newest last, so Redo can give them again. */
@@ -422,6 +474,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     val canRedo get() = redo.isNotEmpty()
 
     fun undo() {
+        if (rev.asking) { cancelAsking(); return }
         if (session.undo(System.currentTimeMillis()) == null) return
         interacted = true
         session.lastUndone?.let { h ->
@@ -437,7 +490,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun redo() {
         val h = redo.removeLastOrNull() ?: return
         val card = session.state.queue.firstOrNull { it.id == h.card.id } ?: h.card
-        session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId, ms = h.ms)
+        session.answer(card.copy(localDue = null), h.rating.takeIf { it == 1 || it == 3 } ?: 3, System.currentTimeMillis(), typed = h.typed, sentenceId = h.sentenceId, ms = h.ms, blame = h.blame, marks = h.marks)
         undoBanner = redo.lastOrNull()?.let { p -> "Undid ${baseOf(p.card.lemma)}${when (p.rating) { 3 -> " · Good"; 1 -> " · Again"; else -> "" }}" }
         interacted = true
         changed()
@@ -480,6 +533,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
      *  with the rest of the queue, offline too. The server's answer then sets the final state and any push-back note. */
     fun setWordState(lemma: String, status: String) {
         session.queueWordState(lemma, status)
+        if (rev.card?.isListening == true) duringMarks[baseOf(lemma)] = status
         wordNotes = wordNotes - lemma
         rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, status)) }
         changed()

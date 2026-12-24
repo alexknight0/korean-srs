@@ -38,7 +38,7 @@ export function reset() {
 }
 
 /** Set by the page: called with the server's answer to a queued word state change. */
-export const hooks = { onWordState: null };
+export const hooks = { onWordState: null, onBlame: null };
 
 export const pendingCount = () => S.events.length + S.ops.length;
 
@@ -75,7 +75,8 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now().to
 /**
  * Records an answer (rating 1 Again or 3 Good) for `card`, which must be the current card. The card leaves
  * the queue, or comes back at its learning-step time if the server preview says it is learning within 20 min.
- * `extra` is merged into the event (typed / sentenceId).
+ * `extra` is merged into the event (typed / sentenceId / ms, and for a listening Again `blame` = what tripped you up, and
+ * `marks` = the words re-marked in the popup around this answer; the server decides Hard or Again from them).
  */
 export function answer(card, rating, extra = {}, now = Date.now()) {
   const ev = { id: uuid(), cardId: card.id, rating, at: now, ...extra };
@@ -200,6 +201,7 @@ async function doFlush() {
       S.rejected += r.rejected?.length ?? 0;
       applyServerCards(r.cards);
       save();
+      if (r.blame?.length) hooks.onBlame?.(r.blame);
     }
     while (S.ops.length) {
       const op = S.ops[0];

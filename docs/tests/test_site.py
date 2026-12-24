@@ -523,6 +523,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_words_page(browser, base, info, admin, errors)
     test_failure_reasons(browser, base, info, errors)
     test_listening_rotation(browser, base, info, errors)
+    test_blame_step(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
     test_design_shots(browser, base, info, admin, errors)
@@ -1306,6 +1307,8 @@ def test_listening_rotation(browser, base, info, errors):
     page.click("#show")
     page.wait_for_selector("#ans-ko .w")
     page.keyboard.press("1")
+    page.wait_for_selector("#blame-step")
+    page.keyboard.press("Enter")  # skip "What tripped you up?"
     page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.sentenceId !== 'sa1'", timeout=10000)
     st = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt")
     check(st["sentenceId"] == "sa2" and [a["sentenceId"] for a in st["alts"]] == ["sa3", "sa1"] and st["segs"], f"rotation: Again brings the card back with the next sentence, with word data {st['sentenceId']} {[a['sentenceId'] for a in st['alts']]}")
@@ -1490,6 +1493,110 @@ def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
     page.click("#word-card .wc-ask")
     page.wait_for_selector("#chat .chat-md")
     check(page.locator("#chat .chat-model").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
+    ctx.close()
+
+
+def test_blame_step(browser, base, info, errors):
+    """Again on a listening card asks "What tripped you up?" (skippable, keyboard); the tap and the words re-marked during the card go
+    with the answer; the server's Hard / Again result is shown; a word re-marked as learning skips the step."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    sent = []
+    reply = {"blame": [{"id": "x", "result": "hard", "culprits": [{"lemma": "책", "share": 1}], "demoted": ["별"], "broughtForward": []}]}
+
+    def reviews(route):
+        sent.extend(json.loads(route.request.post_data)["events"])
+        ids = [e["id"] for e in json.loads(route.request.post_data)["events"]]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"applied": ids, "duplicate": [], "rejected": [], "cards": [], "statusChanges": [], "now": int(time.time() * 1000), **reply}))
+
+    def fresh(scheme="light"):
+        ctx = popup_context(browser, base, info, viewport={"width": 390, "height": 844})
+        ctx.route("**/sync/reviews", reviews)
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_selector("#show", timeout=20000)
+        return ctx, page
+
+    def settled():
+        return lambda page: page.wait_for_function("document.getElementById('c-sync').textContent === 'Synced'", timeout=15000)
+
+    for scheme in ("light", "dark"):
+        sent.clear()
+        ctx, page = fresh(scheme)
+        page.click("#show")
+        page.wait_for_selector("#ans-ko .w")
+        page.click("#again")
+        page.wait_for_selector("#blame-step")
+        chips = page.eval_on_selector_all("#blame-words .blame-chip", "els => els.map(e => e.dataset.lemma)")
+        check(chips == ["책", "달", "별"], f"blame ({scheme}): chips are the sentence's other counted words (not the target, not ignored): {chips}")
+        check(page.locator("#blame-target").count() == 1 and page.locator("#blame-speed").count() == 1 and page.locator("#blame-skip").count() == 1, f"blame ({scheme}): the word itself, speed / grammar and Skip are offered")
+        check(len(sent) == 0, f"blame ({scheme}): nothing is answered before the choice")
+        page.screenshot(path=f"{shots}/blame-web-{scheme}-step.png")
+        page.click('#blame-words [data-lemma="책"]')
+        page.wait_for_function("document.getElementById('toast').textContent.includes('Hard')", timeout=10000)
+        toast = page.inner_text("#toast")
+        check("Tripped you up: 책" in toast and "Set to learning: 별" in toast, f"blame ({scheme}): the result is shown: {toast}")
+        ev = [e for e in sent if e.get("rating") == 1]
+        check(len(ev) == 1 and ev[0]["blame"] == {"kind": "word", "lemma": "책"} and ev[0]["sentenceId"] == "sa1", f"blame ({scheme}): the tap goes with the answer {ev}")
+        if scheme == "light":
+            page.screenshot(path=f"{shots}/blame-web-{scheme}-result.png")
+        ctx.close()
+
+    # keyboard: 1 = Again, then t / s / a number / Enter; z goes back; Good never asks
+    sent.clear()
+    ctx, page = fresh()
+    page.keyboard.press("1")  # (before Show answer: the step still comes)
+    page.wait_for_selector("#blame-step")
+    page.keyboard.press("z")
+    page.wait_for_selector("#show")
+    check(len(sent) == 0 and page.locator("#blame-step").count() == 0, "blame: z goes back to the card without answering")
+    page.click("#show"); page.wait_for_selector("#ans-ko .w")
+    page.keyboard.press("2")
+    settled()(page)
+    check(sent[-1]["rating"] == 3 and "blame" not in sent[-1], f"blame: a Good does not ask {sent[-1]}")
+    ctx.close()
+    for key, want in (("t", {"kind": "target"}), ("s", {"kind": "speed"}), ("2", {"kind": "word", "lemma": "달"}), ("Enter", None)):
+        sent.clear()
+        ctx, page = fresh()
+        page.click("#show"); page.wait_for_selector("#ans-ko .w")
+        page.keyboard.press("1")
+        page.wait_for_selector("#blame-step")
+        page.keyboard.press(key)
+        settled()(page)
+        check(len(sent) == 1 and sent[0].get("blame") == want and sent[0]["rating"] == 1, f"blame: key {key} sends {want}: {sent}")
+        ctx.close()
+
+    # a word re-marked in the popup while the card is on screen: no step, the mark goes with the answer; earlier queued changes ride along too
+    sent.clear()
+    ctx, page = fresh()
+    page.click("#show"); page.wait_for_selector("#ans-ko .w")
+    page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state'))")  # (state exists)
+    b = word_box(page, "책")
+    page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+    page.wait_for_selector("#word-card .wc-buttons")
+    page.click('#word-card [data-status="learning"]')
+    settled()(page)  # (the change is sent first, as it would be with a connection; marks still say it happened during this card)
+    page.wait_for_timeout(300)
+    page.keyboard.press("1")
+    settled()(page)
+    check(page.locator("#blame-step").count() == 0, "blame: no step when a word was just re-marked")
+    ev = [e for e in sent if e.get("rating") == 1]
+    check(len(ev) == 1 and {"lemma": "책", "status": "learning", "during": True} in ev[0].get("marks", []) and "blame" not in ev[0], f"blame: the re-marked word travels with the answer {ev}")
+    page.wait_for_timeout(500)
+    ctx.unroute_all(behavior="ignoreErrors")
+    ctx.close()
+
+    # offline: the choice is queued and sent with its marks later; Undo takes the answer back as before
+    sent.clear()
+    ctx, page = fresh()
+    ctx.set_offline(True)
+    page.click("#show"); page.wait_for_selector("#ans-ko .w")
+    page.click("#again")
+    page.click('#blame-words [data-lemma="별"]')
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).events.length === 1")
+    ev = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).events[0]")
+    check(ev["blame"] == {"kind": "word", "lemma": "별"}, f"blame: queued offline with the tap {ev}")
+    ctx.set_offline(False)
     ctx.close()
 
 

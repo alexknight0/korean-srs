@@ -211,6 +211,31 @@ data class Event(
     val undoes: String? = null,
     /** Milliseconds from showing the card to answering it (capped at 60 s); null for undo events. */
     val ms: Long? = null,
+    /** A listening Again only: the answer to "What tripped you up?" (null = skipped). */
+    val blame: BlameTap? = null,
+    /** Listening answers: words set to known/learning/unknown in the word popup around this answer (null = none). */
+    val marks: List<WordMark>? = null,
+)
+
+/** "What tripped you up?": kind "target" (the word itself), "speed" (speed or grammar) or "word" (that [lemma] of the sentence). */
+@Serializable
+data class BlameTap(val kind: String, val lemma: String? = null)
+
+/** A word the user re-marked in the popup; [during] = while this card was on screen (else a change still queued from an earlier card). */
+@Serializable
+data class WordMark(val lemma: String, val status: String, val during: Boolean)
+
+/** What the server made of one listening answer: [result] good / hard / again, the words that took [culprits] blame, words set to learning. */
+@Serializable
+data class BlameCulprit(val lemma: String, val share: Double = 0.0)
+
+@Serializable
+data class BlameResult(
+    val id: String = "",
+    val result: String = "",
+    val culprits: List<BlameCulprit> = emptyList(),
+    val demoted: List<String> = emptyList(),
+    val broughtForward: List<String> = emptyList(),
 )
 
 @Serializable
@@ -241,6 +266,7 @@ data class ReviewsResponse(
     val rejected: List<Rejected> = emptyList(),
     val cards: List<ServerCard> = emptyList(),
     val statusChanges: List<StatusChange> = emptyList(),
+    val blame: List<BlameResult> = emptyList(),
     val now: Long = 0,
 ) {
     /** Ids the server has dealt with one way or another; the client may forget these events. */

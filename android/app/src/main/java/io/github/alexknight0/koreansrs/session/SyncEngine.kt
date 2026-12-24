@@ -21,6 +21,8 @@ class SyncEngine(
     private val onChange: () -> Unit = {},
     /** What the server made of a word change from the popup (its state, a push-back). */
     private val onWordState: (io.github.alexknight0.koreansrs.model.StateResult) -> Unit = {},
+    /** What the server made of listening answers (Hard instead of Again, who took the blame, words set to learning). */
+    private val onBlame: (List<io.github.alexknight0.koreansrs.model.BlameResult>) -> Unit = {},
 ) {
     suspend fun flush(): SyncResult {
         try {
@@ -30,6 +32,7 @@ class SyncEngine(
                 val r = api.postReviews(sent)
                 session.acknowledge(r, sent)
                 onChange()
+                if (r.blame.isNotEmpty()) onBlame(r.blame)
             }
             while (true) {
                 val op = session.nextOp() ?: break

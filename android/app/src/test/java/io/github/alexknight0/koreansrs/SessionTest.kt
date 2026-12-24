@@ -210,4 +210,20 @@ class SessionTest {
         s.keepOnScreen(listening("가"), now)
         assertEquals("가:listening", s.nextCard(now)!!.id)
     }
+
+    @Test
+    fun answerCarriesTheTapAndMarksAndUndoKeepsThemForRedo() {
+        val card = listening("가").let { it.copy(prompt = it.prompt.copy(words = mapOf("가" to io.github.alexknight0.koreansrs.model.WordInfo(state = "learning"), "책" to io.github.alexknight0.koreansrs.model.WordInfo(state = "known"), "별" to io.github.alexknight0.koreansrs.model.WordInfo(state = "known")))) }
+        val s = session(card)
+        s.queueWordState("별", "learning", at = 5) // queued from an earlier card
+        val marks = s.marksFor(card, mapOf("책" to "unknown", "달" to "known"))
+        assertEquals(listOf(io.github.alexknight0.koreansrs.model.WordMark("책", "unknown", true), io.github.alexknight0.koreansrs.model.WordMark("별", "learning", false)), marks) // 달 is not in the sentence
+        val tap = io.github.alexknight0.koreansrs.model.BlameTap("word", "책")
+        val ev = s.answer(card, 1, now, sentenceId = "s-가", blame = tap, marks = marks)
+        assertEquals(tap, ev.blame); assertEquals(marks, ev.marks)
+        assertNull(s.answer(listening("나"), 3, now, sentenceId = "s-나").marks) // no marks: not sent
+        s.undo(now) // takes back the Good; the Again keeps its tap and marks in the history (for Redo)
+        assertEquals(1, s.state.history.size)
+        assertEquals(tap, s.state.history.single().blame); assertEquals(marks, s.state.history.single().marks)
+    }
 }

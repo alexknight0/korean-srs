@@ -27,7 +27,7 @@ function el(tag, props = {}, ...kids) {
 let auth = null; // auth.js module
 let user = null;
 let toastTimer = 0;
-const R = { card: null, phase: "ask", typed: "", correct: false, token: 0, played: false, loading: true, offlineEmpty: false, audioErr: "" };
+const R = { asking: null, marks: {}, card: null, phase: "ask", typed: "", correct: false, token: 0, played: false, loading: true, offlineEmpty: false, audioErr: "" };
 const player = $("player");
 
 // ------------------------------------------------------------------ small helpers
@@ -144,6 +144,8 @@ function showCurrent() {
   if (R.card) R.emptyChecked = false;
   else if (!R.emptyChecked && !R.loading) { onRefresh(); return; } // queue ran dry: ask the server once for what is due now
   R.phase = "ask";
+  R.asking = null; // the "What tripped you up?" step belongs to one card
+  R.marks = {}; // words re-marked in the popup while this card is on screen (lemma -> status)
   R.shownAt = performance.now(); // answer time starts when the card is shown
   R.typed = "";
   R.correct = false;
@@ -299,6 +301,7 @@ function playButtons() {
 
 function renderListening(card, area, dock) {
   const p = card.prompt;
+  if (R.asking) { renderBlameStep(card, area, dock); return; }
   area.append(el("div", { class: "kind", text: "Listening" }), playButtons());
   if (R.audioErr) area.append(el("div", { class: "muted", id: "audio-err", text: R.audioErr }));
   if (R.phase === "ask") {
@@ -463,10 +466,25 @@ function scheduleClose() {
 /** Known / Learning / Unknown: shown at once (spans, popup, saved cards) and sent in the background, also offline. */
 function changeWord(lemma, status) {
   off.queueWordState(lemma, status);
+  if (R.card?.kind === "listening") R.marks[baseOf(lemma)] = status;
   for (const n of wordSpans(lemma)) n.className = `w w-${status}`;
   if (popup?.lemma === lemma) { popup.delay = null; renderPopup(); }
   syncNow();
 }
+
+/** What the server made of listening answers (called from the flush): Hard instead of Again, who took the blame, words set to learning. */
+off.hooks.onBlame = (list) => {
+  const parts = [];
+  for (const b of list) {
+    if (b.result === "good") continue;
+    const names = (b.culprits ?? []).filter((c) => c.share >= 0.2).slice(0, 3).map((c) => baseOf(c.lemma));
+    let t = b.result === "hard" ? "Counted as Hard, not Again" : "Counted as Again";
+    if (names.length) t += `. Tripped you up: ${names.join(", ")}`;
+    if (b.demoted?.length) t += `. Set to learning: ${b.demoted.map(baseOf).join(", ")}`;
+    parts.push(t);
+  }
+  if (parts.length) toast(parts.at(-1));
+};
 
 /** The server's answer for a queued word change (called from the flush): a newer tap for the same word wins over it. */
 off.hooks.onWordState = (r) => {
@@ -741,18 +759,89 @@ function canRateNow() {
   return !!R.card && !R.loading && (R.card.kind === "listening" || R.phase === "answered");
 }
 
-function rate(rating) {
+/** The words the user set in the popup that the server should know about with this answer: `during` = made while this card was
+ *  on screen, otherwise a change still waiting in the offline queue from an earlier card. Both override the state the batch had. */
+function currentMarks(card) {
+  const bases = new Set(Object.keys(card.prompt.words ?? {}).map(baseOf));
+  const out = [];
+  for (const [lemma, status] of Object.entries(R.marks)) if (bases.has(lemma)) out.push({ lemma, status, during: true });
+  for (const o of off.S.ops) {
+    const b = o.type === "state" ? baseOf(o.lemma) : null;
+    if (b && bases.has(b) && !(b in R.marks) && ["known", "learning", "unknown"].includes(o.status)) out.push({ lemma: b, status: o.status, during: false });
+  }
+  return out.slice(0, 12);
+}
+
+/** The sentence's words other than the target, in order (surface form shown, base lemma sent), for the "What tripped you up?" step. */
+function culpritChoices(card) {
+  const p = card.prompt;
+  const target = baseOf(p.lemma ?? card.lemma);
+  const seen = new Set();
+  const out = [];
+  const segs = (p.segs ?? []).filter((s) => Array.isArray(s) && s[1] > s[0] && s[1] <= p.ko.length).sort((a, b) => a[0] - b[0]);
+  for (const [a, b, lemma] of segs) {
+    const w = p.words?.[lemma];
+    const base = baseOf(lemma);
+    if (!w || w.state === "ignored" || base === target || seen.has(base)) continue;
+    seen.add(base);
+    out.push({ lemma: base, text: p.ko.slice(a, b), state: R.marks[base] ?? w.state });
+  }
+  return out;
+}
+
+function rate(rating, blame) {
   const card = R.card;
   if (!card || !canRateNow()) return;
   const redo = R.redoMs?.cardId === card.id ? R.redoMs.ms : null; // after an undo the answer keeps its first time
   R.redoMs = null;
   const ms = redo ?? Math.min(60000, Math.max(0, Math.round(performance.now() - (R.shownAt ?? performance.now()))));
-  off.answer(card, rating, { ...(card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId }), ms });
+  if (card.kind === "listening" && card.prompt.sentenceId) {
+    const marks = currentMarks(card);
+    // After an Again on a listening card: ask what tripped you up. Not when a word was just re-marked as learning/unknown (that is the
+    // answer already) or the sentence has no word data (old sentences); Enter / Space / Esc skip it.
+    const remarked = marks.some((m) => m.during && m.status !== "known");
+    if (rating === 1 && blame === undefined && !remarked && culpritChoices(card).length) {
+      R.asking = { ms };
+      closePopup();
+      renderReview();
+      return;
+    }
+    R.asking = null;
+    off.answer(card, rating, { sentenceId: card.prompt.sentenceId, ms, ...(blame ? { blame } : {}), ...(marks.length ? { marks } : {}) });
+  } else {
+    off.answer(card, rating, { ...(card.kind === "spelling" ? { typed: R.typed } : { sentenceId: card.prompt.sentenceId }), ms });
+  }
   showCurrent();
   syncNow();
 }
 
+/** The optional step after Again on a listening card: tap the word (or the cause) that tripped you up, or skip. Keys: 1-9 a word,
+ *  t the word itself, s speed / grammar, Enter / Space / Esc skip, z goes back to the card. */
+function renderBlameStep(card, area, dock) {
+  const p = card.prompt;
+  const choices = culpritChoices(card);
+  const pick = (blame) => rate(1, blame);
+  area.append(el("div", { class: "kind", text: "Listening" }),
+    el("div", { class: "blame-step", id: "blame-step" },
+      el("h2", { class: "blame-title", text: "What tripped you up?" }),
+      el("div", { class: "blame-sentence ko", id: "blame-ko", text: p.ko }),
+      el("div", { class: "blame-words", id: "blame-words" }, ...choices.slice(0, 9).map((c, i) =>
+        el("button", { type: "button", class: `blame-chip w-${c.state}`, "data-lemma": c.lemma, title: `Key ${i + 1}`, onclick: () => pick({ kind: "word", lemma: c.lemma }) },
+          el("small", { text: String(i + 1) }), c.text))),
+      el("div", { class: "blame-other" },
+        el("button", { type: "button", id: "blame-target", onclick: () => pick({ kind: "target" }), title: "Key t" }, `The word itself: ${baseOf(p.lemma ?? card.lemma)}`),
+        el("button", { type: "button", id: "blame-speed", onclick: () => pick({ kind: "speed" }), title: "Key s" }, "Speed or grammar"))));
+  dock.append(el("button", { type: "button", id: "blame-skip", class: "primary", onclick: () => pick(null), text: "Skip" }));
+}
+
+/** Back from the step to the card (nothing was answered). */
+function cancelBlameStep() {
+  R.asking = null;
+  renderReview();
+}
+
 function onUndo() {
+  if (R.asking) { cancelBlameStep(); return; }
   const last = off.S.history.at(-1);
   if (!off.undo()) return;
   R.redoMs = last?.ms !== undefined ? { cardId: last.card.id, ms: last.ms } : null; // the redo answer keeps this time
@@ -791,6 +880,18 @@ document.addEventListener("keydown", (e) => {
   if (chat && e.key === "Escape") { closeChat(); return; }
   if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open || chat) return;
   const inInput = e.target instanceof HTMLInputElement;
+  if (R.asking && !e.ctrlKey && !inInput) {
+    const k = e.key.toLowerCase();
+    const choices = culpritChoices(R.card);
+    if (/^[1-9]$/.test(k) && choices[Number(k) - 1]) rate(1, { kind: "word", lemma: choices[Number(k) - 1].lemma });
+    else if (k === "t") rate(1, { kind: "target" });
+    else if (k === "s") rate(1, { kind: "speed" });
+    else if (k === "z") cancelBlameStep();
+    else if (k === "enter" || k === " " || k === "escape") rate(1, null);
+    else return;
+    e.preventDefault();
+    return;
+  }
   if ((e.ctrlKey && e.key === "z") || (!inInput && e.key === "z")) { e.preventDefault(); onUndo(); return; }
   if (inInput || e.ctrlKey || !R.card) return;
   if (R.card.kind === "listening" && (e.key === "r" || e.key === "R")) { replay(); return; }
