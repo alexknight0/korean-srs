@@ -117,7 +117,7 @@ const deckCopy = syncedCopy({
     for (const c of cards) { const w = wordBy.get(c.lemma); if (w) joined.push({ ...c, wstate: w.state }); }
     const queueRows = cards.filter((c) => wordBy.get(c.lemma) && wordBy.get(c.lemma).state !== "suspended")
       .map((c, i) => ({ c, i })).sort((a, b) => rank.get(a.c.lemma) - rank.get(b.c.lemma) || a.i - b.i)
-      .map(({ c }) => { const w = wordBy.get(c.lemma); return { ...c, word_state: w.state, english: w.english, origin: w.origin, word_created: w.created_at }; });
+      .map(({ c }) => { const w = wordBy.get(c.lemma); return { ...c, word_state: w.state, english: w.english, origin: w.origin, word_created: w.created_at, senses: w.senses }; });
     return { words, cards, queueRows, joined, poolOrder: new Map(byPool.map((w, i) => [w.lemma, i])) };
   },
   dump: (s) => ({ words: dumpMap(s.words), cards: dumpMap(s.cards) }),

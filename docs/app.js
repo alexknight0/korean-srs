@@ -1064,6 +1064,8 @@ async function renderWords() {
           !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null)));
     return li;
   };
+  /** " · 92% of use" after a sense's sentence count; a sense under 10% is not written for any more (the Worker and tools use the same 10). */
+  const shareNote = (share) => (share == null ? "" : ` · ${share}% of use${share < 10 ? ", no new sentences" : ""}`);
   /** Secondary "Senses" block of a word's detail: sentences per sense of a spread word, or the separate meanings (variants) of a base word. */
   const sensesBlock = (w, d) => {
     const variants = w.base ? [] : allRows(d).filter((r) => r.base === w.lemma);
@@ -1071,7 +1073,7 @@ async function renderWords() {
     return el("div", { class: "word-senses" },
       el("span", { class: "muted word-senses-title", text: "Senses" }),
       w.senses ? el("ul", {}, [
-        ...w.senses.items.map((i) => el("li", { class: "word-sense-line", "data-gloss": i.gloss, text: `${i.gloss}: ${i.n} sentence${i.n === 1 ? "" : "s"}, ${i.audio} with audio` })),
+        ...w.senses.items.map((i) => el("li", { class: "word-sense-line", "data-gloss": i.gloss, text: `${i.gloss}: ${i.n} sentence${i.n === 1 ? "" : "s"}, ${i.audio} with audio${shareNote(i.share)}` })),
         w.senses.unassigned.n ? el("li", { class: "word-sense-line", "data-gloss": "", text: `unassigned (older sentences): ${w.senses.unassigned.n}, ${w.senses.unassigned.audio} with audio` }) : null]) : null,
       variants.length ? el("ul", {}, variants.map((v) => el("li", { class: "word-sense-line word-sense-variant", "data-gloss": v.sense_gloss ?? v.english },
         el("a", { href: "#words", onclick: (ev) => { ev.preventDefault(); jumpTo(v.lemma); } }, `separate: ${v.sense_gloss ?? v.english}`),

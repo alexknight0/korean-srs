@@ -6,7 +6,7 @@ import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
-import { baseOf, groupWords, isVariantKey } from "./words.js";
+import { MIN_SHARE, baseOf, groupWords, isVariantKey, senseShares } from "./words.js";
 export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
@@ -289,11 +289,29 @@ export function spellingRivals(card, pool) {
 
 /** Round-robin over the senses (first appearance order), keeping each sense's own order: a card that comes back
  *  in the same session plays a different meaning each time. Sentences without a sense count as one group. */
-export function interleaveSenses(list) {
+export function interleaveSenses(list, shares = null) {
   const groups = new Map();
   for (const x of list) (groups.get(x.sense ?? "") ?? groups.set(x.sense ?? "", []).get(x.sense ?? "")).push(x);
   const out = [];
-  for (let i = 0; out.length < list.length; i++) for (const g of groups.values()) if (i < g.length) out.push(g[i]);
+  if (!shares) {
+    for (let i = 0; out.length < list.length; i++) for (const g of groups.values()) if (i < g.length) out.push(g[i]);
+    return out;
+  }
+  // With usage shares: a weighted round-robin (a sense with twice the share comes up twice as often); senses under MIN_SHARE come last.
+  const mean = [...shares.values()].reduce((a, b) => a + b, 0) / shares.size;
+  const weight = (k) => shares.get(k) ?? mean;
+  const rare = (k) => shares.has(k) && shares.get(k) < MIN_SHARE;
+  const keys = [...groups.keys()].filter((k) => !rare(k)), tail = [...groups.keys()].filter(rare);
+  const credit = new Map(keys.map((k) => [k, 0]));
+  while (keys.some((k) => groups.get(k).length)) {
+    const live = keys.filter((k) => groups.get(k).length);
+    let total = 0;
+    for (const k of live) { credit.set(k, credit.get(k) + weight(k)); total += weight(k); }
+    const best = live.reduce((a, b) => (credit.get(b) > credit.get(a) ? b : a));
+    credit.set(best, credit.get(best) - total);
+    out.push(groups.get(best).shift());
+  }
+  for (const k of tail) out.push(...groups.get(k));
   return out;
 }
 
@@ -318,7 +336,8 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     const { seen, lastId } = seenBy.get(c.lemma);
     const rng = seededRng(hashString(`${c.id}#${c.reps}#${seen.size}`));
     const lastSense = (sentencesBy.get(c.lemma) ?? []).find((x) => x.id === lastId)?.sense ?? null;
-    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, rng, lastSense);
+    const shares = senseShares(c.senses);
+    const picked = pick(sentencesBy.get(c.lemma) ?? [], known, seen, lastId, rng, lastSense, shares);
     if (!picked) continue;
     pickedFor.set(c.id, picked.sentence.id);
     const others = (sentencesBy.get(c.lemma) ?? []).filter((x) => x.id !== picked.sentence.id && validateForServe(x, known))
@@ -326,7 +345,7 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     for (let i = others.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [others[i], others[j]] = [others[j], others[i]]; }
     others.sort((a, b) => Number(seen.has(a.id)) - Number(seen.has(b.id))); // (stable: the shuffle stays within each group)
     const ordered = others.some((x) => x.sense) || picked.sentence.sense
-      ? [...interleaveSenses(others.filter((x) => !seen.has(x.id))), ...interleaveSenses(others.filter((x) => seen.has(x.id)))] : others;
+      ? [...interleaveSenses(others.filter((x) => !seen.has(x.id)), shares), ...interleaveSenses(others.filter((x) => seen.has(x.id)), shares)] : others;
     altsFor.set(c.id, ordered.slice(0, MAX_ALTS).map((x) => x.id));
   }
   const texts = new Map();
@@ -550,12 +569,14 @@ export async function stats(env, settings) {
 
 const SENSE_ID = /^[a-z0-9._-]{1,40}$/;
 
-/** Checks `senses` of an ordinary word: null or [{g, d?}] (at most 8). Returns the JSON to store. */
+/** Checks `senses` of an ordinary word: null or [{g, d?, share?}] (at most 8; share = whole percent 0-100 of the word's everyday
+ *  use that the sense accounts for). Returns the JSON to store. */
 function cleanSenses(list, lemma) {
   if (list === null) return null;
   if (!Array.isArray(list) || list.length > 8 || !list.every((x) => x && typeof x.g === "string" && x.g.trim() && x.g.length <= 120
-    && (x.d === undefined || x.d === null || (typeof x.d === "string" && x.d.length <= 300)))) throw new HttpError(400, `bad senses for ${lemma}`);
-  return JSON.stringify(list.map((x) => ({ g: x.g.trim(), ...(x.d ? { d: x.d } : {}) })));
+    && (x.d === undefined || x.d === null || (typeof x.d === "string" && x.d.length <= 300))
+    && (x.share === undefined || x.share === null || (Number.isInteger(x.share) && x.share >= 0 && x.share <= 100)))) throw new HttpError(400, `bad senses for ${lemma}`);
+  return JSON.stringify(list.map((x) => ({ g: x.g.trim(), ...(x.d ? { d: x.d } : {}), ...(Number.isInteger(x.share) ? { share: x.share } : {}) })));
 }
 
 /** Words to study. An ordinary word has a plain lemma (no ':' or '#'); `senses` [{g, d?}] lists the senses a

@@ -3,6 +3,7 @@ package io.github.alexknight0.koreansrs
 import io.github.alexknight0.koreansrs.model.MalmunJson
 import io.github.alexknight0.koreansrs.model.WordCard
 import io.github.alexknight0.koreansrs.model.WordRow
+import io.github.alexknight0.koreansrs.model.WordSenses
 import io.github.alexknight0.koreansrs.model.WordSentences
 import io.github.alexknight0.koreansrs.model.WordsPage
 import io.github.alexknight0.koreansrs.store.OfflineStore
@@ -11,6 +12,7 @@ import io.github.alexknight0.koreansrs.ui.dueText
 import io.github.alexknight0.koreansrs.ui.etaText
 import io.github.alexknight0.koreansrs.ui.issueText
 import io.github.alexknight0.koreansrs.ui.queueText
+import io.github.alexknight0.koreansrs.ui.shareNote
 import io.github.alexknight0.koreansrs.ui.sentenceText
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
@@ -19,6 +21,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class WordsTest {
+    @Test
+    fun senseSharesAreParsedAndShownBesideTheCount() {
+        val s = MalmunJson.decodeFromString<WordSenses>(
+            """{"items":[{"gloss":"fairy","n":6,"audio":6,"share":95},{"gloss":"restaurant","n":1,"audio":1,"share":5},{"gloss":"old","n":2,"audio":2}],"unassigned":{"n":0,"audio":0}}""")
+        assertEquals(listOf<Int?>(95, 5, null), s.items.map { it.share })
+        assertEquals(" · 95% of use", shareNote(95))
+        assertEquals(" · 5% of use, no new sentences", shareNote(5))
+        assertEquals(" · 10% of use", shareNote(10))
+        assertEquals("", shareNote(null))
+    }
+
     @Test
     fun cardStateNames() {
         assertEquals(listOf("New", "Learning", "Review", "Relearning"), (0..3).map { cardStateLabel(it) })

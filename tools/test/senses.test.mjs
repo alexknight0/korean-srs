@@ -7,8 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openDict, entryShardName, MAX_SPREAD_SENSES } from '../dict.mjs';
-import { buildPrompt, generate, verifySenses, setClientForTests } from '../gemini.mjs';
-import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget, variantWords, sensesFor, joinedEnglish, baseOf } from '../senses.mjs';
+import { buildPrompt, generate, verifySenses, estimateShares, SHARE_BATCH, SHARES_MODEL, MODEL, setClientForTests } from '../gemini.mjs';
+import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget, variantWords, sensesFor, joinedEnglish, baseOf, normaliseShares, coveredSenses, needsShares, hasShares, MIN_SHARE } from '../senses.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'senses-'));
 const put = (key, entry) => {
@@ -129,4 +129,107 @@ test('variantWords: only new learning variants become Malmun words', () => {
   const w = variantWords(snap, new Set(['배#kr3.1']));
   assert.deepEqual(w, [{ lemma: '사과#kr1.2', english: 'apology', origin: null, deck: 'vocab-api learning', base: '사과', sense: 'kr1.2', sense_gloss: 'apology', sense_detail: 'saying sorry' }]);
   assert.deepEqual(variantWords(undefined, new Set()), []);
+});
+
+// ---- usage shares: senses weighted by how the word is really used ----
+
+const sh = (...v) => v.map((share, i) => ({ g: `s${i}`, share }));
+
+test('normaliseShares scales to 100 by the largest remainder and rejects unusable answers', () => {
+  assert.deepEqual(normaliseShares([90, 10], 2), [90, 10]);
+  assert.deepEqual(normaliseShares([1, 1, 1], 3), [34, 33, 33]);
+  assert.deepEqual(normaliseShares([0.9, 0.1], 2), [90, 10]);
+  assert.deepEqual(normaliseShares([50, 50, -5, 'x'], 4), [50, 50, 0, 0]);
+  assert.equal(normaliseShares([60, 40], 3), null);
+  assert.equal(normaliseShares([0, 0], 2), null);
+  assert.equal(normaliseShares(null, 2), null);
+  for (const raw of [[33, 33, 33], [7, 3, 1, 1], [99, 1]]) assert.equal(normaliseShares(raw, raw.length).reduce((a, b) => a + b), 100);
+});
+
+test('coveredSenses drops senses under the minimum share, most common first, and keeps the top one', () => {
+  assert.equal(MIN_SHARE, 10);
+  assert.deepEqual(coveredSenses(sh(30, 60, 10, 0)).map((s) => s.g), ['s1', 's0', 's2']);
+  assert.deepEqual(coveredSenses(sh(9, 91)).map((s) => s.g), ['s1']);
+  assert.deepEqual(coveredSenses(sh(50, 50)).map((s) => s.g), ['s0', 's1']); // ties keep the dictionary order
+  const plain = [{ g: 'a' }, { g: 'b' }];
+  assert.equal(coveredSenses(plain), plain); // no shares yet: every sense, as before
+  assert.equal(needsShares({ senses: plain }), true);
+  assert.equal(needsShares({ senses: sh(60, 40) }), false);
+  assert.equal(needsShares({ senses: [{ g: 'a' }] }), false);
+  assert.equal(needsShares({ base: '사과', senses: null }), false);
+  assert.equal(hasShares([{ g: 'a', share: 60 }, { g: 'b' }]), false);
+});
+
+test('assignSenses with shares: counts follow the shares, each covered sense gets at least 1', () => {
+  const s = (...v) => v.map((share, i) => ({ g: `s${i}`, share }));
+  assert.deepEqual(assignSenses(s(80, 20), {}, 10), [8, 2]);
+  assert.deepEqual(assignSenses(s(70, 20, 10), {}, 10), [7, 2, 1]);
+  assert.deepEqual(assignSenses(s(90, 10), {}, 5), [4, 1]); // 4.5/0.5 -> the floor of 1 for the small one
+  assert.deepEqual(assignSenses(s(95, 5), {}, 3).map((x) => x > 0), [true, true]);
+  assert.deepEqual(assignSenses(s(60, 40), {}, 1), [1, 0]); // fewer sentences than senses: the commonest first
+  assert.deepEqual(assignSenses(s(60, 30, 10), {}, 2), [1, 1, 0]);
+  assert.deepEqual(assignSenses(s(50, 50), {}, 5), [3, 2]); // rounding: the tie goes to the earlier sense
+  assert.deepEqual(assignSenses(s(34, 33, 33), {}, 10), [4, 3, 3]);
+  assert.equal(assignSenses(s(80, 20), {}, 0).reduce((a, b) => a + b), 0);
+  for (const need of [1, 2, 7, 15, 20]) assert.equal(assignSenses(s(55, 30, 15), { s0: 2 }, need).reduce((a, b) => a + b), need);
+});
+
+test('assignSenses with shares tops up what exists towards the shares', () => {
+  const s = [{ g: 'a', share: 70 }, { g: 'b', share: 30 }];
+  assert.deepEqual(assignSenses(s, { a: 5, b: 5 }, 10), [9, 1]); // 20 in all: a 14, b 6
+  assert.deepEqual(assignSenses(s, { a: 10, b: 0 }, 5), [1, 4]); // b has none: it gets most of them until it catches up (15 in all: a 10.5, b 4.5)
+  assert.deepEqual(assignSenses(s, { a: 14, b: 0 }, 6), [0, 6]);
+  assert.deepEqual(assignSenses(s, { a: 14, b: 6 }, 10), [7, 3]);
+  assert.deepEqual(assignSenses(s, { a: 20, b: 6 }, 4).reduce((x, y) => x + y), 4);
+});
+
+test('a one-sense prompt (the other senses were dropped) asks for that meaning only', () => {
+  const p = buildPrompt({ ...base, senses: [{ g: 'fairy' }], wants: [5] });
+  assert.match(p, /ONLY in this meaning/);
+  assert.ok(p.includes('1. fairy'));
+  assert.ok(!/several meanings/.test(p));
+});
+
+test('a spread prompt lists each sense with its wanted count', () => {
+  const p = buildPrompt({ ...base, senses: [{ g: 'fairy', share: 90 }, { g: 'restaurant', share: 10 }], wants: [4, 1] });
+  assert.ok(p.includes('1. fairy -> write 4 sentences'));
+  assert.ok(p.includes('2. restaurant -> write 1 sentence'));
+});
+
+test('estimateShares: one request for up to SHARE_BATCH words, normalised, matched by sense number, bad answers left out', async () => {
+  const senses = [{ g: 'fairy', d: 'a small magical being' }, { g: 'restaurant' }];
+  const e = (...v) => v.map((percent, k) => ({ sense: k + 1, percent }));
+  const calls = fake([{ words: [
+    { i: 1, why: 'x', senses: e(96, 4) }, { i: 2, why: 'x', senses: [{ sense: 2, percent: 1 }, { sense: 1, percent: 1 }] }, { i: 3, why: 'x', senses: e(50) }, { i: 9, why: 'x', senses: e(50, 50) }] }]);
+  const out = await estimateShares([{ lemma: '요정', senses }, { lemma: '시장', senses }, { lemma: '집다', senses }]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(out.get('요정'), [96, 4]);
+  assert.deepEqual(out.get('시장'), [50, 50]);
+  assert.ok(!out.has('집다')); // a sense without a percentage
+  assert.ok(calls[0].input.includes('1. 요정') && calls[0].input.includes('2. restaurant') && calls[0].input.includes('3. 집다'));
+  assert.ok(calls[0].input.includes('add up to 100'));
+  assert.equal(calls[0].generation_config.temperature, 0);
+  assert.equal(calls[0].model, SHARES_MODEL);
+  assert.equal((await estimateShares([])).size, 0);
+});
+
+test('estimateShares splits into several requests only above SHARE_BATCH words', async () => {
+  const items = Array.from({ length: SHARE_BATCH + 1 }, (_, i) => ({ lemma: `w${i}`, senses: [{ g: 'a' }, { g: 'b' }] }));
+  const calls = fake([{ words: [] }, { words: [{ i: 1, why: 'x', senses: [{ sense: 1, percent: 70 }, { sense: 2, percent: 30 }] }] }]);
+  const out = await estimateShares(items);
+  assert.equal(calls.length, 2);
+  assert.deepEqual([...out.keys()], [`w${SHARE_BATCH}`]);
+  assert.ok(calls[0].input.includes(`${SHARE_BATCH}. w${SHARE_BATCH - 1}`));
+});
+
+test('estimateShares falls back to the sentence model when the share model is out of quota', async () => {
+  const calls = [];
+  setClientForTests({ interactions: { create: async (r) => {
+    calls.push(r.model);
+    if (r.model === SHARES_MODEL) throw Object.assign(new Error('quota'), { status: 429 });
+    return { output_text: JSON.stringify({ words: [{ i: 1, why: 'x', senses: [{ sense: 1, percent: 9 }, { sense: 2, percent: 1 }] }] }), usage: {} };
+  } } });
+  const out = await estimateShares([{ lemma: '요정', senses: [{ g: 'a' }, { g: 'b' }] }]);
+  assert.deepEqual(calls, [SHARES_MODEL, MODEL]);
+  assert.deepEqual(out.get('요정'), [90, 10]);
 });

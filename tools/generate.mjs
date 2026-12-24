@@ -14,8 +14,9 @@ import { parseArgs } from 'node:util';
 import { lemmasOfMany, judgeWithForm, cutForm, segmentsOfMany, mergePhrase } from './kiwi-check.mjs';
 import { openDict } from './dict.mjs';
 import { buildWords } from './segments.mjs';
-import { generate, verifySenses } from './gemini.mjs';
-import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget } from './senses.mjs';
+import { generate, verifySenses, estimateShares } from './gemini.mjs';
+import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget, needsShares, coveredSenses, joinedEnglish } from './senses.mjs';
+import { wordsBody } from './snapshot.mjs';
 import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 import { workerToken } from './env.mjs';
@@ -87,6 +88,27 @@ if (opt['max-words']) { // (words that already have enough sentences don't count
   todo = todo.filter((w) => Math.min(perWord, MAX_POOL) - w.unseen <= 0 || left-- > 0);
 }
 
+// Usage shares (plan: weight senses by how the word is really used): every spread word without shares gets them from ONE
+// batched Gemini request (up to SHARE_BATCH words each) before any sentence is written. The shares are stored with the
+// word's senses and its English prompt lists only the senses that are covered, most common first. A word whose
+// estimate fails sits out this run (tried again next time) so nothing is written with equal shares by mistake.
+const noShares = todo.filter((w) => w.status === 'learning' && needsShares(w));
+if (noShares.length) {
+  info(`estimating how often each sense is used for ${noShares.length} word${noShares.length === 1 ? '' : 's'}`);
+  let est = new Map();
+  try { est = await estimateShares(noShares.map((w) => ({ lemma: w.lemma, senses: w.senses }))); } catch (err) { info(`sense shares: Gemini ${isQuiet() ? errText(err) : err.message}`); }
+  const stored = [];
+  for (const w of noShares) {
+    const sh = est.get(w.lemma);
+    if (!sh) { todo = todo.filter((x) => x !== w); info('  one word has no shares this run, skipped'); continue; }
+    w.senses = w.senses.map((x, i) => ({ ...x, share: sh[i] }));
+    w.english = joinedEnglish(coveredSenses(w.senses)) || w.english;
+    say(`  ${w.lemma}: ${w.senses.map((x) => `${x.g} ${x.share}%`).join(' | ')}`);
+    stored.push({ lemma: w.lemma, english: w.english, senses: w.senses });
+  }
+  if (stored.length && !opt['dry-run']) await postJson('/admin/words', JSON.parse(wordsBody(stored, snapshot)));
+}
+
 // Progress for the Words page (stages per word). A dry run reports nothing: it writes nothing anywhere.
 const report = !opt['dry-run'];
 const stage = (...a) => { if (report) reportStage(...a); };
@@ -115,7 +137,7 @@ for (const w of todo) {
   // A variant (사과#kr15830.1) is a separate meaning of a base word: Kiwi, the judge and the popup work on the base word.
   const base = w.base ?? w.lemma;
   const isVariant = Boolean(w.base);
-  const spread = !isVariant && Array.isArray(w.senses) && w.senses.length >= 2 ? w.senses : null; // a dictionary word with several common senses (plan D3)
+  const spread = !isVariant && Array.isArray(w.senses) && w.senses.length >= 2 ? coveredSenses(w.senses) : null; // a dictionary word with several common senses (plan D3), only those with a real share of its use
   let senseList = null, ownHanja = [];
   if (isVariant) {
     const baseMeanings = await (dict ??= openDict()).meanings(base);
@@ -123,7 +145,7 @@ for (const w of todo) {
     const h = baseMeanings.find((m) => m.g === w.sense_gloss)?.h;
     if (h) ownHanja = await dict.hanjaOf([h], base);
     say(`   variant of ${base}: sense 1 = ${w.sense_gloss}; others: ${senseList.slice(1).map((s) => s.g).join(' | ')}`);
-  } else if (spread) say(`   spread over: ${spread.map((s) => `${s.g} (${w.sense_counts?.[s.g] ?? 0} so far)`).join(' | ')}`);
+  } else if (spread) say(`   spread over: ${spread.map((s) => `${s.g}${s.share != null ? ` ${s.share}%` : ''} (${w.sense_counts?.[s.g] ?? 0} so far)`).join(' | ')}`);
   const quota = spread ? assignSenses(spread, w.sense_counts ?? {}, need) : null;
 
   // A phrase (자체 휴강): Kiwi's reading of its parts, merged back into the phrase in every sentence below.

@@ -21,7 +21,20 @@ const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sente
  *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today; gen: Map lemma -> {stage, n, total, reason}
  *  of the newest generation run (see syncruns.js); perSense: Map lemma -> Map(sense gloss | null -> {n, audio}) of active sentences.
  *  Returns { counts, studying, next, waiting, problems }. */
-/** An ordinary word that spreads over senses: { items: [{ gloss, n, audio }], unassigned: { n, audio } } (active sentences per sense gloss;
+/** A sense with less than this percent of a word's everyday use gets no sentences written and is rarely played (same number as
+ *  tools/senses.mjs MIN_SHARE). */
+export const MIN_SHARE = 10;
+
+/** Map sense gloss -> share (percent) of a word's `senses` JSON (a string or the parsed list), or null when the word has no list
+ *  or any sense lacks a share (then senses are treated as equal, as before shares existed). */
+export function senseShares(senses) {
+  let list = senses;
+  if (typeof senses === "string") { try { list = JSON.parse(senses); } catch { return null; } }
+  if (!Array.isArray(list) || list.length < 2 || !list.every((x) => x && Number.isInteger(x.share))) return null;
+  return new Map(list.map((x) => [x.g, x.share]));
+}
+
+/** An ordinary word that spreads over senses: { items: [{ gloss, n, audio, share }], unassigned: { n, audio } } (active sentences per sense gloss; share = percent of everyday use or null before it was estimated;
  *  `unassigned` = sentences written with no sense). null for a variant, a word without a senses list and a word not in Malmun. */
 export function senseStats(w, counts) {
   if (!w || w.base || !w.senses) return null;
@@ -32,7 +45,7 @@ export function senseStats(w, counts) {
   const glosses = list.map((x) => x.g);
   for (const g of c.keys()) if (g !== null && !glosses.includes(g)) glosses.push(g);
   return {
-    items: glosses.map((gloss) => ({ gloss, n: c.get(gloss)?.n ?? 0, audio: c.get(gloss)?.audio ?? 0 })),
+    items: glosses.map((gloss) => ({ gloss, n: c.get(gloss)?.n ?? 0, audio: c.get(gloss)?.audio ?? 0, share: list.find((x) => x.g === gloss)?.share ?? null })),
     unassigned: { n: c.get(null)?.n ?? 0, audio: c.get(null)?.audio ?? 0 },
   };
 }

@@ -4,6 +4,7 @@ import { GoogleGenAI } from '@google/genai';
 import { logUsage } from './usage.mjs';
 import { geminiKey } from './env.mjs';
 import { isQuiet, errText } from './quiet.mjs';
+import { normaliseShares } from './senses.mjs';
 
 export const MODEL = 'gemini-3.1-flash-lite';
 
@@ -54,6 +55,11 @@ export function buildPrompt({ target, gloss, known, n, avoid, allowExtra, feedba
   if (senses && variant) {
     lines.push(
       `- ${target} has several meanings, numbered below. Use it ONLY in meaning 1 (${gloss}), never in any other meaning, and in each sentence report the number of the meaning you used in \`sense\`.`,
+      ...senseLines(senses).map((l) => `  ${l}`),
+    );
+  } else if (senses && senses.length === 1) {
+    lines.push(
+      `- Use ${target} ONLY in this meaning, and report its number in \`sense\`:`,
       ...senseLines(senses).map((l) => `  ${l}`),
     );
   } else if (senses) {
@@ -149,4 +155,49 @@ export async function englishFor(lemma) {
   const u = res.usage || {};
   logUsage({ kind: 'gemini', model: MODEL, target: lemma, input_tokens: u.total_input_tokens ?? u.input_tokens ?? 0, output_tokens: u.total_output_tokens ?? u.output_tokens ?? 0 });
   return String(JSON.parse(res.output_text).english || '').trim();
+}
+
+/** Words per request when estimating how often each sense is used. */
+export const SHARE_BATCH = 25;
+/** The share estimate uses a newer model (its own free quota; MODEL gave 요정 "fairy" 20-95% depending on the batch, this one
+ *  90-95% every time); MODEL is the fallback when it is missing (404) or out of quota (429). */
+export const SHARES_MODEL = 'gemini-3.5-flash-lite';
+
+/** The usage share of each sense (plan: weight senses by real use), ONE request for all `items`:
+ *  [{ lemma, senses: [{g, d?}] }] -> Map lemma -> whole-number percentages (sum 100, same order as the senses). A word
+ *  Gemini does not answer properly is left out of the map (tried again next run). */
+export async function estimateShares(items) {
+  const out = new Map();
+  for (let i = 0; i < items.length; i += SHARE_BATCH) {
+    const part = items.slice(i, i + SHARE_BATCH);
+    const input = [
+      'For each Korean word below, estimate how often each of its numbered senses comes up in everyday Korean. Picture 100 random occurrences of the word in modern Korean (conversation, drama and video subtitles, news, web text, books) and count how many are each sense. The counts of one word must add up to 100.',
+      'Judge real use by native speakers today, not the order of the dictionary and not how long or detailed a definition is. A sense that is rare, dated, literary, technical, historical or obsolete gets a small count (even 1 or 2). The meaning most people think of when they hear the word on its own gets the large share.',
+      'For each word write a short `why` first (one sentence: which sense people mean in daily use and which senses are rare), then one entry per sense with its number `sense` and its count `percent`.',
+      '',
+      ...part.flatMap((w, k) => [`${k + 1}. ${w.lemma}`, ...senseLines(w.senses).map((l) => `   ${l}`)]),
+    ].join('\n');
+    const ask = (model) => withRetry(() => getClient().interactions.create({
+      model,
+      input,
+      store: false,
+      generation_config: { temperature: 0 },
+      response_format: { type: 'text', mime_type: 'application/json', schema: {
+        type: 'object',
+        properties: { words: { type: 'array', items: { type: 'object', properties: { i: { type: 'integer' }, why: { type: 'string' }, senses: { type: 'array', items: { type: 'object', properties: { sense: { type: 'integer' }, percent: { type: 'number' } }, required: ['sense', 'percent'] } } }, required: ['i', 'why', 'senses'] } } },
+        required: ['words'],
+      } },
+    }));
+    let model = SHARES_MODEL, res;
+    try { res = await ask(model); } catch (err) { if (![404, 429].includes(err?.status)) throw err; model = MODEL; res = await ask(model); }
+    const u = res.usage || {};
+    logUsage({ kind: 'gemini', model, target: `shares x${part.length}`, input_tokens: u.total_input_tokens ?? u.input_tokens ?? 0, output_tokens: u.total_output_tokens ?? u.output_tokens ?? 0 });
+    for (const a of JSON.parse(res.output_text).words || []) {
+      const w = Number.isInteger(a?.i) ? part[a.i - 1] : null;
+      const raw = w && Array.isArray(a.senses) ? w.senses.map((_, k) => a.senses.find((x) => x?.sense === k + 1)?.percent) : null; // (by sense number, not by position)
+      const shares = raw && raw.every((x) => typeof x === 'number') ? normaliseShares(raw, w.senses.length) : null;
+      if (shares) out.set(w.lemma, shares);
+    }
+  }
+  return out;
 }

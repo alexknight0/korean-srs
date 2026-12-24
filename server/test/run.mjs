@@ -1120,6 +1120,20 @@ async function main() {
   r = await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "apple; apology; to apologise" }] } });
   check("variants: re-sending an ordinary word without senses keeps them", (await SV.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "사과").senses.length === 2);
 
+  // Usage shares of the senses (additive): stored with the senses, in the pool and on the Words page; bad ones are 400.
+  check("shares: a share must be a whole number 0-100",
+    (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "x", senses: [{ g: "a", share: 101 }, { g: "b" }] }] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "x", senses: [{ g: "a", share: 50.5 }, { g: "b" }] }] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "x", senses: [{ g: "a", share: "9" }, { g: "b" }] }] } })).status === 400);
+  r = await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "apple", senses: [{ g: "apple", d: "fruit", share: 92 }, { g: "apology", share: 8 }] }] } });
+  check("shares: senses with shares are stored", r.status === 200 && JSON.stringify((await SV.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "사과").senses) === JSON.stringify([{ g: "apple", d: "fruit", share: 92 }, { g: "apology", share: 8 }]));
+  r = await SV.call("GET", "/words");
+  const shw = [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems].find((x) => x.lemma === "사과");
+  check("shares: the Words page rows give each sense's share (null when not estimated)", JSON.stringify(shw.senses.items.map((i) => [i.gloss, i.share])) === JSON.stringify([["apple", 92], ["apology", 8]]), JSON.stringify(shw.senses));
+  r = await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "사과", english: "apple; apology", senses: [{ g: "apple", d: "fruit" }, { g: "apology" }] }] } });
+  r = await SV.call("GET", "/words");
+  check("shares: senses re-sent without shares have null shares", [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems].find((x) => x.lemma === "사과").senses.items.every((i) => i.share === null));
+
   // Spelling: the answer is the base lemma; a word and its variants are not each other's rivals (D5).
   r = await SV.call("GET", "/sync/batch?kind=spelling&limit=50");
   const sp = (l) => r.data.cards.find((c) => c.id === `${l}:spelling`);
@@ -1152,7 +1166,7 @@ async function main() {
   r = await SV.call("GET", "/words");
   const wrow = (l) => [...r.data.studying, ...r.data.next, ...r.data.waiting, ...r.data.problems].find((x) => x.lemma === l);
   check("words page: an ordinary word with senses has per-sense sentence counts (n, with audio) and an unassigned count; variants and plain words have null",
-    JSON.stringify(wrow("사과").senses) === JSON.stringify({ items: [{ gloss: "apple", n: 1, audio: 1 }, { gloss: "apology", n: 1, audio: 1 }], unassigned: { n: 0, audio: 0 } })
+    JSON.stringify(wrow("사과").senses) === JSON.stringify({ items: [{ gloss: "apple", n: 1, audio: 1, share: null }, { gloss: "apology", n: 1, audio: 1, share: null }], unassigned: { n: 0, audio: 0 } })
     && wrow(VK).senses === null && wrow("능금").senses === null, JSON.stringify([wrow("사과").senses, wrow(VK).senses]));
 
   const earlier = Date.now() - 2 * DAY;

@@ -445,7 +445,11 @@ data class WordRow(
 data class WordSenses(val items: List<SenseCount> = emptyList(), val unassigned: SenseNumbers = SenseNumbers())
 
 @Serializable
-data class SenseCount(val gloss: String = "", val n: Int = 0, val audio: Int = 0)
+data class SenseCount(
+    val gloss: String = "", val n: Int = 0, val audio: Int = 0,
+    /** Percent of the word's everyday use this sense accounts for (estimated by Gemini); null before it was estimated. */
+    val share: Int? = null,
+)
 
 @Serializable
 data class SenseNumbers(val n: Int = 0, val audio: Int = 0)

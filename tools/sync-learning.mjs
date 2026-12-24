@@ -20,7 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { openDict } from './dict.mjs';
-import { variantWords, joinedEnglish, sensesFor } from './senses.mjs';
+import { variantWords, joinedEnglish, sensesFor, needsShares } from './senses.mjs';
 import { englishFor } from './gemini.mjs';
 import { workerToken, vocabToken } from './env.mjs';
 import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet.mjs';
@@ -35,7 +35,8 @@ const max = Math.max(0, parseInt(opt.max ?? '20', 10) || 0);
 // In the cloud, a word that failed in the previous run (Kiwi never reads it, no sentence accepted...) sits out one run
 // so it cannot use a slot and a Gemini call every 2 hours. By hand (the Mac) every word is tried as before.
 const backOff = !!process.env.GITHUB_ACTIONS;
-const wants = (w) => w.status === 'learning' && w.unseen < PER_WORD && !(backOff && w.failed);
+const needsSentences = (w) => w.status === 'learning' && w.unseen < PER_WORD && !(backOff && w.failed);
+const wants = (w) => needsSentences(w) || (w.status === 'learning' && needsShares(w) && !(backOff && w.failed)); // (a spread word without usage shares also needs a run: generate.mjs estimates them)
 const PER_WORD = 15;
 // A word in Malmun that was never checked for senses (the pool says senses null); variants and '#' keys have none.
 const needsUpgrade = (w) => w.senses === null && !w.base && !w.lemma.includes('#') && !w.lemma.includes(':');
@@ -84,11 +85,12 @@ for (let since = '', page = 0; page < 50; page++) {
 const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && !l.includes('#') && l.length <= 100)
   .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0));
 // Learning words already in Malmun with fewer than PER_WORD unseen sentences (generate.mjs tops them up).
-const needSentences = pool.words.filter(wants).length;
+const needSentences = pool.words.filter(needsSentences).length;
+const needShares = pool.words.some((w) => w.status === 'learning' && needsShares(w));
 const newVariants = variantWords(snap.variants, inMalmun);
 info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, learning variants not in Malmun ${newVariants.length}, taking up to ${max}`);
 // Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
-if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !pool.words.some(needsUpgrade)) { info('no new words'); return; }
+if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !needShares && !pool.words.some(needsUpgrade)) { info('no new words'); return; }
 
 if (!opt['dry-run']) await startRun({ planned: Math.min(todo.length + newVariants.length, max) + needSentences });
 let dict = null;

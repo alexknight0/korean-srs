@@ -669,7 +669,7 @@ def test_words_page(browser, base, info, admin, errors):
     # 사과 spreads over two senses; 사과#kr1.1 is a separate meaning of it (a variant) with a gloss to search for
     for w in fake["next"]:
         if w["lemma"] == "사과":
-            w["senses"] = {"items": [{"gloss": "apple", "n": 3, "audio": 3}, {"gloss": "apology", "n": 1, "audio": 1}], "unassigned": {"n": 2, "audio": 2}}
+            w["senses"] = {"items": [{"gloss": "apple", "n": 3, "audio": 3, "share": 92}, {"gloss": "apology", "n": 1, "audio": 1, "share": 8}, {"gloss": "old sense", "n": 0, "audio": 0}], "unassigned": {"n": 2, "audio": 2}}
         if w["lemma"] == "사과#kr1.1":
             w["base"] = "사과"; w["sense_gloss"] = "to say sorry"
     for w in fake["waiting"]:
@@ -781,6 +781,9 @@ def test_words_page(browser, base, info, admin, errors):
         # B-extra: senses of a spread word and of a word with a separate meaning; a variant links to its base
         senses = page.inner_text('.word-row[data-lemma="사과"] .word-senses')
         check("apple: 3 sentences, 3 with audio" in senses and "apology: 1 sentence, 1 with audio" in senses and "unassigned" in senses and "separate: to say sorry" in senses, f"senses block of a word: {senses!r}")
+        check("apple: 3 sentences, 3 with audio · 92% of use" in senses and "apology: 1 sentence, 1 with audio · 8% of use, no new sentences" in senses and "old sense: 0 sentences, 0 with audio" in senses and "old sense: 0 sentences, 0 with audio ·" not in senses,
+              f"each sense shows its share beside its sentence count (none before it was estimated; under 10% says no new sentences): {senses!r}")
+        page.locator('.word-row[data-lemma="사과"]').screenshot(path=f"{new_shots}/shares-web-{label}.png")
         check("separate meaning of 사과: to say sorry" in page.inner_text('.word-row[data-lemma="사과#kr1.1"] .word-sense') and page.locator('.word-row[data-lemma="삽"] .word-senses').count() == 0, "a variant names its base, a plain word has no senses block")
         page.screenshot(path=f"{shots}/words-condensed-web-{label}-expanded.png")
         page.set_viewport_size({"width": vp["width"], "height": 1900})  # the page scrolls inside the window: make it tall to see all rows

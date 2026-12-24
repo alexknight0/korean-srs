@@ -1,6 +1,6 @@
 // Which sentences may be served for a word, and which one comes next.
 
-import { baseOf } from "./words.js";
+import { MIN_SHARE, baseOf } from "./words.js";
 
 export const MAX_EXTRAS = 1;
 
@@ -64,18 +64,37 @@ export function checkWords(w, ko) {
   return null;
 }
 
+/** One sentence of `list`, chosen at random with the weight share(sense) / (sentences of that sense in the list); a sentence
+ *  without a known sense counts as 100 / the number of senses. undefined for an empty list. */
+function weightedFirst(list, shares, rng) {
+  if (!list.length) return undefined;
+  const per = new Map();
+  for (const s of list) per.set(s.sense ?? null, (per.get(s.sense ?? null) ?? 0) + 1);
+  const mean = [...shares.values()].reduce((a, b) => a + b, 0) / shares.size;
+  const w = list.map((s) => Math.max(shares.get(s.sense) ?? mean, 0.5) / per.get(s.sense ?? null));
+  let r = rng() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < list.length; i++) { r -= w[i]; if (r < 0) return list[i]; }
+  return list[list.length - 1];
+}
+
 /** pick(candidates, seen, lastId, rng): `candidates` are the active sentences of one word (any order);
  *  `seen` is the Set of sentence ids already used in the current cycle; `knownSet` filters them.
  *  Takes the first unseen valid sentence in random order; when none is left it starts a new cycle
  *  (so `seen` is treated as empty), never repeating the previous sentence if it can help it.
  *  `lastSense` (optional): the sense of the previous sentence; an unseen sentence of a different sense is preferred.
  *  Returns { sentence, newCycle } or null when the pool has no valid sentence. */
-export function pick(candidates, knownSet, seen, lastId, rng = Math.random, lastSense = null) {
-  const valid = candidates.filter((s) => validateForServe(s, knownSet));
+export function pick(candidates, knownSet, seen, lastId, rng = Math.random, lastSense = null, shares = null) {
+  let valid = candidates.filter((s) => validateForServe(s, knownSet));
   if (!valid.length) return null;
+  // With the word's usage shares (Map gloss -> percent): a sense under MIN_SHARE is only played when nothing else is left, and
+  // the choice among the unseen ones is weighted by the share of each sentence's sense (split over that sense's sentences).
+  if (shares) {
+    const common = valid.filter((s) => !s.sense || !shares.has(s.sense) || shares.get(s.sense) >= MIN_SHARE);
+    if (common.length) valid = common;
+  }
   const shuffled = [...valid].sort((a, b) => (a.id < b.id ? -1 : 1));
   for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; }
-  const differs = (list) => (lastSense && list.find((s) => s.sense && s.sense !== lastSense)) || list[0];
+  const differs = shares ? (list) => weightedFirst(list, shares, rng) : (list) => (lastSense && list.find((s) => s.sense && s.sense !== lastSense)) || list[0];
   const unseen = differs(shuffled.filter((s) => !seen.has(s.id) && s.id !== lastId));
   if (unseen) return { sentence: unseen, newCycle: false };
   // Everything valid was used this cycle (or only the last one is unseen): begin a new cycle.

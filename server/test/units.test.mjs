@@ -4,6 +4,7 @@ import { replay, replayTimeline, preview, sortEvents } from "../src/fsrs.js";
 import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
+import { senseShares } from "../src/words.js";
 import { stateOf } from "../src/vocab.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
@@ -469,6 +470,44 @@ test("interleaveSenses alternates senses and keeps each sense's order", () => {
   const l = [{ id: 1, sense: "a" }, { id: 2, sense: "a" }, { id: 3, sense: "a" }, { id: 4, sense: "b" }, { id: 5, sense: "b" }, { id: 6, sense: null }];
   assert.deepEqual(interleaveSenses(l).map((x) => x.id), [1, 4, 6, 2, 5, 3]);
   assert.deepEqual(interleaveSenses([]), []);
+});
+
+test("senseShares needs a whole-number share on every sense", () => {
+  assert.deepEqual([...senseShares(JSON.stringify([{ g: "a", share: 90 }, { g: "b", share: 10 }]))], [["a", 90], ["b", 10]]);
+  assert.equal(senseShares(JSON.stringify([{ g: "a", share: 90 }, { g: "b" }])), null);
+  assert.equal(senseShares(JSON.stringify([{ g: "a", share: 100 }])), null);
+  assert.equal(senseShares(null), null);
+  assert.equal(senseShares("not json"), null);
+});
+
+test("interleaveSenses with shares: weighted round-robin, senses under 10% last", () => {
+  const mk = (sense, n) => Array.from({ length: n }, (_, i) => ({ id: `${sense}${i}`, sense }));
+  const shares = new Map([["a", 75], ["b", 20], ["r", 5]]);
+  const out = interleaveSenses([...mk("a", 6), ...mk("b", 3), ...mk("r", 2)], shares).map((x) => x.id);
+  assert.equal(out.length, 11);
+  assert.deepEqual(out.slice(-2), ["r0", "r1"]);
+  // a comes up about 3.75x as often as b: in the first 8 there are 6 a and 2 b, and each sense keeps its own order
+  assert.equal(out.slice(0, 8).filter((x) => x[0] === "a").length, 6);
+  assert.deepEqual(out.filter((x) => x[0] === "a"), ["a0", "a1", "a2", "a3", "a4", "a5"]);
+  assert.deepEqual(interleaveSenses([], shares), []);
+});
+
+test("pick with shares: a sense under 10% is only played when nothing else is left; the others are weighted", () => {
+  const known = new Set(["나"]);
+  const mk = (id, sense) => ({ id, lemma: "요정", lemmas: ["요정", "나"], extras: [], sense });
+  const shares = new Map([["fairy", 90], ["restaurant", 4], ["other", 6]]);
+  const cands = [mk("f1", "fairy"), mk("f2", "fairy"), mk("r1", "restaurant"), mk("o1", "other")];
+  const seen = new Set(), counts = { fairy: 0, restaurant: 0, other: 0 };
+  for (let i = 0; i < 200; i++) counts[pick(cands, known, seen, null, seededRng(i + 1), null, shares).sentence.sense]++;
+  assert.equal(counts.restaurant, 0);
+  assert.equal(counts.other, 0);
+  // only rare senses left: they are served rather than nothing
+  assert.equal(pick([mk("r1", "restaurant")], known, new Set(), null, seededRng(1), null, shares).sentence.id, "r1");
+  // two common senses 80/20, one sentence each: drawn about 4:1
+  const two = [mk("a", "x"), mk("b", "y")], sh = new Map([["x", 80], ["y", 20]]);
+  let a = 0;
+  for (let i = 0; i < 400; i++) if (pick(two, known, new Set(), null, seededRng(i + 7), null, sh).sentence.id === "a") a++;
+  assert.ok(a > 270 && a < 360, `a was drawn ${a} of 400`);
 });
 
 test("wordsPrompt gives a variant key's base word and keeps ordinary words unchanged", () => {

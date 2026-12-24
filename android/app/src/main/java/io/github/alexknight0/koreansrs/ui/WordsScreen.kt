@@ -397,6 +397,9 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
     }
 }
 
+/** " · 92% of use" after a sense's sentence count; a sense under 10% is not written for any more (same 10 as the Worker and tools). */
+internal fun shareNote(share: Int?): String = if (share == null) "" else " · $share% of use${if (share < 10) ", no new sentences" else ""}"
+
 /** Small "Senses" block of a word's detail: sentences per sense of a spread word, or the separate meanings (variants) of a base word. */
 @Composable
 private fun SensesBlock(c: Controller, p: WordsPage, w: WordRow) {
@@ -405,7 +408,7 @@ private fun SensesBlock(c: Controller, p: WordsPage, w: WordRow) {
     Column(Modifier.testTag("word-senses"), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text("SENSES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         w.senses?.let { s ->
-            for (i in s.items) Text("${i.gloss}: ${i.n} ${if (i.n == 1) "sentence" else "sentences"}, ${i.audio} with audio", Modifier.testTag("word-sense-${i.gloss}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (i in s.items) Text("${i.gloss}: ${i.n} ${if (i.n == 1) "sentence" else "sentences"}, ${i.audio} with audio${shareNote(i.share)}", Modifier.testTag("word-sense-${i.gloss}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (s.unassigned.n > 0) Text("unassigned (older sentences): ${s.unassigned.n}, ${s.unassigned.audio} with audio", Modifier.testTag("word-sense-unassigned"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         for (v in variants) {
