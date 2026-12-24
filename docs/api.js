@@ -91,3 +91,9 @@ export function getPref(name, fallback) {
 export function setPref(name, value) {
   try { localStorage.setItem(PREFIX + name, value); } catch {}
 }
+/** The Changes log (automatic status changes, newest first): `kind` = all | demotion | promotion, `before` = the last id seen. Resolves {changes, more}. */
+export const getChanges = (kind = "all", before = null) => request(`/changes?kind=${kind}&limit=50${before ? `&before=${before}` : ""}`);
+/** Writes the row's old status back to the vocab API. 409 = already reverted. */
+export const revertChange = (id) => request(`/changes/${id}/revert`, { method: "POST" });
+/** The estimate and last evidence events of a word (not polled). */
+export const getEvidence = (lemma) => request(`/words/${q(lemma)}/evidence`);

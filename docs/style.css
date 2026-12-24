@@ -440,3 +440,25 @@ button, select, input[type=text], input[type=number] { background: var(--card); 
 .blame-chip { display: inline-flex; align-items: baseline; gap: 0.35rem; padding: 0.5rem 0.9rem; border-radius: 1rem; font-size: 1.25rem; font-weight: 600; }
 .blame-chip small { font-size: 0.7rem; font-weight: 400; color: var(--muted); }
 .blame-other button { font-size: 0.95rem; }
+
+/* Changes page and word evidence */
+.words-head { display: flex; align-items: center; justify-content: space-between; }
+.words-changes-link { display: inline-block; margin: 0; padding: 0.3rem 0.8rem; border: 1px solid var(--line); border-radius: 1rem; background: linear-gradient(135deg, var(--accent-bg), var(--card)); color: var(--accent); font-size: 0.9rem; }
+.changes-back { display: inline-block; margin: 0 0 0.3rem; }
+.changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.change { padding: 0.55rem 0.75rem; border: 1px solid var(--line); border-radius: 0.8rem; background: linear-gradient(135deg, var(--accent-bg), var(--card)); }
+.change[data-kind="demotion"] { background: linear-gradient(135deg, rgba(192, 90, 82, 0.12), var(--card)); }
+.change.reverted { opacity: 0.6; }
+.change-top { display: flex; align-items: baseline; gap: 0.5rem; }
+.change-word { font-size: 1.1rem; }
+.change-arrow { font-size: 0.85rem; font-weight: 600; }
+.change-arrow.promotion { color: var(--good); } .change-arrow.demotion { color: var(--again); }
+.change-when { margin-left: auto; }
+.change-why { margin: 0.25rem 0 0.35rem; font-size: 0.92rem; line-height: 1.35; }
+.change-revert, .changes-more { padding: 0.25rem 0.8rem; border-radius: 1rem; font-size: 0.85rem; }
+.changes-more { margin: 0.6rem 0 0; }
+.word-evidence { display: flex; flex-direction: column; gap: 2px; font-size: 0.85rem; }
+.word-estimate { font-weight: 600; }
+.word-events { margin: 0; padding-left: 1rem; font-size: 0.8rem; }
+.word-event.undone { opacity: 0.55; text-decoration: line-through; }
+.ev-good b { color: var(--good); } .ev-blamed b, .ev-tapped b, .ev-marked b { color: var(--again); }

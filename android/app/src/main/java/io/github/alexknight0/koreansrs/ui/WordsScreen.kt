@@ -131,6 +131,9 @@ fun deleteLines(info: DeleteInfo): List<String> {
 fun WordsScreen(c: Controller) {
     Column(Modifier.fillMaxSize()) {
         BackRow(c, "Words")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+            OutlinedButton({ c.open(io.github.alexknight0.koreansrs.Screen.CHANGES) }, Modifier.testTag("words-changes")) { Text("Changes") }
+        }
         c.wordsNote?.let { Text(it, Modifier.padding(horizontal = 16.dp).testTag("words-note"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         when (val w = c.words) {
             Loaded.Loading -> Text("Loading…", Modifier.padding(16.dp))
@@ -381,6 +384,7 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                     queueText(w).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = CountColors.new(dark)) }
                     issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                     SensesBlock(c, p, w)
+                    if (w.inMalmun) EvidenceBlock(c, w.lemma)
                 }
                 val suspended = w.state == "suspended"
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -417,6 +421,25 @@ private fun SensesBlock(c: Controller, p: WordsPage, w: WordRow) {
             val gloss = v.senseGloss ?: v.english
             val cards = v.cards.joinToString(", ") { "${if (it.kind == "spelling") "S" else "L"} ${cardStateLabel(it.state)}" }.ifEmpty { "no cards" }
             Text("separate: $gloss · $cards · ${v.sentences.servable} sent.", Modifier.clickable { c.jumpToWord(v.lemma) }.testTag("word-sense-$gloss"), style = MaterialTheme.typography.bodySmall, color = Pal.accentText)
+        }
+    }
+}
+
+/** The estimate that the word is known and its last evidence events (GET /words/:lemma/evidence, loaded when the row opens). */
+@Composable
+private fun EvidenceBlock(c: Controller, lemma: String) {
+    val e = c.evidence[lemma]
+    Column(Modifier.testTag("word-evidence-$lemma"), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text("EVIDENCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (e == null) { Text("Loading evidence…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant); return }
+        Text(estimateText(e), Modifier.testTag("word-estimate-$lemma"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        if (e.events.isEmpty()) Text("No answers about this word yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (ev in e.events) {
+            val col = if (ev.outcome == "good") CountColors.review(isSystemInDarkTheme()) else MaterialTheme.colorScheme.error
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(evidenceText(ev), color = col, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                ev.ko?.let { Text("· $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+            }
         }
     }
 }

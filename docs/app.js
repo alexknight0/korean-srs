@@ -6,7 +6,7 @@ import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
-import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
+import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote, CHANGE_FILTERS, changeArrow, agoText, canRevert, estimateText, evidenceText, mergeChanges } from "./words-view.js";
 import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1046,7 +1046,7 @@ function deleteLines(info) {
 }
 
 /** Filter and search state of the Words page: kept while the page redraws (the poll, the cached copy, an action). */
-const WORDS_UI = { segment: null, q: "", open: new Set(), last: null };
+const WORDS_UI = { segment: null, q: "", open: new Set(), last: null, evidence: new Map() };
 const CARD_SHORT = ["", "Lrn", "Rev", "Rel"];
 
 /** The short text at the end of a row: the nearest due ("3d", "now"), the queue place or a reason. */
@@ -1135,7 +1135,7 @@ async function renderWords() {
         const open = li.classList.toggle("open");
         li.querySelector(".word-detail").hidden = !open;
         li.querySelector(".word-main").setAttribute("aria-expanded", String(open));
-        if (open) ui.open.add(w.lemma); else ui.open.delete(w.lemma);
+        if (open) { ui.open.add(w.lemma); loadEvidence(w.lemma, li.querySelector(".word-evidence")); } else ui.open.delete(w.lemma);
       } },
         el("span", { class: "word-top" },
           el("i", { class: "word-dot", title: SEGMENTS.find((x) => x.id === e.segment).label }),
@@ -1158,7 +1158,8 @@ async function renderWords() {
           eta ? el("span", { class: "muted word-eta", text: eta }) : null,
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
           issue ? el("span", { class: "word-issue", text: issue }) : null,
-          sensesBlock(w, d)),
+          sensesBlock(w, d),
+          w.in_malmun ? evidenceBlock(w.lemma) : null),
         el("div", { class: "word-actions" },
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
           w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
@@ -1166,6 +1167,30 @@ async function renderWords() {
           el("button", { type: "button", class: "word-delete", onclick: () => askDelete(w, li) }, "Delete"),
           !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null)));
     return li;
+  };
+  /** The estimate and the last evidence events of a word (GET /words/:lemma/evidence, loaded when the row opens; never polled). */
+  const evidenceBlock = (lemma) => {
+    const b = el("div", { class: "word-evidence", "data-lemma": lemma });
+    if (WORDS_UI.open.has(lemma)) queueMicrotask(() => loadEvidence(lemma, b));
+    return b;
+  };
+  const loadEvidence = async (lemma, b) => {
+    if (!b) return;
+    const paint = (e) => b.replaceChildren(
+      el("span", { class: "muted word-senses-title", text: "Evidence" }),
+      el("span", { class: "word-estimate", text: estimateText(e) }),
+      e.events.length ? el("ul", { class: "word-events" }, e.events.map((ev) => el("li", { class: `word-event ev-${ev.outcome}${ev.undone ? " undone" : ""}`, "data-outcome": ev.outcome },
+        el("b", { text: evidenceText(ev) }), ev.ko ? el("span", { class: "muted", text: ` · ${ev.ko}` }) : null))) : el("span", { class: "muted", text: "No answers about this word yet." }));
+    const had = WORDS_UI.evidence.get(lemma);
+    if (had) paint(had);
+    else b.replaceChildren(el("span", { class: "muted", text: "Loading evidence…" }));
+    try {
+      const e = await api.getEvidence(lemma);
+      WORDS_UI.evidence.set(lemma, e);
+      if (b.isConnected) paint(e);
+    } catch (e) {
+      if (!had && b.isConnected) b.replaceChildren(el("span", { class: "muted", text: e.kind === "network" ? "Evidence needs a connection." : "No evidence available." }));
+    }
   };
   /** " · 92% of use" after a sense's sentence count; a sense under 10% is not written for any more (the Worker and tools use the same 10). */
   const shareNote = (share) => (share == null ? "" : ` · ${share}% of use${share < 10 ? ", no new sentences" : ""}`);
@@ -1227,7 +1252,7 @@ async function renderWords() {
     const hadFocus = document.activeElement?.id === "words-search";
     const caret = hadFocus ? document.activeElement.selectionStart : null;
     box.replaceChildren(...[
-      el("h2", { text: "Words" }),
+      el("div", { class: "words-head" }, el("h2", { text: "Words" }), el("a", { href: "#changes", class: "btn words-changes-link", id: "words-changes-link", text: "Changes" })),
       el("p", { class: "muted", id: "words-summary", text: `${c.learning_in_vocab} learning in your vocab · ${c.studying} studying · ${counts.next} new (cards created) · ${counts.creating} under creation · ${counts.waiting} not created · ${counts.problems} problems · ${d.new_left} new cards left today` }),
       d.sync ? runPanel(d) : null,
       note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
@@ -1689,7 +1714,7 @@ async function renderDevicesListOnly() {
 }
 
 // ------------------------------------------------------------------ routing
-const TABS = ["home", "review", "words", "stats", "settings", "devices"];
+const TABS = ["home", "review", "words", "changes", "stats", "settings", "devices"];
 function route() {
   const h = location.hash.slice(1);
   return TABS.includes(h) ? h : "home";
@@ -1705,6 +1730,7 @@ function showRoute() {
   if (r === "home") renderHome();
   else if (r === "review") { if (!R.loading) showCurrent(); } // (re)open the card on screen; a listening card plays once
   else if (r === "words") renderWords();
+  else if (r === "changes") renderChanges();
   else if (r === "stats") renderStats();
   else if (r === "settings") renderSettings();
   else if (r === "devices") renderDevices();
@@ -1776,3 +1802,65 @@ import("https://cdn.jsdelivr.net/gh/alexknight0/pages-common@1.0.0/update.js")
       b.title = "Couldn't load the update check (offline?).";
     }
   });
+
+// ------------------------------------------------------------------ changes
+/** Filter and page state of the Changes page (kept while it redraws). */
+const CHANGES_UI = { kind: "all", rows: [], more: false, loading: false };
+
+/** The Changes page: every automatic status change (demotions, promotions) with why, newest first; a Revert button per row. */
+async function renderChanges(reset = true) {
+  const box = $("screen-changes");
+  const ui = CHANGES_UI;
+  if (reset) { ui.rows = []; ui.more = false; }
+  const note = (msg) => el("p", { class: "banner", id: "changes-note", text: msg });
+  const draw = (msg) => {
+    const now = Date.now();
+    box.replaceChildren(...[
+      el("a", { href: "#words", class: "changes-back muted", text: "‹ Words" }),
+      el("h2", { text: "Changes" }),
+      el("p", { class: "muted", text: "Words Malmun moved between known and learning by itself, and why. Revert puts the old status back." }),
+      el("div", { class: "words-chips", id: "changes-chips" }, CHANGE_FILTERS.map((f) =>
+        el("button", { type: "button", class: "words-chip", "data-kind": f.id, "aria-pressed": String(ui.kind === f.id), onclick: () => { ui.kind = f.id; renderChanges(); } }, f.label))),
+      msg ? note(msg) : null,
+      el("ul", { class: "changes", id: "changes-list" }, ui.rows.length ? ui.rows.map((c) => changeRow(c, now)) : [el("li", { class: "muted changes-empty", id: "changes-empty", text: ui.loading ? "Loading…" : "Nothing yet." })]),
+      ui.more ? el("button", { type: "button", id: "changes-more", class: "changes-more", onclick: () => renderChanges(false) }, "Show older") : null].filter(Boolean));
+  };
+  const changeRow = (c, now) => {
+    const li = el("li", { class: `change${c.undoneAt ? " reverted" : ""}`, "data-id": String(c.id), "data-kind": c.kind },
+      el("div", { class: "change-top" },
+        el("b", { class: "change-word", text: c.lemma.split("#")[0] }),
+        el("span", { class: `change-arrow ${c.kind}`, text: changeArrow(c) }),
+        el("span", { class: "muted change-when", title: new Date(c.at).toLocaleString("en-AU"), text: agoText(c.at, now) })),
+      el("p", { class: "change-why", text: c.why }),
+      c.undoneAt ? el("span", { class: "muted change-done", text: "Reverted" }) : null,
+      canRevert(c) ? el("button", { type: "button", class: "change-revert", onclick: () => revert(c, li) }, "Revert") : null);
+    return li;
+  };
+  const revert = async (c, li) => {
+    if (!(await confirmDialog(`Set ${c.lemma.split("#")[0]} back to ${c.from ?? "unknown"}?`))) return;
+    try {
+      await api.revertChange(c.id);
+    } catch (e) {
+      if (e.status === 409) { toast("Already reverted"); return renderChanges(); }
+      return toast(e.kind === "network" ? "You need to be online to revert." : e.message);
+    }
+    WORDS_UI.evidence.delete(c.lemma);
+    toast("Reverted");
+    renderChanges();
+  };
+  ui.loading = true;
+  if (reset) draw(null);
+  try {
+    const before = !reset && ui.rows.length ? ui.rows[ui.rows.length - 1].id : null;
+    const r = await api.getChanges(ui.kind, before);
+    if (route() !== "changes") return;
+    ui.rows = reset ? r.changes : mergeChanges(ui.rows, r.changes);
+    ui.more = !!r.more;
+    ui.loading = false;
+    draw(null);
+  } catch (e) {
+    ui.loading = false;
+    if (route() !== "changes") return;
+    draw(e.kind === "network" ? "Can't reach the server. The Changes page needs a connection." : e.message);
+  }
+}

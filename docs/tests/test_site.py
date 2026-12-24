@@ -524,6 +524,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_failure_reasons(browser, base, info, errors)
     test_listening_rotation(browser, base, info, errors)
     test_blame_step(browser, base, info, errors)
+    test_changes_page(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
     test_design_shots(browser, base, info, admin, errors)
@@ -1494,6 +1495,76 @@ def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
     page.wait_for_selector("#chat .chat-md")
     check(page.locator("#chat .chat-model").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
     ctx.close()
+
+
+def test_changes_page(browser, base, info, errors):
+    """Words page -> Changes (filter chips, Revert with confirm, paging) and the evidence in an opened word. The Worker's answers are faked
+    in the browser (the server side is covered by server/test/run.mjs)."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    now = int(time.time() * 1000)
+    allrows = [
+        {"id": 5, "at": now - 5 * 60_000, "lemma": "별", "from": "known", "to": "learning", "kind": "demotion", "source": "blame", "why": "Missed in 3 sentences: \u201c그래서 별이 떴어요\u201d, \u201c별을 봤어요\u201d (now 58% sure you know it)", "detail": None, "eventId": "e5", "undoneAt": None},
+        {"id": 4, "at": now - 3 * 3600_000, "lemma": "의자", "from": "learning", "to": "known", "kind": "promotion", "source": "review", "why": "Both cards are above the known threshold.", "detail": None, "eventId": None, "undoneAt": None},
+        {"id": 3, "at": now - 2 * 86400_000, "lemma": "달", "from": "learning", "to": "known", "kind": "promotion", "source": "probable", "why": "Understood in 12 sentences over 40 days", "detail": None, "eventId": None, "undoneAt": now - 86400_000},
+    ]
+    state = {"rows": [dict(r) for r in allrows], "reverted": [], "kinds": []}
+
+    def changes(route):
+        url = route.request.url
+        kind = url.split("kind=")[1].split("&")[0]
+        state["kinds"].append(kind)
+        rows = [r for r in state["rows"] if kind == "all" or r["kind"] == kind]
+        route.fulfill(status=200, content_type="application/json", headers={"access-control-allow-origin": "*"}, body=json.dumps({"changes": rows, "more": False}))
+
+    def revert(route):
+        cid = int(route.request.url.split("/changes/")[1].split("/")[0])
+        state["reverted"].append(cid)
+        for r in state["rows"]:
+            if r["id"] == cid:
+                r["undoneAt"] = int(time.time() * 1000)
+        route.fulfill(status=200, content_type="application/json", headers={"access-control-allow-origin": "*"}, body=json.dumps({"id": 9, "reverted": True, "lemma": "별", "status": "known", "applied": True, "dry": False}))
+
+    def evidence(route):
+        route.fulfill(status=200, content_type="application/json", headers={"access-control-allow-origin": "*"}, body=json.dumps({
+            "lemma": "x", "estimate": 0.83, "source": "card", "card": "listening", "prior": 0.85, "priorVia": "guess", "evidence": {"a": 4, "b": 1, "good": 3, "blamed": 1},
+            "events": [{"id": "ev1", "at": now - 3600_000, "sentenceId": "s1", "ko": "그래서 별이 떴어요", "outcome": "blamed", "share": 0.4, "undone": False},
+                       {"id": "ev2", "at": now - 7200_000, "sentenceId": "s2", "ko": "책을 읽어요", "outcome": "good", "share": None, "undone": False}]}))
+
+    for scheme in ("dark", "light"):
+        state["rows"] = [dict(r) for r in allrows]
+        state["reverted"].clear()
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        ctx.route("**/changes?*", changes)
+        ctx.route("**/changes/*/revert", revert)
+        ctx.route("**/words/*/evidence", evidence)
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        page.goto(base + "#words")
+        page.wait_for_selector("#words-list .word-row", timeout=15000)
+        # word detail with evidence
+        page.click("#words-list .word-row .word-main")
+        page.wait_for_selector(".word-row.open .word-event", timeout=10000)
+        check("83% sure you know it (from its listening card)" in page.inner_text(".word-row.open .word-estimate"), f"changes ({scheme}): the open word shows its estimate")
+        check(page.locator(".word-row.open .word-event").count() == 2 and "Blamed 40%" in page.inner_text(".word-row.open .word-events"), f"changes ({scheme}): the last evidence events are listed with the blame share")
+        page.screenshot(path=f"{shots}/blame-web-detail-{scheme}.png")
+        page.click("#words-changes-link")
+        page.wait_for_selector("#changes-list .change", timeout=10000)
+        check(page.locator("#changes-list .change").count() == 3, f"changes ({scheme}): all three rows are listed")
+        first = page.inner_text("#changes-list .change:nth-child(1)")
+        check("known \u2192 learning" in first and "Missed in 3 sentences" in first and "5 min ago" in first, f"changes ({scheme}): a row shows the word, from \u2192 to, why and when")
+        check(page.locator(".change.reverted").count() == 1 and page.locator(".change.reverted .change-revert").count() == 0, f"changes ({scheme}): a reverted row says Reverted and has no button")
+        page.screenshot(path=f"{shots}/blame-web-changes-{scheme}.png")
+        page.click('#changes-chips [data-kind="demotion"]')
+        page.wait_for_function("document.querySelectorAll('#changes-list .change').length === 1")
+        check(state["kinds"][-1] == "demotion" and page.get_attribute('#changes-chips [data-kind="demotion"]', "aria-pressed") == "true", f"changes ({scheme}): the Demotions chip asks for demotions only")
+        page.click("#changes-list .change-revert")
+        page.wait_for_selector("#confirm[open]")
+        page.click("#confirm-ok")
+        page.wait_for_selector(".change.reverted")
+        check(state["reverted"] == [5] and "Reverted" in page.inner_text(".change.reverted"), f"changes ({scheme}): Revert asks first, calls the Worker and marks the row")
+        ctx.close()
 
 
 def test_blame_step(browser, base, info, errors):

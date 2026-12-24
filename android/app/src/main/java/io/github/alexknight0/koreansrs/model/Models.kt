@@ -540,3 +540,42 @@ data class ErrorBody(
     val code: String? = null,
     @SerialName("resets_at") val resetsAt: Long? = null,
 )
+
+/** One row of the Changes log (GET /changes): an automatic status change and why. `from` is null for "unknown". */
+@Serializable
+data class ChangeEntry(
+    val id: Long,
+    val at: Long,
+    val lemma: String,
+    val from: String? = null,
+    val to: String = "unknown",
+    val kind: String = "demotion",
+    val source: String = "",
+    val why: String = "",
+    val undoneAt: Long? = null,
+)
+
+@Serializable
+data class ChangesResponse(val changes: List<ChangeEntry> = emptyList(), val more: Boolean = false)
+
+@Serializable
+data class EvidenceEvent(
+    val id: String = "",
+    val at: Long = 0,
+    val sentenceId: String? = null,
+    val ko: String? = null,
+    val outcome: String = "good",
+    val share: Double? = null,
+    val undone: Boolean = false,
+)
+
+/** GET /words/:lemma/evidence: the estimate that the word is known and the last evidence events. */
+@Serializable
+data class WordEvidence(
+    val lemma: String = "",
+    val estimate: Double = 0.0,
+    val source: String = "prior",
+    val card: String? = null,
+    val priorVia: String? = null,
+    val events: List<EvidenceEvent> = emptyList(),
+)

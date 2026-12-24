@@ -28,6 +28,7 @@ fun MalmunRoot(c: Controller) {
         if (toast != null) { snack.showSnackbar(toast); c.toast = null }
     }
     BackHandler(enabled = c.screen == Screen.REVIEW || c.screen == Screen.STATS || c.screen == Screen.WORDS || c.screen == Screen.SETTINGS) { c.open(Screen.HOME) }
+    BackHandler(enabled = c.screen == Screen.CHANGES) { c.open(Screen.WORDS) }
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = Modifier.fillMaxSize().imePadding().semantics { testTagsAsResourceId = true },
@@ -40,6 +41,7 @@ fun MalmunRoot(c: Controller) {
                 Screen.REVIEW -> ReviewScreen(c)
                 Screen.STATS -> StatsScreen(c)
                 Screen.WORDS -> WordsScreen(c)
+                Screen.CHANGES -> ChangesScreen(c)
                 Screen.SETTINGS -> SettingsScreen(c)
             }
         }

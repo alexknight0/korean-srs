@@ -16,6 +16,8 @@ import io.github.alexknight0.koreansrs.model.SettingsResponse
 import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.model.WordsPage
+import io.github.alexknight0.koreansrs.model.WordEvidence
+import io.github.alexknight0.koreansrs.model.ChangesResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -67,6 +69,9 @@ interface MalmunApi {
     suspend fun getWords(): WordsPage // the Words page: learning words in groups
     suspend fun runSync() // "Run now": 409 already running, 503 not set up on the Worker
     suspend fun wordFront(lemma: String) // move to the front of the new-card queue
+    suspend fun getChanges(kind: String = "all", before: Long? = null): ChangesResponse // the Changes log, newest first
+    suspend fun revertChange(id: Long) // 409 = already reverted
+    suspend fun getEvidence(lemma: String): WordEvidence // the estimate and last evidence events of a word
     suspend fun audio(path: String): ByteArray
 }
 
@@ -123,6 +128,9 @@ class HttpMalmunApi(
     override suspend fun getWords(): WordsPage = get("/words")
     override suspend fun runSync() { call("/sync/run", "POST") }
     override suspend fun wordFront(lemma: String) { call("/words/${q(lemma)}/front", "POST") }
+    override suspend fun getChanges(kind: String, before: Long?): ChangesResponse = get("/changes?kind=${q(kind)}&limit=50${if (before != null) "&before=$before" else ""}")
+    override suspend fun revertChange(id: Long) { call("/changes/$id/revert", "POST") }
+    override suspend fun getEvidence(lemma: String): WordEvidence = get("/words/${q(lemma)}/evidence")
     override suspend fun audio(path: String): ByteArray = call(path)
 
     companion object {

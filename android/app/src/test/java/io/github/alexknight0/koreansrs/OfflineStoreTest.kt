@@ -72,6 +72,11 @@ class FakeApi : MalmunApi {
     override suspend fun getWords() = wordsPage
     override suspend fun wordFront(lemma: String) { ops.add("front:$lemma") }
     override suspend fun runSync() { ops.add("runsync") }
+    var changesPage = io.github.alexknight0.koreansrs.model.ChangesResponse()
+    val reverted = mutableListOf<Long>()
+    override suspend fun getChanges(kind: String, before: Long?) = changesPage
+    override suspend fun revertChange(id: Long) { reverted.add(id) }
+    override suspend fun getEvidence(lemma: String) = io.github.alexknight0.koreansrs.model.WordEvidence(lemma = lemma)
     override suspend fun audio(path: String) = ByteArray(0)
 }
 

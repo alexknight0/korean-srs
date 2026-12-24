@@ -40,6 +40,7 @@ import io.github.alexknight0.koreansrs.session.Session
 import io.github.alexknight0.koreansrs.session.SessionState
 import io.github.alexknight0.koreansrs.session.SyncEngine
 import io.github.alexknight0.koreansrs.ui.wordsFailureNote
+import io.github.alexknight0.koreansrs.ui.mergeChanges
 import io.github.alexknight0.koreansrs.store.Device
 import io.github.alexknight0.koreansrs.store.OfflineStore
 import io.github.alexknight0.koreansrs.store.Pairing
@@ -58,7 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Screen { PAIR, HOME, REVIEW, STATS, SETTINGS, WORDS }
+enum class Screen { PAIR, HOME, REVIEW, STATS, SETTINGS, WORDS, CHANGES }
 enum class Phase { ASK, ANSWERED }
 
 /** What the review screen shows for the current card. */
@@ -931,6 +932,61 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** The Changes page (GET /changes): rows shown, the filter (all | demotion | promotion), whether older rows exist, a failure message. */
+    var changes by mutableStateOf<List<io.github.alexknight0.koreansrs.model.ChangeEntry>>(emptyList())
+    var changesKind by mutableStateOf("all")
+    var changesMore by mutableStateOf(false)
+    var changesLoading by mutableStateOf(false)
+    var changesError by mutableStateOf<String?>(null)
+
+    /** Loads the Changes log; [reset] starts again from the newest, otherwise the next older page is added. */
+    fun loadChanges(reset: Boolean = false) {
+        val a = api ?: return
+        if (reset) { changes = emptyList(); changesMore = false }
+        changesLoading = true; changesError = null
+        scope.launch {
+            try {
+                val r = a.getChanges(changesKind, if (reset) null else changes.lastOrNull()?.id)
+                changes = if (reset) r.changes else mergeChanges(changes, r.changes)
+                changesMore = r.more
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e)
+                else changesError = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. The Changes page needs a connection." else e.message
+            }
+            changesLoading = false
+        }
+    }
+
+    fun pickChangesKind(kind: String) { changesKind = kind; loadChanges(true) }
+
+    /** Puts the old status of a change back (the vocab API through the Worker), then reloads the log. Online only. */
+    fun revertChange(id: Long) {
+        val a = api ?: return
+        scope.launch {
+            try {
+                a.revertChange(id)
+                evidence = emptyMap()
+                say("Reverted")
+            } catch (e: ApiError) {
+                if (e.isAuth) { authProblem(e); return@launch }
+                if (e.status == 409) say("Already reverted")
+                else say(if (e.kind == ErrorKind.NETWORK) "You need to be online to revert." else e.message ?: "Failed.")
+            }
+            loadChanges(true)
+        }
+    }
+
+    /** Evidence of the words opened on the Words page (lemma -> GET /words/:lemma/evidence); loaded when a row opens, never polled. */
+    var evidence by mutableStateOf<Map<String, io.github.alexknight0.koreansrs.model.WordEvidence>>(emptyMap())
+
+    fun loadEvidence(lemma: String) {
+        val a = api ?: return
+        scope.launch {
+            try { evidence = evidence + (lemma to a.getEvidence(lemma)) }
+            catch (e: ApiError) { if (e.isAuth) authProblem(e) }
+        }
+    }
+
     /** "Run now" on the Words page: asks the Worker to start a generation run, then reloads the page. */
     fun runSyncNow() {
         val a = api ?: return
@@ -960,7 +1016,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Tapping a slice, legend entry or chip: picks that segment, or clears it when it is already picked. Clears the search. */
     fun pickSegment(seg: String?) { wordsSegment = if (seg == null || seg == wordsSegment) null else seg; wordsQuery = "" }
     fun searchWords(q: String) { wordsQuery = q }
-    fun toggleWordOpen(lemma: String) { wordsOpen = if (lemma in wordsOpen) wordsOpen - lemma else wordsOpen + lemma }
+    fun toggleWordOpen(lemma: String) {
+        if (lemma in wordsOpen) wordsOpen = wordsOpen - lemma else { wordsOpen = wordsOpen + lemma; loadEvidence(lemma) }
+    }
     /** Clears the chip and search, opens the word's row and asks the list to scroll to it. */
     fun jumpToWord(lemma: String) { wordsSegment = null; wordsQuery = ""; wordsOpen = wordsOpen + lemma; wordsJump = lemma }
     fun clearWordsJump() { wordsJump = null }
@@ -1080,7 +1138,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun open(s: Screen) {
         if (s != Screen.REVIEW) { stopAudio(); undoBanner = null }
         screen = s
-        when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.WORDS -> loadWords(); Screen.SETTINGS -> loadSettings(); else -> {} }
+        when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.WORDS -> loadWords(); Screen.CHANGES -> loadChanges(true); Screen.SETTINGS -> loadSettings(); else -> {} }
     }
 
     /** Sends what is pending, then fetches the home screen's counts. */

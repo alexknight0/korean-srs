@@ -131,3 +131,46 @@ export function wordsFailureNote(e, hasCopy, now = Date.now()) {
   const msg = String(e.message || "Something went wrong").replace(/\.?$/, ".");
   return hasCopy ? `${msg} This is the last copy.` : msg;
 }
+
+// ---- Changes log and word evidence (the Worker composes the "why" text; the clients only render it)
+
+/** The filter chips of the Changes page; `kind` is the `kind` query of GET /changes. */
+export const CHANGE_FILTERS = [{ id: "all", label: "All" }, { id: "demotion", label: "Demotions" }, { id: "promotion", label: "Promotions" }];
+
+const STATUS_WORDS = { known: "known", learning: "learning", unknown: "unknown" };
+/** "known → learning" (a null `from` is "unknown"). */
+export function changeArrow(c) {
+  return `${STATUS_WORDS[c.from] ?? "unknown"} → ${STATUS_WORDS[c.to] ?? "unknown"}`;
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
+export function agoText(at, now = Date.now()) {
+  const m = Math.max(0, Math.round((now - at) / 60_000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  if (m < 60 * 24) return `${Math.round(m / 60)} h ago`;
+  if (m < 60 * 24 * 14) return `${Math.round(m / 60 / 24)} d ago`;
+  return new Date(at).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** What a revert button may do with a row: reverted rows and revert rows themselves (source "revert") cannot be reverted again. */
+export const canRevert = (c) => !c.undoneAt && c.source !== "revert";
+
+/** "83% sure you know it (from the card)" for GET /words/:lemma/evidence. */
+export function estimateText(e) {
+  const pct = `${Math.round((e.estimate ?? 0) * 100)}%`;
+  const src = e.source === "card" ? `from its ${e.card ?? "listening"} card` : e.source === "evidence" ? "from your answers" : e.priorVia === "explicit" ? "you marked it known" : e.priorVia === "learning" || e.priorVia === "unknown" ? `starting from ${e.priorVia}` : "from the base list";
+  return `${pct} sure you know it (${src})`;
+}
+
+/** One evidence event: "Good · 먹었는데 그래서" / "Blamed 60% · …" / "You tapped it · …" / "You marked it · …". */
+export function evidenceText(ev) {
+  const what = ev.outcome === "good" ? "Understood" : ev.outcome === "tapped" ? "You blamed it" : ev.outcome === "marked" ? "You re-marked it" : `Blamed ${Math.round((ev.share ?? 0) * 100)}%`;
+  return `${what}${ev.undone ? " (undone)" : ""}`;
+}
+
+/** Page of GET /changes rows appended to what is shown (by id, no duplicates). */
+export function mergeChanges(shown, more) {
+  const seen = new Set(shown.map((c) => c.id));
+  return [...shown, ...more.filter((c) => !seen.has(c.id))];
+}

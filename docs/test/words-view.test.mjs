@@ -72,3 +72,25 @@ test("wordsFailureNote: D1's daily limit names the reset time; other failures ke
   assert.equal(wordsFailureNote({ kind: "network", message: "x" }, false), "Can't reach the server. The word list needs a connection.");
   assert.equal(wordsFailureNote({ kind: "server", status: 500, message: "server error" }, true), "server error. This is the last copy.");
 });
+
+import { changeArrow, agoText, canRevert, estimateText, evidenceText, mergeChanges } from "../words-view.js";
+test("changes: arrow, ago, revert rule, merge", () => {
+  assert.equal(changeArrow({ from: "known", to: "learning" }), "known → learning");
+  assert.equal(changeArrow({ from: null, to: "known" }), "unknown → known");
+  const now = 1_000_000_000_000;
+  assert.equal(agoText(now - 20_000, now), "just now");
+  assert.equal(agoText(now - 5 * 60_000, now), "5 min ago");
+  assert.equal(agoText(now - 3 * 3600_000, now), "3 h ago");
+  assert.equal(agoText(now - 2 * 86400_000, now), "2 d ago");
+  assert.ok(canRevert({ undoneAt: null, source: "blame" }));
+  assert.ok(!canRevert({ undoneAt: 5, source: "blame" }) && !canRevert({ undoneAt: null, source: "revert" }));
+  assert.deepEqual(mergeChanges([{ id: 3 }, { id: 2 }], [{ id: 2 }, { id: 1 }]).map((c) => c.id), [3, 2, 1]);
+});
+test("evidence: estimate and event text", () => {
+  assert.equal(estimateText({ estimate: 0.83, source: "card", card: "listening" }), "83% sure you know it (from its listening card)");
+  assert.equal(estimateText({ estimate: 0.85, source: "prior", priorVia: "guess" }), "85% sure you know it (from the base list)");
+  assert.equal(estimateText({ estimate: 0.97, source: "prior", priorVia: "explicit" }), "97% sure you know it (you marked it known)");
+  assert.equal(evidenceText({ outcome: "good" }), "Understood");
+  assert.equal(evidenceText({ outcome: "blamed", share: 0.4 }), "Blamed 40%");
+  assert.equal(evidenceText({ outcome: "tapped", undone: true }), "You blamed it (undone)");
+});
