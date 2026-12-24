@@ -3,6 +3,7 @@
 
 import { baseOf, isVariantKey, senseIdOf } from "./words.js";
 import { purgeLocal } from "./delete.js";
+import { cached } from "./cache.js";
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CHUNK = 500;
@@ -191,10 +192,13 @@ async function refreshRows(env, { force = false } = {}) {
   }
 }
 
-/** lemma -> {status, via} for every cached word (one D1 read). */
+/** lemma -> {status, via} for every cached word. Kept in the isolate and checked against `ver_vocab` (src/cache.js): a request
+ *  reads one row instead of the whole table. Do not change the Map. */
 export async function loadVocab(db) {
-  const { results } = await db.prepare("SELECT lemma, status, via FROM vocab_cache").all();
-  return new Map(results.map((r) => [r.lemma, { status: r.status, via: r.via }]));
+  return await cached(db, "vocab", "ver_vocab", async () => {
+    const { results } = await db.prepare("SELECT lemma, status, via FROM vocab_cache").all();
+    return new Map(results.map((r) => [r.lemma, { status: r.status, via: r.via }]));
+  });
 }
 
 export function statusesOf(vocab) {
@@ -202,8 +206,14 @@ export function statusesOf(vocab) {
 }
 
 export async function loadStatuses(db) {
-  return statusesOf(await loadVocab(db));
+  const vocab = await loadVocab(db);
+  const have = statusMaps.get(vocab);
+  if (have) return have;
+  const out = statusesOf(vocab);
+  statusMaps.set(vocab, out);
+  return out;
 }
+const statusMaps = new WeakMap(); // (a vocab copy -> its lemma -> status Map, built once per copy)
 
 /** What the reader sees for a word: ignored | known | probable (known only because reviews say so) |
  *  learning | unknown (no cache row). `row` is a vocab_cache row {status, via} or undefined. */

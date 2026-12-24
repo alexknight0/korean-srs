@@ -14,22 +14,28 @@ import { hashString } from "./hints.js";
 import { createRun, patchRun, putWords } from "./syncruns.js";
 import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombstones } from "./delete.js";
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
+import { withStats } from "./d1stats.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 export { GeminiRelay } from "./chat.js";
 
+async function handle(request, env, cors) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const url = new URL(request.url);
+  if (url.pathname === "/health") return json({ ok: true }, 200, cors);
+  const identity = await authenticate(request, env);
+  return await route(request, env, url, cors, identity);
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, rawEnv) {
     const cors = corsHeaders(request);
+    const { env, done } = withStats(rawEnv);
     try {
-      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-      const url = new URL(request.url);
-      if (url.pathname === "/health") return json({ ok: true }, 200, cors);
-      const identity = await authenticate(request, env);
-      return await route(request, env, url, cors, identity);
+      return done(await handle(request, env, cors));
     } catch (err) {
-      if (err instanceof HttpError || err instanceof AuthError) return json({ error: err.message }, err.status, cors);
+      if (err instanceof HttpError || err instanceof AuthError) return done(json({ error: err.message }, err.status, cors));
       console.error(err);
-      return json({ error: "server error" }, 500, cors);
+      return done(json({ error: "server error" }, 500, cors));
     }
   },
 

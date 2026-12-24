@@ -66,6 +66,9 @@ export async function purgeLocal(env, lemma, now = Date.now()) {
   const list = JSON.stringify(targets);
   const audio = (await rows(db.prepare("SELECT audio_key FROM sentences WHERE audio_key IS NOT NULL AND lemma IN (SELECT value FROM json_each(?1))").bind(list))).map((r) => r.audio_key);
   const inList = "IN (SELECT value FROM json_each(?1))";
+  // (counted first: `meta.changes` of a delete also counts the rows the version triggers of migration 0008 change)
+  const had = await db.prepare(`SELECT (SELECT COUNT(*) FROM cards WHERE lemma ${inList}) AS cards, (SELECT COUNT(*) FROM sentences WHERE lemma ${inList}) AS sentences,
+    (SELECT COUNT(*) FROM words WHERE lemma ${inList}) AS words`).bind(list).first();
   const res = await db.batch([
     db.prepare(`DELETE FROM reviews WHERE card_id IN (SELECT value || ':spelling' FROM json_each(?1) UNION SELECT value || ':listening' FROM json_each(?1))`).bind(list),
     db.prepare(`DELETE FROM cards WHERE lemma ${inList}`).bind(list),
@@ -83,7 +86,7 @@ export async function purgeLocal(env, lemma, now = Date.now()) {
   for (let i = 0; i < audio.length; i += R2_CHUNK) {
     try { await env.AUDIO.delete(audio.slice(i, i + R2_CHUNK)); } catch (err) { console.error("audio delete failed", err); }
   }
-  return { targets, reviews: res[0].meta.changes, cards: res[1].meta.changes, sentences: res[3].meta.changes, audio: audio.length, words: res[6].meta.changes };
+  return { targets, reviews: res[0].meta.changes, cards: had.cards, sentences: had.sentences, audio: audio.length, words: had.words };
 }
 
 /** The vocab API call of a delete: DELETE /words/<lemma> (which also deletes the word's variants there) or, for a variant key,

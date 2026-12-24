@@ -11,6 +11,7 @@ export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
 import { tombstones } from "./delete.js";
+import { loadDeck, loadSentenceCounts, loadSentences } from "./reads.js";
 import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -161,18 +162,6 @@ async function evaluateWords(env, lemmas, settings, statuses) {
 
 // ---------- study batch ----------
 
-async function loadSentences(db, lemmas) {
-  if (!lemmas.length) return new Map();
-  const rows = await rowsOf(q(db, `SELECT id, lemma, lemmas, extras, sense FROM sentences WHERE status = 'active' AND audio_key IS NOT NULL
-    AND lemma IN (SELECT value FROM json_each(?1))`, JSON.stringify(lemmas)));
-  const out = new Map();
-  for (const r of rows) {
-    const s = { id: r.id, lemma: r.lemma, lemmas: JSON.parse(r.lemmas), extras: JSON.parse(r.extras), sense: r.sense };
-    (out.get(r.lemma) ?? out.set(r.lemma, []).get(r.lemma)).push(s);
-  }
-  return out;
-}
-
 function seenOf(rows) {
   const cycle = rows.reduce((m, r) => Math.max(m, r.cycle), 1);
   return { seen: new Set(rows.filter((r) => r.cycle === cycle).map((r) => r.sentence_id)), lastId: rows.length ? rows[rows.length - 1].sentence_id : null };
@@ -229,12 +218,8 @@ async function queueContext(env, settings, now) {
   await refreshCache(env);
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
   // Independent reads run together (each is a round trip to D1).
-  const [vocab, rows, today] = await Promise.all([
-    loadVocab(db),
-    rowsOf(db.prepare(`SELECT c.*, w.state AS word_state, w.english, w.origin, w.created_at AS word_created
-      FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.priority DESC, w.created_at, w.lemma`)),
-    todayState(db, settings, now),
-  ]);
+  const [vocab, deck, today] = await Promise.all([loadVocab(db), loadDeck(db), todayState(db, settings, now)]);
+  const rows = deck.queueRows;
   const statuses = statusesOf(vocab);
   const known = knownSetFrom(statuses);
   const introducedToday = rows.filter((r) => r.first_review_at !== null && dayKey(r.first_review_at, settings) === today.day).length;
@@ -455,22 +440,21 @@ export async function wordsPage(env, settings) {
   const db = env.DB;
   const now = Date.now();
   await refreshCache(env);
-  const [vocab, words, cards, today, gen, sync] = await Promise.all([
+  const [vocab, deck, today, gen, sync] = await Promise.all([
     loadVocab(db),
-    rowsOf(db.prepare("SELECT lemma, english, base, sense_gloss, senses, state, reason, priority, created_at FROM words")),
-    rowsOf(db.prepare("SELECT lemma, kind, state, due, reps, lapses, first_review_at FROM cards")),
+    loadDeck(db),
     todayState(db, settings, now),
     loadGen(db),
     runSummary(db, now),
   ]);
+  const { words, cards } = deck;
   const learning = new Set([...vocab].filter(([, r]) => r.status === "learning").map(([l]) => l));
   const listed = [...new Set([...learning, ...words.filter((w) => w.state === "suspended").map((w) => w.lemma)])];
   const known = knownSetFrom(statusesOf(vocab));
   const [sentencesBy, counts] = await Promise.all([
     loadSentences(db, listed),
-    // (one grouped read: the per-sense numbers of a word's detail come from the same query, sense = the gloss a sentence was written for)
-    listed.length ? rowsOf(q(db, `SELECT lemma, status, sense, (audio_key IS NOT NULL) AS has_audio, COUNT(*) AS n FROM sentences
-      WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma, status, sense, has_audio`, JSON.stringify(listed))) : [],
+    // (one grouped read, kept per sentences version: the per-sense numbers of a word's detail come from the same rows, sense = the gloss a sentence was written for)
+    listed.length ? loadSentenceCounts(db).then((all) => { const want = new Set(listed); return all.filter((r) => want.has(r.lemma)); }) : [],
   ]);
   const sentences = new Map();
   const get = (l) => sentences.get(l) ?? sentences.set(l, { servable: 0, with_audio: 0, without_audio: 0, bad: 0 }).get(l);
@@ -501,18 +485,19 @@ export async function stats(env, settings) {
   const now = Date.now();
   const since = now - 31 * 86400_000;
   // Independent reads run together (each is a round trip to D1).
-  const [statuses, evs, allCards, words, maxRow, cachedRaw] = await Promise.all([
+  const [statuses, evs, deck, maxRow, cachedRaw] = await Promise.all([
     loadStatuses(db),
     // prev = this card's previous answer; a gap of a day or more means the card was a review card (learning steps are minutes).
     rowsOf(q(db, `SELECT card_id, rating, at,
         (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev
       FROM reviews r WHERE kind = 'review' AND at >= ?1
       AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id)`, since)),
-    rowsOf(db.prepare(`SELECT c.state, c.due, c.lemma, c.kind, c.fsrs_json, c.first_review_at, w.state AS wstate FROM cards c JOIN words w ON w.lemma = c.lemma`)),
-    rowsOf(db.prepare("SELECT lemma, english, state FROM words WHERE state != 'suspended'")),
+    loadDeck(db),
     q(db, "SELECT MAX(rowid) AS m FROM reviews").first(),
     getMeta(db, "stats_agg"),
   ]);
+  const allCards = deck.joined;
+  const words = deck.words.filter((w) => w.state !== "suspended");
   const cards = allCards.filter((c) => c.wstate !== "suspended");
   const known = knownSetFrom(statuses);
   const perDay = {}, againDay = {};
@@ -641,17 +626,22 @@ export async function poolForGenerator(env, settings) {
   const db = env.DB;
   const statuses = await loadStatuses(db);
   const known = knownSetFrom(statuses);
-  const words = await rowsOf(db.prepare("SELECT lemma, english, deck, state, base, sense, sense_gloss, sense_detail, senses FROM words WHERE state != 'suspended' ORDER BY created_at, lemma"));
+  const deckRows = await loadDeck(db);
+  const words = deckRows.words.filter((w) => w.state !== "suspended").sort((a, b) => deckRows.poolOrder.get(a.lemma) - deckRows.poolOrder.get(b.lemma));
   const sentences = await loadSentences(db, words.map((w) => w.lemma));
   const gen = await loadGen(db); // (newest run only: `failed` lets the cloud run back off words that just failed)
   // Active sentences per sense (the gloss each sentence was written for): the generator spreads new ones over the least covered.
-  const counted = await rowsOf(db.prepare("SELECT lemma, sense, COUNT(*) AS n FROM sentences WHERE status = 'active' AND sense IS NOT NULL GROUP BY lemma, sense"));
   const senseCounts = new Map();
-  for (const r of counted) (senseCounts.get(r.lemma) ?? senseCounts.set(r.lemma, {}).get(r.lemma))[r.sense] = r.n;
+  for (const r of await loadSentenceCounts(db)) {
+    if (r.status !== "active" || r.sense === null) continue;
+    const m = senseCounts.get(r.lemma) ?? senseCounts.set(r.lemma, {}).get(r.lemma);
+    m[r.sense] = (m[r.sense] ?? 0) + r.n;
+  }
+  const seenBy = await seenForMany(db, words.map((w) => w.lemma)); // (one query, not one per word)
   const out = [];
   for (const w of words) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
-    const { seen } = await seenFor(db, w.lemma);
+    const { seen } = seenBy.get(w.lemma);
     out.push({ lemma: w.lemma, english: w.english, deck: w.deck, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
       base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
   }

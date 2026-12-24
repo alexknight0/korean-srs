@@ -944,7 +944,7 @@ function deleteLines(info) {
   return out;
 }
 
-/** Filter and search state of the Words page: kept while the page redraws (the 4 s poll, the cached copy, an action). */
+/** Filter and search state of the Words page: kept while the page redraws (the poll, the cached copy, an action). */
 const WORDS_UI = { segment: null, q: "", open: new Set(), last: null };
 const CARD_SHORT = ["", "Lrn", "Rev", "Rel"];
 
@@ -986,6 +986,9 @@ function donutSvg(arcs, total, selected, onPick) {
   return svg("svg", { id: "words-donut", viewBox: "0 0 100 100", class: "words-donut", role: "img", "aria-label": `${total} learning words by group` }, kids);
 }
 
+/** The Words page refreshes this often while a run is running and the page is visible (each refresh reads D1: the free plan's daily read budget). */
+const WORDS_POLL_MS = 10_000;
+let wordsRunning = false; // the last Words answer said a run is running
 let wordsTimer = 0; // the auto refresh of the Words page while a run is running (one at a time)
 
 /** The Words page: every word the vocab API has as learning, in groups (GET /words). The last answer is kept for offline use. */
@@ -1197,7 +1200,8 @@ async function renderWords() {
   }
   api.setPref("words", JSON.stringify(d));
   if (route() === "words") draw(d, null);
-  if (d.sync?.running && route() === "words" && !document.hidden) wordsTimer = setTimeout(() => { if (route() === "words" && !document.hidden) renderWords(); }, 4000);
+  wordsRunning = !!d.sync?.running;
+  if (d.sync?.running && route() === "words" && !document.hidden) wordsTimer = setTimeout(() => { if (route() === "words" && !document.hidden) renderWords(); }, WORDS_POLL_MS);
 }
 
 // ------------------------------------------------------------------ stats
@@ -1645,7 +1649,10 @@ $("gate-retry").addEventListener("click", () => location.reload());
 
 // Answers waiting to sync go out when the connection returns, when the page is shown again, and every 20 s.
 window.addEventListener("online", () => { if (user) syncNow().then((ok) => ok && !R.card && onRefresh()); });
-document.addEventListener("visibilitychange", () => { if (user && document.visibilityState === "visible") syncNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (user && document.visibilityState === "visible") syncNow();
+  if (user && document.visibilityState === "visible" && route() === "words" && wordsRunning) renderWords(); // (the poll stopped while hidden)
+});
 setInterval(() => { if (user && off.pendingCount()) syncNow(); }, 20_000);
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});

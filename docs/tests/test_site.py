@@ -824,13 +824,15 @@ def test_words_page(browser, base, info, admin, errors):
     page.goto(base + "#words")
     page.wait_for_selector("#words-run")
     first = calls["get"]
-    page.wait_for_timeout(4800)
+    page.wait_for_timeout(5000)
+    check(calls["get"] == first, f"the Words page does not poll /words faster than every 10 s ({first} -> {calls['get']} after 5 s)")
+    page.wait_for_timeout(6000)
     check(calls["get"] > first, f"the Words page re-fetches /words while a run is running ({first} -> {calls['get']})")
     mode["running"] = False
-    page.wait_for_timeout(4800)
+    page.wait_for_timeout(10800)
     check("Done" in page.inner_text("#words-run-state") and page.is_enabled("#words-run-now"), "when the run finishes the panel says Done and Run now is enabled")
     settled = calls["get"]
-    page.wait_for_timeout(4800)
+    page.wait_for_timeout(10800)
     check(calls["get"] == settled, "polling stops when no run is running")
     mode["status"] = 503
     page.click("#words-run-now")
@@ -845,7 +847,7 @@ def test_words_page(browser, base, info, admin, errors):
     page.evaluate("location.hash = '#home'")
     page.wait_for_timeout(600)
     n = calls["get"]
-    page.wait_for_timeout(4800)
+    page.wait_for_timeout(10800)
     check(calls["get"] == n, "polling stops when leaving the Words page")
     mode["old"] = True
     page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")

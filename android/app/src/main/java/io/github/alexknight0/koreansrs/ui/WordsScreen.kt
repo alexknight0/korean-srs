@@ -1,6 +1,9 @@
 package io.github.alexknight0.koreansrs.ui
 
 import androidx.compose.foundation.clickable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -165,6 +168,9 @@ fun shortWhere(w: WordRow, now: Long): String {
     return w.queuePosition?.let { "#$it" } ?: ""
 }
 
+/** How often the Words screen refreshes while a run is running. */
+private const val WORDS_POLL_MS = 10_000L
+
 @Composable
 private fun WordsBody(c: Controller, p: WordsPage) {
     val dark = isSystemInDarkTheme()
@@ -172,9 +178,13 @@ private fun WordsBody(c: Controller, p: WordsPage) {
     val searching = c.wordsQuery.isNotBlank()
     val rows = filterRows(p, c.wordsSegment, c.wordsQuery)
     val listState = rememberLazyListState()
-    // Auto refresh while a run is running; this screen leaves the composition when the user goes elsewhere, which stops it.
+    // Auto refresh while a run is running and the app is in the foreground (each refresh reads D1: the free plan's daily read budget);
+    // this screen leaves the composition when the user goes elsewhere, which stops it.
     val running = p.sync?.running == true
-    LaunchedEffect(running) { while (running) { delay(4000); c.loadWords() } }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(running, lifecycleOwner) {
+        if (running) lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(WORDS_POLL_MS); c.loadWords() } }
+    }
     val jump = c.wordsJump
     LaunchedEffect(jump, rows.size) {
         if (jump == null) return@LaunchedEffect

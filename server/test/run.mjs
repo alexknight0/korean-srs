@@ -1424,6 +1424,109 @@ async function main() {
 
   check("every delete call went to the fake vocab API", DL.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 
+  // ---------- read budget: per-isolate copies checked against version rows (migration 0008, src/cache.js, src/reads.js) ----------
+  // Instance RB counts the D1 rows each request reads (D1_STATS, header x-d1-rows-read). A copy must serve the same answers as a
+  // fresh read and be dropped on every way the data changes, including a write by another isolate (here: wrangler d1 execute).
+  {
+  const RB = await startInstance("RB", "on", ["D1_STATS:1"]);
+  const rv0 = RB.vocab;
+  const sqlRB = (sql) => execFileSync("npx", ["wrangler", "d1", "execute", "korean-srs", "--local", "--persist-to", join(STATE_ROOT, "RB"), "--command", sql], { cwd: root, stdio: "pipe" });
+  const readOf = (res) => Number(res.headers.get("x-d1-rows-read"));
+  const rbs = (id, lemma, lemmas) => ({ id, lemma, ko: `${id} 문장`, en: `${id} sentence`, lemmas: lemmas ?? [lemma, "나"], voice: "Leda" });
+  for (const w of ["나", "먹다"]) rv0.set(w, "known");
+  for (const w of ["읽기", "쓰기", "듣기"]) rv0.set(w, "learning");
+  await RB.call("POST", "/admin/vocab-refresh");
+  await RB.call("POST", "/admin/words", { body: { words: ["읽기", "쓰기", "듣기"].map((lemma) => ({ lemma, english: `${lemma} en` })) } });
+  await RB.call("POST", "/admin/sentences", { body: { sentences: [["읽기", "rd"], ["쓰기", "wr"]].flatMap(([l, k]) => [1, 2, 3].map((n) => rbs(`${k}${n}`, l))) } });
+  for (const k of ["rd", "wr"]) for (const n of [1, 2, 3]) await RB.call("PUT", `/admin/audio/${k}${n}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+  const rbWords = async () => (await RB.call("GET", "/words")).data;
+  const rbRow = (wp, lemma) => [...wp.studying, ...wp.next, ...wp.waiting, ...wp.problems].find((x) => x.lemma === lemma);
+  const rbSnap = async () => (await RB.call("GET", "/admin/vocab-snapshot")).data;
+  await RB.call("GET", "/sync/batch"); await RB.call("GET", "/words"); await RB.call("GET", "/admin/vocab-snapshot"); await RB.call("GET", "/stats");
+  let w1 = await RB.call("GET", "/words"), b1 = await RB.call("GET", "/sync/batch"), s1 = await RB.call("GET", "/admin/vocab-snapshot"), t1r = await RB.call("GET", "/stats");
+  check("reads: a repeated GET /words, /sync/batch, /admin/vocab-snapshot, /stats reads a handful of rows (copies held)",
+    readOf(w1) < 60 && readOf(b1) < 60 && readOf(s1) < 15 && readOf(t1r) < 80, JSON.stringify([readOf(w1), readOf(b1), readOf(s1), readOf(t1r)]));
+  check("reads: the same answer comes from the held copy", JSON.stringify({ ...(await RB.call("GET", "/words")).data, now: 0 }) === JSON.stringify({ ...w1.data, now: 0 }));
+
+  // vocab_cache changed by another writer (a direct SQL write, as another isolate or a script would)
+  sqlRB("UPDATE vocab_cache SET status = 'known' WHERE lemma = '쓰기'");
+  let sn = await rbSnap(), wp = await rbWords();
+  check("invalidates: a vocab_cache row changed by SQL outside the Worker shows in the snapshot and on the Words page",
+    sn.known.includes("쓰기") && !sn.learning.includes("쓰기") && wp.counts.learning_in_vocab === 2 && rbRow(wp, "쓰기")?.vocab_status !== "learning", JSON.stringify(sn));
+  sqlRB("UPDATE vocab_cache SET status = 'learning' WHERE lemma = '쓰기'");
+  check("invalidates: and changed back", (await rbSnap()).learning.includes("쓰기") && (await rbWords()).counts.learning_in_vocab === 3);
+  // POST /words/:lemma/state
+  r = await RB.call("POST", `/words/${enc("듣기")}/state`, { body: { status: "known" } });
+  sn = await rbSnap();
+  check("invalidates: POST /words/:lemma/state", r.status === 200 && sn.known.includes("듣기") && !sn.learning.includes("듣기") && (await rbWords()).counts.learning_in_vocab === 2, JSON.stringify(r.data));
+  await RB.call("POST", `/words/${enc("듣기")}/state`, { body: { status: "learning" } });
+  check("invalidates: POST /words/:lemma/state back to learning", (await rbSnap()).learning.includes("듣기"));
+  // the refresh from the vocab API
+  rv0.set("새말", "learning"); rv0.set("먹다", "learning");
+  await RB.call("POST", "/admin/vocab-refresh");
+  sn = await rbSnap();
+  check("invalidates: a refresh that brings a new word and a changed status", sn.learning.includes("새말") && sn.learning.includes("먹다") && !sn.known.includes("먹다"), JSON.stringify(sn));
+  rv0.set("새말", "unknown"); rv0.set("먹다", "known");
+  await RB.call("POST", "/admin/vocab-refresh");
+  sn = await rbSnap();
+  check("invalidates: a refresh that removes a word and changes one back", !sn.learning.includes("새말") && sn.known.includes("먹다"));
+  // variants (rows of vocab_cache with via 'variant' leave through the refresh's DELETE)
+  rv0.setVariant("읽기", "v1", "to read", "learning");
+  await RB.call("POST", "/admin/vocab-refresh");
+  check("invalidates: a variant in the list is a vocab row (reaches the Words page as learning)", (await rbWords()).counts.learning_in_vocab === 4);
+  rv0.variants.delete("읽기#v1"); rv0.ver++;
+  await RB.call("POST", "/admin/vocab-refresh");
+  check("invalidates: a variant removed from the list leaves the cache", (await rbWords()).counts.learning_in_vocab === 3);
+  // sentences: a sentence with audio, one marked bad, one deleted by SQL
+  wp = await rbWords();
+  const sentOf = (lemma) => rbRow(wp, lemma)?.sentences;
+  const pool0 = (await RB.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "듣기");
+  check("sentences: before: 듣기 has none", pool0.valid === 0 && sentOf("듣기").with_audio === 0, JSON.stringify(sentOf("듣기")));
+  await RB.call("POST", "/admin/sentences", { body: { sentences: [rbs("dg1", "듣기"), rbs("dg2", "듣기", ["듣기", "나"])] } });
+  wp = await rbWords();
+  check("invalidates: a new sentence without audio is counted, not served", sentOf("듣기").without_audio === 2 && sentOf("듣기").servable === 0, JSON.stringify(sentOf("듣기")));
+  await RB.call("PUT", "/admin/audio/dg1", { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+  wp = await rbWords();
+  const pool1 = (await RB.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "듣기");
+  check("invalidates: audio uploaded makes it servable (Words page, pool and the batch)", sentOf("듣기").servable === 1 && pool1.valid === 1, JSON.stringify([sentOf("듣기"), pool1]));
+  r = await RB.call("POST", "/sentences/dg1/bad");
+  wp = await rbWords();
+  check("invalidates: a sentence marked bad", r.status === 200 && sentOf("듣기").servable === 0 && sentOf("듣기").bad === 1, JSON.stringify(sentOf("듣기")));
+  sqlRB("DELETE FROM sentences WHERE id = 'dg2'");
+  wp = await rbWords();
+  check("invalidates: a sentence deleted by SQL outside the Worker", sentOf("듣기").without_audio === 0, JSON.stringify(sentOf("듣기")));
+  // sense counts per sense (pool) from one cached grouped read
+  await RB.call("POST", "/admin/sentences", { body: { sentences: [{ ...rbs("rs1", "읽기"), sense: "to read" }, { ...rbs("rs2", "읽기"), sense: "to read" }, { ...rbs("rs3", "읽기"), sense: "to study" }] } });
+  const poolS = (await RB.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "읽기");
+  check("invalidates: per-sense counts in the pool follow a new sentence", poolS.sense_counts["to read"] === 2 && poolS.sense_counts["to study"] === 1, JSON.stringify(poolS.sense_counts));
+  // words and cards: suspend, move to front, a review, a new word, a delete
+  r = await RB.call("POST", `/words/${enc("읽기")}/suspend`);
+  wp = await rbWords();
+  check("invalidates: suspend (Words page, batch, pool)", rbRow(wp, "읽기").state === "suspended" && !(await RB.call("GET", "/admin/pool")).data.words.some((x) => x.lemma === "읽기")
+    && !(await RB.call("GET", "/sync/batch")).data.cards.some((c) => c.lemma === "읽기"));
+  await RB.call("POST", `/words/${enc("읽기")}/unsuspend`);
+  r = await RB.call("POST", `/words/${enc("쓰기")}/front`);
+  const first = (await RB.call("GET", "/sync/batch")).data.cards[0];
+  check("invalidates: move to front puts that word first in the batch", r.status === 200 && first.lemma === "쓰기", JSON.stringify(first?.lemma));
+  r = await RB.call("POST", "/sync/reviews", { body: { events: [rev("쓰기:spelling", Date.now() - 1000)] } });
+  wp = await rbWords();
+  check("invalidates: a review changes the card shown on the Words page and the stats", r.status === 200 && rbRow(wp, "쓰기").cards.find((c) => c.kind === "spelling").reps === 1
+    && (await RB.call("GET", "/stats")).data.reviews_per_day.reduce((n, d) => n + d.reviews, 0) === 1);
+  await RB.call("POST", "/admin/words", { body: { words: [{ lemma: "새말", english: "new word" }] } });
+  rv0.set("새말", "learning"); await RB.call("POST", "/admin/vocab-refresh");
+  check("invalidates: a word added shows in the pool and on the Words page", (await RB.call("GET", "/admin/pool")).data.words.some((x) => x.lemma === "새말") && !!rbRow(await rbWords(), "새말"));
+  r = await RB.call("DELETE", `/words/${enc("새말")}`);
+  check("invalidates: a delete removes the word from every copy (and still reports its counts)", r.status === 200 && r.data.removed.words === 1 && r.data.removed.cards === 2
+    && !(await RB.call("GET", "/admin/pool")).data.words.some((x) => x.lemma === "새말") && !(await rbSnap()).learning.includes("새말") && !rbRow(await rbWords(), "새말")?.in_malmun);
+  // a word's cards in queue order do not depend on the copy: compare with the order SQLite gives
+  const sqlOrder = JSON.parse(execFileSync("npx", ["wrangler", "d1", "execute", "korean-srs", "--local", "--persist-to", join(STATE_ROOT, "RB"), "--json", "--command",
+    "SELECT c.id FROM cards c JOIN words w ON w.lemma = c.lemma WHERE w.state != 'suspended' ORDER BY w.priority DESC, w.created_at, w.lemma"], { cwd: root, stdio: "pipe" }).toString())[0].results.map((x) => x.id);
+  const served = (await RB.call("GET", "/sync/batch?limit=200")).data.cards.map((c) => c.id);
+  const pos = (id) => sqlOrder.indexOf(id);
+  check("order: the batch's new cards keep the order of the SQL join (priority, creation, lemma)", served.filter((id) => pos(id) >= 0).every((id, i, a) => i === 0 || pos(a[i - 1]) < pos(id)), JSON.stringify([served, sqlOrder]));
+
+  }
+
   // ---------- real vocab API is never contacted ----------
   check("every vocab call in the test went to the fake", A.vocab.calls.length > 0 && A.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && B.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && C.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && SV.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`) && DL.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
 }
