@@ -76,6 +76,8 @@ export async function purgeLocal(env, lemma, now = Date.now()) {
     db.prepare(`DELETE FROM sentence_seen WHERE lemma ${inList}`).bind(list),
     db.prepare(`DELETE FROM sentences WHERE lemma ${inList}`).bind(list),
     db.prepare(`DELETE FROM sync_words WHERE lemma ${inList}`).bind(list),
+    db.prepare(`DELETE FROM word_evidence WHERE lemma ${inList}`).bind(list),
+    db.prepare(`DELETE FROM evidence WHERE lemma ${inList}`).bind(list),
     db.prepare(`DELETE FROM status_outbox WHERE lemma ${inList}`).bind(list),
     db.prepare(`DELETE FROM words WHERE lemma ${inList}`).bind(list),
     db.prepare(`DELETE FROM vocab_cache WHERE lemma ${inList}`).bind(list),

@@ -1,10 +1,15 @@
 // FSRS scheduling by replaying a card's review log with ts-fsrs. The log (reviews table) is the
-// truth; a card's cached state is always `replay(events)`. Only Again (1) and Good (3) exist.
+// truth; a card's cached state is always `replay(events)`. The pressed rating is Again (1) or Good (3); `eff` (blame, src/blame.js)
+// can make an Again a Hard (2), and replay follows `eff ?? rating`.
 
 import { createEmptyCard, fsrs, generatorParameters } from "ts-fsrs";
 
 export const AGAIN = 1;
+export const HARD = 2;
 export const GOOD = 3;
+const valid = (r) => r === AGAIN || r === HARD || r === GOOD;
+/** The rating the scheduler uses for an event row. */
+export const effRating = (e) => e.eff ?? e.rating;
 
 export function scheduler(settings) {
   return fsrs(generatorParameters({
@@ -54,8 +59,9 @@ export function replay(events, settings, cardEpoch = 0) {
   const live = [];
   for (const e of sorted) {
     if (e.kind === "undo" || cancelled.has(e.id)) continue;
-    if (e.rating !== AGAIN && e.rating !== GOOD) continue;
-    card = f.repeat(card, new Date(e.at))[e.rating].card;
+    const rating = effRating(e);
+    if (!valid(rating)) continue;
+    card = f.repeat(card, new Date(e.at))[rating].card;
     if (first === null && e.kind === "review") first = e.at;
     live.push(e);
   }
@@ -76,14 +82,14 @@ export function replay(events, settings, cardEpoch = 0) {
   };
 }
 
-/** What the card would become after Good and after Again, for the client's buttons and offline play. */
+/** What the card would become after Good, Hard and Again, for the client's buttons and offline play. */
 export function preview(cardRow, now, settings) {
   const f = scheduler(settings);
   const card = cardRow.fsrs_json ? cardFromJson(cardRow.fsrs_json) : createEmptyCard(new Date(now));
   const r = f.repeat(card, new Date(now));
   // `in` is the wait in ms from `now`: clients label buttons with it, so "10m" does not drift to "9m" while the card is on screen.
   const one = (g) => ({ due: r[g].card.due.getTime(), state: r[g].card.state, stability: r[g].card.stability, in: r[g].card.due.getTime() - now });
-  return { good: one(GOOD), again: one(AGAIN) };
+  return { good: one(GOOD), hard: one(HARD), again: one(AGAIN) };
 }
 
 export const YOUNG_DAYS = 21;
@@ -99,10 +105,11 @@ export function replayTimeline(events, settings) {
   const out = [];
   for (const e of sorted) {
     if (e.kind === "undo" || cancelled.has(e.id)) continue;
-    if (e.rating !== AGAIN && e.rating !== GOOD) continue;
+    const rating = effRating(e);
+    if (!valid(rating)) continue;
     const type = card.state === 3 ? "relearning" : card.state === 2 ? (card.scheduled_days < YOUNG_DAYS ? "young" : "mature") : "learning";
     out.push({ id: e.id, card_id: e.card_id, kind: e.kind, rating: e.rating, at: e.at, ms: e.ms ?? null, type });
-    card = f.next(card, new Date(e.at), e.rating).card;
+    card = f.next(card, new Date(e.at), rating).card;
   }
   return out;
 }

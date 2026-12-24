@@ -9,6 +9,7 @@ import { stateOf } from "../src/vocab.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
+import { blameShares, decideAnswer, demotionWhy, estimateOf, priorFor } from "../src/blame.js";
 
 const S = DEFAULTS;
 const ev = (id, at, rating = 3, extra = {}) => ({ id, at, rating, kind: "review", received_at: at, ...extra });
@@ -548,4 +549,64 @@ test("d1ResetAt: the next 00:00 UTC", () => {
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 26, 5, 30)), Date.UTC(2026, 11, 27));
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 31, 23, 59, 59)), Date.UTC(2027, 0, 1));
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 27)), Date.UTC(2026, 11, 28));
+});
+
+// ---------- blame (src/blame.js) ----------
+
+test("Hard (eff 2) is replayed as a Hard: no lapse, shorter step than Good; eff null follows the pressed rating", () => {
+  const good = replay([ev("a", T0), ev("b", T0 + 11 * MIN), ev("c", T0 + 2 * DAY)], S);
+  const hard = replay([ev("a", T0), ev("b", T0 + 11 * MIN), ev("c", T0 + 2 * DAY, 1, { eff: 2 })], S);
+  const again = replay([ev("a", T0), ev("b", T0 + 11 * MIN), ev("c", T0 + 2 * DAY, 1)], S);
+  assert.equal(hard.lapses, 0);
+  assert.equal(again.lapses, 1);
+  assert.ok(hard.stability < good.stability && hard.stability > again.stability);
+  assert.equal(replay([ev("a", T0, 1, { eff: null })], S).fsrs_json, replay([ev("a", T0, 1)], S).fsrs_json);
+  const tl = replayTimeline([ev("a", T0), ev("b", T0 + 11 * MIN), ev("c", T0 + 2 * DAY, 1, { eff: 2 }), ev("d", T0 + 3 * DAY)], S);
+  assert.deepEqual(tl.map((x) => x.rating), [3, 3, 1, 3]); // stats keep the pressed button
+  assert.equal(tl[3].type, replayTimeline([ev("a", T0), ev("b", T0 + 11 * MIN), ev("c", T0 + 2 * DAY, 2), ev("d", T0 + 3 * DAY)], S)[3].type);
+  assert.ok(preview({ fsrs_json: null }, T0, S).hard.due > preview({ fsrs_json: null }, T0, S).again.due);
+});
+
+test("blame priors by where known came from", () => {
+  assert.equal(priorFor({ status: "known", via: "explicit" }, S), 0.97);
+  assert.equal(priorFor({ status: "known", via: "guess" }, S), 0.85);
+  assert.equal(priorFor({ status: "known", via: "reviews" }, S), 0.85);
+  assert.equal(priorFor({ status: "learning", via: "explicit" }, S), 0.5);
+  assert.equal(priorFor(undefined, S), 0.5);
+  assert.ok(Math.abs(estimateOf(0.85, 0, 0, S) - 0.85) < 1e-9);
+  assert.ok(estimateOf(0.85, 5, 0, S) > 0.85 && estimateOf(0.85, 0, 2, S) < 0.65);
+});
+
+test("blame shares: Bayes marginal of each word being the unknown one", () => {
+  const q = blameShares([0.5, 0.97, 0.85, 0.85]);
+  assert.ok(Math.abs(q[0] - 0.5 / (1 - 0.5 * 0.97 * 0.85 * 0.85)) < 1e-9);
+  assert.ok(q[0] > 0.6 && q[2] > 0.2 && q[1] < 0.05);
+  assert.ok(blameShares([1, 1]).every((x) => x <= 1)); // (1 - prod) clamped, no divide by zero
+});
+
+test("decideAnswer: Good, untapped Again by share, taps, marks", () => {
+  const lemmas = ["T", "a", "b"], target = "T";
+  const base = { lemmas, target, settings: S };
+  assert.deepEqual(decideAnswer({ ...base, rating: 3, ps: [0.9, 0.9, 0.9] }), { eff: 3, blame: [], tapKind: null });
+  let d = decideAnswer({ ...base, rating: 1, ps: [0.5, 0.97, 0.85] });
+  assert.equal(d.eff, 1); // target share >= 0.6
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.5] });
+  assert.equal(d.eff, 2);
+  assert.equal(d.blame.find((b) => b.lemma === "b").outcome, "blamed");
+  assert.ok(d.blame.find((b) => b.lemma === "b").share > 0.8);
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], tap: { kind: "word", lemma: "a" } });
+  assert.deepEqual([d.eff, d.blame], [2, [{ lemma: "a", share: 1, outcome: "tapped" }]]);
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], tap: { kind: "target" } });
+  assert.deepEqual([d.eff, d.blame.map((b) => b.lemma)], [1, ["T"]]);
+  d = decideAnswer({ ...base, rating: 1, ps: [0.5, 0.97, 0.85], tap: { kind: "speed" } });
+  assert.deepEqual([d.eff, d.blame], [2, []]); // speed/grammar: target Hard, nobody blamed, whatever the shares say
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], marked: ["b"] });
+  assert.deepEqual([d.eff, d.blame], [2, [{ lemma: "b", share: 1, outcome: "marked" }]]);
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], marked: ["T"] });
+  assert.equal(d.eff, 1); // the user re-marked the target itself
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], marked: ["b"], tap: { kind: "target" } });
+  assert.deepEqual([d.eff, d.blame.map((b) => b.lemma).sort()], [1, ["T", "b"]]);
+  d = decideAnswer({ ...base, rating: 1, ps: [0.9, 0.97, 0.85], tap: { kind: "word", lemma: "zz" } }); // a word not in the sentence is no tap
+  assert.equal(d.tapKind, null);
+  assert.match(demotionWhy(3, ["먹었는데 …", "그래서 …"], 0.58), /^Missed in 3 sentences: “먹었는데 …”, “그래서 …” \(now 58% sure/);
 });
