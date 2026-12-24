@@ -14,10 +14,13 @@ export function apiBase() {
 
 /** kind: network | unauthorized | forbidden | notfound | bad | server */
 export class ApiError extends Error {
-  constructor(kind, status, message) {
+  constructor(kind, status, message, extra = {}) {
     super(message);
     this.kind = kind;
     this.status = status;
+    /** A short code the Worker adds to some failures (d1_limit: Cloudflare's daily database limit) and, for that one, when it resets (ms). */
+    this.code = extra.code ?? null;
+    this.resetsAt = extra.resets_at ?? null;
   }
 }
 
@@ -44,8 +47,9 @@ export async function request(path, { method = "GET", body, raw = false, signal 
     if (res.status === 401 && attempt === 0) continue; // once more with a fresh token
     if (!res.ok) {
       let message = `The server answered ${res.status}.`;
-      try { message = (await res.json()).error || message; } catch {}
-      throw new ApiError(KINDS[res.status] || "server", res.status, message);
+      let extra = {};
+      try { const body = await res.json(); message = body.error || message; extra = { code: typeof body.code === "string" ? body.code : null, resets_at: Number.isFinite(body.resets_at) ? body.resets_at : null }; } catch {}
+      throw new ApiError(KINDS[res.status] || "server", res.status, message, extra);
     }
     return raw ? res : await res.json();
   }

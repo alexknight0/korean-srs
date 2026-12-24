@@ -8,6 +8,8 @@ export const STAGES = ["queued", "sentences", "audio", "uploading", "done", "fai
 export const KEEP_RUNS = 20;
 /** A running run with no update for this long counts as not running (a crashed job must not block Run now). */
 export const STALE_MS = 20 * 60_000;
+/** What the Words page says about a run that stopped reporting (same sentence the tools use for it, tools/failures.mjs). */
+export const STALE_REASON = "Run stopped reporting (no progress for 20 min)";
 const STATES = ["running", "done", "failed"];
 const SOURCES = ["cloud", "mac"];
 
@@ -22,7 +24,7 @@ export function runView(row, now) {
     id: row.id, source: row.source, state: stale ? "failed" : row.state,
     started_at: row.started_at, updated_at: row.updated_at, finished_at: stale ? row.updated_at : row.finished_at,
     planned: row.planned, done: row.done, run_url: row.run_url,
-    error: stale ? "no progress for 20 minutes" : row.error,
+    error: stale ? STALE_REASON : row.error,
   };
 }
 
@@ -67,9 +69,10 @@ export async function patchRun(db, id, body, now = Date.now()) {
   for (const k of ["planned", "done"]) if (body[k] !== undefined && !int(body[k])) throw new HttpError(400, `${k} must be a whole number`);
   if (body.error !== undefined && body.error !== null && typeof body.error !== "string") throw new HttpError(400, "error must be text");
   const finished = body.state === "done" || body.state === "failed";
+  // `if_running`: only a run still "running" changes (the workflow's failure step must not replace the reason a finished run already has).
   await db.prepare(`UPDATE sync_runs SET updated_at = ?2, state = COALESCE(?3, state), planned = COALESCE(?4, planned), done = COALESCE(?5, done),
-      error = COALESCE(?6, error), finished_at = CASE WHEN ?7 THEN ?2 ELSE finished_at END WHERE id = ?1`)
-    .bind(id, now, body.state ?? null, body.planned ?? null, body.done ?? null, text(body.error, 200), finished ? 1 : 0).run();
+      error = COALESCE(?6, error), finished_at = CASE WHEN ?7 THEN ?2 ELSE finished_at END WHERE id = ?1 AND (?8 = 0 OR state = 'running')`)
+    .bind(id, now, body.state ?? null, body.planned ?? null, body.done ?? null, text(body.error, 200), finished ? 1 : 0, body.if_running === true ? 1 : 0).run();
   return { id, ok: true };
 }
 

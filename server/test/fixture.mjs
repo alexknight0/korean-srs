@@ -149,7 +149,9 @@ execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "korean-srs", "--l
 const port = await freePort();
 const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state,
   "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", "VOCAB_API_TOKEN:fake-vocab-token",
-  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch", ...geminiVars],
+  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch", ...geminiVars,
+  // FIXTURE_D1_FAIL=1: the Worker obeys the test-only header x-d1-fail (see src/d1stats.js); failproxy.mjs sets it for screenshots of the D1 limit.
+  ...(process.env.FIXTURE_D1_FAIL === "1" ? ["--var", "D1_STATS:1"] : [])],
 { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));

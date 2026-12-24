@@ -1038,6 +1038,37 @@ async function main() {
   cw = await wpC();
   check("sync: a failed run keeps its error, has finished_at and is no longer running", r.status === 200 && cw.sync.running === false && cw.sync.run.state === "failed"
     && cw.sync.run.error === "Error 429" && cw.sync.run.finished_at > 0, JSON.stringify(cw.sync));
+  // ---- failure reasons (plan: Cloudflare limits are named, not "server error"): x-d1-fail injects D1 errors into one request ----
+  {
+    const nextMidnightUtc = (() => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1); })();
+    const lim = { "x-d1-fail": "limit" };
+    r = await C.call("GET", "/words", { token: cdev.token, headers: lim });
+    check("d1 limit: GET /words answers 503 with code d1_limit, a plain message and the reset time (next 00:00 UTC)",
+      r.status === 503 && r.data.code === "d1_limit" && /daily database limit/.test(r.data.error) && r.data.resets_at === nextMidnightUtc && !/D1_ERROR|row limit/.test(JSON.stringify(r.data)), JSON.stringify([r.status, r.data]));
+    r = await C.call("GET", "/words", { token: firebaseToken(), headers: lim });
+    check("d1 limit: the website sign-in gets the same 503", r.status === 503 && r.data.code === "d1_limit", JSON.stringify([r.status, r.data]));
+    r = await C.call("POST", "/admin/sync/runs", { body: { source: "cloud" }, headers: lim });
+    check("d1 limit: an admin progress write answers 503 d1_limit (the tools report 'Cloudflare database daily limit reached')", r.status === 503 && r.data.code === "d1_limit", JSON.stringify([r.status, r.data]));
+    r = await C.call("GET", "/sync/batch", { token: cdev.token, headers: lim });
+    check("d1 limit: any other route too (study batch)", r.status === 503 && r.data.code === "d1_limit", JSON.stringify([r.status, r.data]));
+    r = await C.call("GET", "/words", { token: cdev.token, headers: { "x-d1-fail": "other" } });
+    check("an ordinary D1 error stays a 500 'server error' without a code", r.status === 500 && r.data.error === "server error" && r.data.code === undefined, JSON.stringify([r.status, r.data]));
+    r = await C.call("GET", "/health", { token: null, headers: lim });
+    check("d1 limit: /health still answers", r.status === 200, String(r.status));
+    // a failure step that cannot say why only closes a run that is still running (if_running); a reason replaces the error
+    const rr = (await syncRun(C, { source: "cloud", run_url: "https://github.com/alexknight0/korean-srs/actions/runs/9" })).data.id;
+    await C.call("POST", `/admin/sync/runs/${rr}`, { body: { state: "failed", error: "GitHub run failed or was cancelled: see log", if_running: true } });
+    cw = await wpC();
+    check("failure step: closes a running run as failed with the reason and keeps the Log link", cw.sync.run.id === rr && cw.sync.run.state === "failed" && cw.sync.run.error === "GitHub run failed or was cancelled: see log" && cw.sync.run.run_url.endsWith("/runs/9") && cw.sync.running === false, JSON.stringify(cw.sync));
+    await C.call("POST", `/admin/sync/runs/${rr}`, { body: { state: "failed", error: "Gemini's free daily limit reached, resumes tomorrow" } });
+    await C.call("POST", `/admin/sync/runs/${rr}`, { body: { state: "failed", error: "GitHub run failed or was cancelled: see log", if_running: true } });
+    cw = await wpC();
+    check("failure step: if_running never replaces the reason of a run that already finished", cw.sync.run.error === "Gemini's free daily limit reached, resumes tomorrow", JSON.stringify(cw.sync.run));
+    // a run that stopped reporting
+    await C.call("POST", `/admin/sync/words`, { body: { run_id: rr, words: [{ lemma: "삽날", stage: "failed", reason: "Gemini busy, will retry" }] } });
+    cw = await wpC();
+    check("a word's failure reason is returned as sent (plain sentence, no vocabulary)", gen("삽날")?.reason === "Gemini busy, will retry", JSON.stringify(gen("삽날")));
+  }
   r = await C.call("POST", "/sync/run", { token: cdev.token });
   check("Run now ignores the 30 minute throttle once nothing is running", r.status === 200 && r.data.dispatched === true && gh.calls.length === 2, JSON.stringify([r.status, r.data, gh.calls.length]));
   gh.mode = "refuse";

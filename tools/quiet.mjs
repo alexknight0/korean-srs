@@ -18,5 +18,11 @@ export function errText(err) {
 /** The HTTP status carried by an error (or null), for progress reasons such as 'Gemini error 429'. */
 export const statusOf = (err) => err?.status ?? String(err?.message ?? '').match(/(?:->|HTTP|error)\s+(\d{3})\b/)?.[1] ?? null;
 
-/** Message for a failed Worker/vocab call: the body (which may name lemmas) only when not quiet. */
-export const httpError = (what, status, body) => new Error(isQuiet() ? `${what} -> ${status}` : `${what} -> ${status} ${String(body).slice(0, 200)}`);
+/** Message for a failed Worker/vocab call: the body (which may name lemmas) only when not quiet. The error also carries
+ *  `status` and, when the Worker's JSON body has a short `code` such as d1_limit, `code` (safe: never the free text). */
+export const httpError = (what, status, body) => {
+  const err = new Error(isQuiet() ? `${what} -> ${status}` : `${what} -> ${status} ${String(body).slice(0, 200)}`);
+  err.status = Number(status);
+  try { const c = JSON.parse(String(body))?.code; if (typeof c === 'string' && /^[a-z0-9_]{1,30}$/.test(c)) err.code = c; } catch { /* not JSON */ }
+  return err;
+};

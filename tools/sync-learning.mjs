@@ -17,6 +17,7 @@
 // in Malmun is not added back by a run whose snapshot is older than the delete (POST /admin/words takes snapshot_at).
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { openDict } from './dict.mjs';
@@ -24,9 +25,11 @@ import { variantWords, joinedEnglish, sensesFor, needsShares } from './senses.mj
 import { englishFor } from './gemini.mjs';
 import { workerToken, vocabToken } from './env.mjs';
 import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet.mjs';
-import { startRun, finishRun, currentRunId } from './progress.mjs';
+import { startRun, finishRun, currentRunId, stage as reportStage } from './progress.mjs';
+import { classify, classifiedError, tagSource, noteFailure, readFailure } from './failures.mjs';
 import { wordsBody, skippedNote } from './snapshot.mjs';
 
+const RETRY_MS = Number(process.env.MALMUN_RETRY_MS) || 3000; // (wait before trying a dropped connection again; the tests set it to 1)
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const VOCAB = process.env.VOCAB_API_URL || 'https://vocab-api.alexknight0.workers.dev';
 const { values: opt } = parseArgs({ options: { max: { type: 'string' }, 'dry-run': { type: 'boolean', default: false }, check: { type: 'boolean', default: false } } });
@@ -38,6 +41,9 @@ const backOff = !!process.env.GITHUB_ACTIONS;
 const needsSentences = (w) => w.status === 'learning' && w.unseen < PER_WORD && !(backOff && w.failed);
 const wants = (w) => needsSentences(w) || (w.status === 'learning' && needsShares(w) && !(backOff && w.failed)); // (a spread word without usage shares also needs a run: generate.mjs estimates them)
 const PER_WORD = 15;
+// The reason of a failure, for the Words page and the workflow's failure step. The workflow names the file (MALMUN_FAILURE_FILE);
+// otherwise it is a temp file that only this run and its child (generate.mjs) share.
+const FAILURE_FILE = process.env.MALMUN_FAILURE_FILE || path.join(os.tmpdir(), `malmun-failure-${process.pid}.json`);
 // A word in Malmun that was never checked for senses (the pool says senses null); variants and '#' keys have none.
 const needsUpgrade = (w) => w.senses === null && !w.base && !w.lemma.includes('#') && !w.lemma.includes(':');
 
@@ -45,11 +51,11 @@ async function call(url, tok, init = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${tok}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
-      if (!res.ok) throw httpError(`${init.method || 'GET'} ${new URL(url).pathname}`, res.status, await res.text());
+      if (!res.ok) throw tagSource(httpError(`${init.method || 'GET'} ${new URL(url).pathname}`, res.status, await res.text()), url.startsWith(VOCAB) ? 'vocab' : 'worker');
       return res.json();
     } catch (err) {
-      if (!err.cause || attempt >= 4) throw err; // (only dropped connections are retried)
-      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      if (!err.cause || attempt >= 4) throw tagSource(err, url.startsWith(VOCAB) ? 'vocab' : 'worker'); // (only dropped connections are retried)
+      await new Promise((r) => setTimeout(r, RETRY_MS * (attempt + 1)));
     }
   }
 }
@@ -92,7 +98,8 @@ info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, learning v
 // Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
 if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !needShares && !pool.words.some(needsUpgrade)) { info('no new words'); return; }
 
-if (!opt['dry-run']) await startRun({ planned: Math.min(todo.length + newVariants.length, max) + needSentences });
+if (!opt['dry-run']) { await startRun({ planned: Math.min(todo.length + newVariants.length, max) + needSentences }); noteFailure(FAILURE_FILE, { runId: currentRunId() }); }
+let softFailure = null; // a failure that did not stop the run (Gemini could not give a word its English): the run still ends as failed, with this reason
 let dict = null;
 const words = [];
 // Variants first: choosing a meaning to learn separately is an explicit act.
@@ -109,7 +116,12 @@ for (const lemma of todo) {
   let english = noteOf.get(lemma) || await dict.gloss(lemma);
   let via = noteOf.has(lemma) ? 'your note' : 'dictionary';
   if (!english) {
-    english = opt['dry-run'] ? '' : await englishFor(lemma).catch((e) => { sayErr(`  ${lemma}: Gemini ${e.message}`); if (isQuiet()) infoErr(`  Gemini ${errText(e)}`); return ''; });
+    english = opt['dry-run'] ? '' : await englishFor(lemma).catch((e) => {
+      sayErr(`  ${lemma}: Gemini ${e.message}`); if (isQuiet()) infoErr(`  Gemini ${errText(e)}`);
+      softFailure = classify(e);
+      reportStage(lemma, 'failed', null, null, softFailure.text);
+      return '';
+    });
     via = 'Gemini';
   }
   if (!english && !opt['dry-run']) { say(`  skip ${lemma}: no English`); continue; }
@@ -151,14 +163,19 @@ if (words.length) {
 info('making sentences for learning words that need them');
 const runId = currentRunId();
 execFileSync(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'generate.mjs'), '--all-learning', '--per-word', String(PER_WORD), ...(explicitMax ? ['--max-words', String(max)] : []), ...(backOff ? ['--skip-failed'] : [])],
-  { stdio: 'inherit', env: { ...process.env, ...(runId ? { MALMUN_RUN_ID: runId } : {}) } });
+  { stdio: 'inherit', env: { ...process.env, MALMUN_FAILURE_FILE: FAILURE_FILE, ...(runId ? { MALMUN_RUN_ID: runId } : {}) } });
+if (softFailure) throw classifiedError(softFailure.code);
 }
 
 try {
   await main();
   await finishRun('done');
 } catch (err) {
-  if (isQuiet()) infoErr(`sync-learning failed: ${errText(err)}`); else console.error(err);
-  await finishRun('failed', { error: errText(err) });
+  // The child (generate.mjs) leaves its own, better reason in the failure file; otherwise classify what was thrown here.
+  const f = err?.classified ? classify(err) : (readFailure(FAILURE_FILE)?.code ? readFailure(FAILURE_FILE) : classify(err));
+  noteFailure(FAILURE_FILE, { code: f.code, text: f.text });
+  if (isQuiet()) infoErr(`sync-learning failed: ${f.text} (${errText(err)})`); else { console.error(err); infoErr(`sync-learning failed: ${f.text}`); }
+  await finishRun('failed', { error: f.text });
   process.exitCode = 1;
 }
+if (!process.env.MALMUN_FAILURE_FILE) fs.rmSync(FAILURE_FILE, { force: true }); // (the workflow keeps its file for its failure step)

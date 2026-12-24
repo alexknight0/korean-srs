@@ -35,6 +35,9 @@ jobs:
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
       KOREAN_SRS_TOKEN: ${{ secrets.MALMUN_API_TOKEN }}
       VOCAB_API_TOKEN: ${{ secrets.VOCAB_API_TOKEN }}
+      # The tools leave the reason of a failure here (a fixed plain-English sentence, never vocabulary): the failure step below
+      # sends it to the Words page and the issue.
+      MALMUN_FAILURE_FILE: ${{ github.workspace }}/failure.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,9 +108,20 @@ jobs:
           if [ "$DRY_RUN" = true ]; then DRY="--dry-run"; fi
           node sync-learning.mjs --max "$MAX" $DRY 2>&1 | tee ../../sync.log
 
+      # A failed OR cancelled job (a cancel or the 45 minute timeout never reaches the tools' own report). Tells the Words page why
+      # and links this log; when Cloudflare's database limit stops the Worker taking it, the issue below is the record.
+      - name: Report failure to the Words page
+        id: failure
+        if: failure() || cancelled()
+        continue-on-error: true
+        working-directory: korean-srs/tools
+        run: node report-failure.mjs
+
       - name: Report failure in an issue
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/github-script@v7
+        env:
+          REASON: ${{ steps.failure.outputs.reason }}
         with:
           script: |
             const fs = require('fs');
@@ -115,7 +129,8 @@ jobs:
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             let tail = '(no log)';
             try { tail = fs.readFileSync('sync.log', 'utf8').trim().split('\n').slice(-30).join('\n'); } catch (e) {}
-            const body = `Run failed: ${runUrl}\n\n\`\`\`\n${tail}\n\`\`\``;
+            const reason = process.env.REASON || 'GitHub run failed or was cancelled: see log';
+            const body = `Run failed: ${runUrl}\n\nReason: ${reason}\n\n\`\`\`\n${tail}\n\`\`\``;
             try { await github.rest.issues.createLabel({ ...context.repo, name: label, color: 'd73a4a' }); } catch (e) {}
             const open = await github.rest.issues.listForRepo({ ...context.repo, labels: label, state: 'open' });
             if (open.data.length) await github.rest.issues.createComment({ ...context.repo, issue_number: open.data[0].number, body });

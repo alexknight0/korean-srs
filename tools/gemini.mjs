@@ -5,6 +5,7 @@ import { logUsage } from './usage.mjs';
 import { geminiKey } from './env.mjs';
 import { isQuiet, errText } from './quiet.mjs';
 import { normaliseShares } from './senses.mjs';
+import { tagSource } from './failures.mjs';
 
 export const MODEL = 'gemini-3.1-flash-lite';
 
@@ -92,7 +93,7 @@ async function withRetry(call) {
     try {
       return await call();
     } catch (err) {
-      if (attempt >= 4 || err?.status) throw err;
+      if (attempt >= 4 || err?.status) throw tagSource(err, 'gemini'); // (tagged so the Words page can say why: failures.mjs)
       console.error(`  Gemini ${isQuiet() ? errText(err) : err.cause?.code || err.message}, retrying`);
       await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
     }
@@ -151,7 +152,7 @@ export async function englishFor(lemma) {
   const res = await getClient().interactions.create({
     model: MODEL, input, store: false,
     response_format: { type: 'text', mime_type: 'application/json', schema: { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] } },
-  });
+  }).catch((err) => { throw tagSource(err, 'gemini'); });
   const u = res.usage || {};
   logUsage({ kind: 'gemini', model: MODEL, target: lemma, input_tokens: u.total_input_tokens ?? u.input_tokens ?? 0, output_tokens: u.total_output_tokens ?? u.output_tokens ?? 0 });
   return String(JSON.parse(res.output_text).english || '').trim();

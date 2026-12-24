@@ -7,16 +7,22 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { OUT_DIR, logUsage, noteCacheHit } from './usage.mjs';
 import { isQuiet, errText } from './quiet.mjs';
+import { tagSource } from './failures.mjs';
 
 export const DEFAULT_VOICE = 'Leda';
 const PROJECT = 'alex-tts-261208';
 const URL_ = 'https://texttospeech.googleapis.com/v1/text:synthesize';
+/** Waits between tries (a variable so the tests do not wait 15 s). */
+export const retry = { networkMs: 5000, statusMs: 15000 };
 export const CACHE_DIR = path.join(OUT_DIR, 'tts-cache');
 
 let token = null;
 function accessToken() {
   // On GitHub the workflow exports an access token (google-github-actions/auth); on the Mac gcloud's login is used.
-  if (!token) token = process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim() || execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim();
+  if (!token) {
+    try { token = process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim() || execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+    catch (err) { err.ttsAuth = true; throw tagSource(err, 'tts'); } // no login / gcloud missing: "Text-to-speech sign-in failed"
+  }
   return token;
 }
 
@@ -37,16 +43,17 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
   };
   for (let attempt = 0; ; attempt++) {
     let res;
+    const bearer = accessToken(); // (outside the try: a missing login is not a dropped connection)
     try {
       res = await fetch(URL_, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken()}`, 'x-goog-user-project': PROJECT, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${bearer}`, 'x-goog-user-project': PROJECT, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } catch (err) { // dropped connection (ECONNRESET): try again
-      if (attempt >= 9) throw err;
+      if (attempt >= 9) throw tagSource(err, 'tts');
       console.error(`  TTS ${isQuiet() ? errText(err) : err.cause?.code || err.message}, retrying in 5 s`);
-      await new Promise((r) => setTimeout(r, 5000));
+      await new Promise((r) => setTimeout(r, retry.networkMs));
       continue;
     }
     if (res.ok) {
@@ -58,11 +65,13 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
     }
     // 403 USER_PROJECT_DENIED comes and goes for a while after IAM changes, so retry it too.
     if (![403, 429, 500, 503].includes(res.status) || attempt >= 9) {
-      throw new Error(isQuiet() ? `TTS HTTP ${res.status}` : `TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      const err = new Error(isQuiet() ? `TTS HTTP ${res.status}` : `TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      err.status = res.status;
+      throw tagSource(err, 'tts');
     }
     console.error(`  TTS HTTP ${res.status}, retrying in 15 s`);
     if (res.status === 403) token = null;
-    await new Promise((r) => setTimeout(r, 15000));
+    await new Promise((r) => setTimeout(r, retry.statusMs));
   }
 }
 

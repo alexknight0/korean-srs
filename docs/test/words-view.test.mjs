@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { segmentOf, segmentCounts, normalize, matchWord, searchRank, flatList, filterRows, donutArcs, arcAt, whereText } from "../words-view.js";
+import { segmentOf, segmentCounts, normalize, matchWord, searchRank, flatList, filterRows, donutArcs, arcAt, whereText, resetText, wordsFailureNote } from "../words-view.js";
 
 const fx = JSON.parse(readFileSync(new URL("../../shared/words-segments.json", import.meta.url), "utf8"));
 const d = fx.data;
@@ -52,4 +52,23 @@ test("where it is text", () => {
   assert.equal(whereText(e, d.now, helpers), "New (cards not created) · S New, L New · queue position 3 · gen sentences");
   const s = flatList(d).find((x) => x.row.lemma === "학습중");
   assert.equal(whereText(s, d.now, helpers), "Learning · S Learning, L Review · due in 1 min");
+});
+
+test("resetText: today, tomorrow, later (viewer's time zone)", () => {
+  const now = new Date(2026, 11, 26, 9, 0).getTime();
+  assert.equal(resetText(new Date(2026, 11, 26, 10, 0).getTime(), now), "10:00 am");
+  assert.equal(resetText(new Date(2026, 11, 26, 23, 5).getTime(), now), "11:05 pm");
+  assert.equal(resetText(new Date(2026, 11, 27, 10, 0).getTime(), now), "10:00 am tomorrow");
+  assert.match(resetText(new Date(2026, 11, 29, 10, 0).getTime(), now), /^10:00 am Tue,? 29 Dec$/);
+});
+
+test("wordsFailureNote: D1's daily limit names the reset time; other failures keep their wording", () => {
+  const now = new Date(2026, 11, 26, 9, 0).getTime();
+  const d1 = { kind: "server", status: 503, code: "d1_limit", resetsAt: new Date(2026, 11, 26, 10, 0).getTime(), message: "Cloudflare's daily database limit is reached" };
+  assert.equal(wordsFailureNote(d1, true, now), "Cloudflare's daily database limit is reached; Malmun works again after 10:00 am. This is the last copy.");
+  assert.equal(wordsFailureNote(d1, false, now), "Cloudflare's daily database limit is reached; Malmun works again after 10:00 am.");
+  assert.equal(wordsFailureNote({ ...d1, resetsAt: null }, false, now), "Cloudflare's daily database limit is reached; Malmun works again tomorrow.");
+  assert.equal(wordsFailureNote({ kind: "network", message: "x" }, true), "Can't reach the server. This is the last copy.");
+  assert.equal(wordsFailureNote({ kind: "network", message: "x" }, false), "Can't reach the server. The word list needs a connection.");
+  assert.equal(wordsFailureNote({ kind: "server", status: 500, message: "server error" }, true), "server error. This is the last copy.");
 });

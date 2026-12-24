@@ -20,9 +20,23 @@ import { wordsBody } from './snapshot.mjs';
 import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 import { workerToken } from './env.mjs';
-import { info, say, isQuiet, httpError, statusOf, errText } from './quiet.mjs';
+import { info, say, isQuiet, httpError, errText } from './quiet.mjs';
 import { startRun, stage as reportStage, finishRun, setPlanned } from './progress.mjs';
+import { classify, tagSource, noteFailure } from './failures.mjs';
 
+const FAILURE_FILE = process.env.MALMUN_FAILURE_FILE || null; // where the reason of a failure is left for the parent process / the workflow
+
+// Anything not caught per word below (the first reads, Kiwi, a report): classify it, leave the reason for the parent, close
+// the run when this process made it, and stop. (The text never has the error message: the logs are public.)
+process.on('uncaughtException', async (err) => {
+  const f = classify(err);
+  noteFailure(FAILURE_FILE, f);
+  if (isQuiet()) console.error(`failed: ${f.text} (${errText(err)})`); else console.error(err);
+  try { await finishRun('failed', { error: f.text }); } catch { /* never throws */ }
+  process.exit(1);
+});
+
+const RETRY_MS = Number(process.env.MALMUN_RETRY_MS) || 3000; // (wait before trying a dropped connection again; the tests set it to 1)
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const MAX_POOL = 20; // never keep more than this many unseen sentences for a word
 const MAX_ROUNDS = 4;
@@ -49,10 +63,10 @@ async function api(method, route, body, headers = {}) {
   let res;
   for (let attempt = 0; ; attempt++) {
     try { res = await fetch(BASE + route, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body }); break; }
-    catch (err) { if (attempt >= 4) throw err; console.error(`  ${method} ${route.split('?')[0]}: ${err.cause?.code || (isQuiet() ? err.name : err.message)}, retrying`); await new Promise((r) => setTimeout(r, 3000 * (attempt + 1))); }
+    catch (err) { if (attempt >= 4) throw tagSource(err, 'worker'); console.error(`  ${method} ${route.split('?')[0]}: ${err.cause?.code || (isQuiet() ? err.name : err.message)}, retrying`); await new Promise((r) => setTimeout(r, RETRY_MS * (attempt + 1))); }
   }
   const text = await res.text();
-  if (!res.ok) throw httpError(`${method} ${route.split('?')[0]}`, res.status, text);
+  if (!res.ok) throw tagSource(httpError(`${method} ${route.split('?')[0]}`, res.status, text), 'worker');
   return text ? JSON.parse(text) : null;
 }
 const getJson = (route) => api('GET', route);
@@ -92,15 +106,20 @@ if (opt['max-words']) { // (words that already have enough sentences don't count
 // batched Gemini request (up to SHARE_BATCH words each) before any sentence is written. The shares are stored with the
 // word's senses and its English prompt lists only the senses that are covered, most common first. A word whose
 // estimate fails sits out this run (tried again next time) so nothing is written with equal shares by mistake.
+let sharesFailure = null;
+const sitOut = []; // words left out of this run because their shares could not be estimated (they are reported failed with the reason)
 const noShares = todo.filter((w) => w.status === 'learning' && needsShares(w));
 if (noShares.length) {
   info(`estimating how often each sense is used for ${noShares.length} word${noShares.length === 1 ? '' : 's'}`);
   let est = new Map();
-  try { est = await estimateShares(noShares.map((w) => ({ lemma: w.lemma, senses: w.senses }))); } catch (err) { info(`sense shares: Gemini ${isQuiet() ? errText(err) : err.message}`); }
+  try { est = await estimateShares(noShares.map((w) => ({ lemma: w.lemma, senses: w.senses }))); } catch (err) {
+    info(`sense shares: Gemini ${isQuiet() ? errText(err) : err.message}`);
+    sharesFailure = classify(err); // (these words sit out this run; each one is shown as failed with the reason, below)
+  }
   const stored = [];
   for (const w of noShares) {
     const sh = est.get(w.lemma);
-    if (!sh) { todo = todo.filter((x) => x !== w); info('  one word has no shares this run, skipped'); continue; }
+    if (!sh) { todo = todo.filter((x) => x !== w); sitOut.push(w); info('  one word has no shares this run, skipped'); continue; }
     w.senses = w.senses.map((x, i) => ({ ...x, share: sh[i] }));
     w.english = joinedEnglish(coveredSenses(w.senses)) || w.english;
     say(`  ${w.lemma}: ${w.senses.map((x) => `${x.g} ${x.share}%`).join(' | ')}`);
@@ -114,14 +133,15 @@ const report = !opt['dry-run'];
 const stage = (...a) => { if (report) reportStage(...a); };
 const needOf = (w) => Math.min(perWord, MAX_POOL) - w.unseen;
 const queue = todo.filter((w) => needOf(w) > 0);
-if (report && queue.length) {
+if (report && (queue.length || sitOut.length)) {
   // (a no-op when sync-learning already made the run, MALMUN_RUN_ID; then its count is corrected to the words this run
   // really does: sync-learning counted every word that needs sentences, which --max-words may cut, e.g. 67 -> 20)
   if (process.env.MALMUN_RUN_ID) await setPlanned(queue.length); else await startRun({ planned: queue.length });
   for (const w of queue) stage(w.lemma, 'queued');
+  for (const w of sitOut) stage(w.lemma, 'failed', null, null, (sharesFailure ?? { text: 'No usage estimate this run, will retry' }).text);
 }
-// Why a word failed, for the page: a short reason without vocabulary text.
-const failReason = (err) => `${/^TTS/.test(String(err?.message)) ? 'TTS' : 'Gemini'} error ${statusOf(err) ?? 'unknown'}`;
+// Why a word failed, for the page: a short plain-English reason without vocabulary text (failures.mjs).
+const failReason = (err) => classify(err).text;
 
 const summary = [];
 let wordNo = 0;
@@ -258,11 +278,20 @@ for (const w of todo) {
   summary.push({ lemma: w.lemma, added: accepted.length, wanted: need });
   } catch (err) {
     stage(w.lemma, 'failed', null, null, failReason(err));
+    noteFailure(FAILURE_FILE, classify(err));
     await finishRun('failed', { error: failReason(err) });
-    throw isQuiet() ? new Error(errText(err)) : err; // (an SDK error message may quote the prompt: public log)
+    const out = isQuiet() ? new Error(errText(err)) : err; // (an SDK error message may quote the prompt: public log)
+    out.classified = classify(err);
+    throw out;
   }
 }
 
+if (sharesFailure) { // some words could not get usage shares: the run did not do everything it should have, so it is a failure with the reason
+  noteFailure(FAILURE_FILE, sharesFailure);
+  info(`failed: ${sharesFailure.text}`);
+  await finishRun('failed', { error: sharesFailure.text });
+  process.exit(1);
+}
 info('\n=== summary');
 if (isQuiet()) info(`${summary.filter((s) => !s.skipped).length} words worked on, ${summary.filter((s) => s.skipped).length} already full, ${uploadedTotal} sentences uploaded`);
 else for (const s of summary) console.log(`${s.lemma}\t${s.skipped ? 'already full' : `${s.added}/${s.wanted}${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' uploaded'}`}`);

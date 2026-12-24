@@ -111,3 +111,23 @@ export function whereText(entry, now, { cardStates, dueText, genText }) {
   if (row.gen) parts.push(genText(row.gen));
   return parts.join(" · ");
 }
+
+/** "10:00 am" (today), "10:00 am tomorrow" or "10:00 am Tue, 29 Dec": when Cloudflare's daily limit lifts, in the viewer's time zone. */
+export function resetText(resetsAt, now = Date.now()) {
+  const d = new Date(resetsAt);
+  const clock = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }).toLowerCase().replace(/\u202f/g, " ");
+  const day = (t) => { const x = new Date(t); return x.getFullYear() * 400 + x.getMonth() * 31 + x.getDate(); };
+  const diff = day(resetsAt) - day(now);
+  return diff <= 0 ? clock : diff === 1 ? `${clock} tomorrow` : `${clock} ${d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}`;
+}
+
+/** What the Words page says when GET /words failed (it keeps the last copy when it has one): the cause in plain words, not a generic error. */
+export function wordsFailureNote(e, hasCopy, now = Date.now()) {
+  if (e.code === "d1_limit") {
+    const when = e.resetsAt ? ` after ${resetText(e.resetsAt, now)}` : " tomorrow";
+    return `Cloudflare's daily database limit is reached; Malmun works again${when}.${hasCopy ? " This is the last copy." : ""}`;
+  }
+  if (e.kind === "network") return hasCopy ? "Can't reach the server. This is the last copy." : "Can't reach the server. The word list needs a connection.";
+  const msg = String(e.message || "Something went wrong").replace(/\.?$/, ".");
+  return hasCopy ? `${msg} This is the last copy.` : msg;
+}

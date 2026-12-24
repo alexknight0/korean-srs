@@ -508,4 +508,9 @@ data class WordsPage(
 )
 
 @Serializable
-data class ErrorBody(val error: String = "")
+data class ErrorBody(
+    val error: String = "",
+    /** A short code the Worker adds to some failures; `d1_limit` = Cloudflare's daily database limit (then [resetsAt], ms, is when it lifts). */
+    val code: String? = null,
+    @SerialName("resets_at") val resetsAt: Long? = null,
+)

@@ -32,8 +32,21 @@ const val DEFAULT_API = "https://korean-srs.alexknight0.workers.dev"
 enum class ErrorKind { NETWORK, UNAUTHORIZED, FORBIDDEN, NOTFOUND, BAD, SERVER }
 
 /** [kind] decides what the app does: NETWORK keeps the queue for later, UNAUTHORIZED/FORBIDDEN go back to pairing. */
-class ApiError(val kind: ErrorKind, val status: Int, message: String) : Exception(message) {
+class ApiError(val kind: ErrorKind, val status: Int, message: String, val code: String? = null, val resetsAt: Long? = null) : Exception(message) {
     val isAuth get() = kind == ErrorKind.UNAUTHORIZED || kind == ErrorKind.FORBIDDEN
+    /** Cloudflare's daily database limit is reached (the Worker answers 503 with code d1_limit). */
+    val isD1Limit get() = code == "d1_limit"
+}
+
+/** The [ApiError] for a non-2xx answer: the Worker's own message and short code when its JSON body has them, else a plain one. */
+fun apiErrorFor(status: Int, body: String): ApiError {
+    val parsed = runCatching { MalmunJson.decodeFromString<ErrorBody>(body) }.getOrNull()
+    val message = parsed?.error?.takeIf { it.isNotBlank() } ?: "The server answered $status."
+    val kind = when (status) {
+        400 -> ErrorKind.BAD; 401 -> ErrorKind.UNAUTHORIZED; 403 -> ErrorKind.FORBIDDEN; 404 -> ErrorKind.NOTFOUND
+        else -> ErrorKind.SERVER
+    }
+    return ApiError(kind, status, message, parsed?.code?.takeIf { it.matches(Regex("[a-z0-9_]{1,30}")) }, parsed?.resetsAt)
 }
 
 /** The Worker calls the app uses (all allowed for a device token). Audio paths are relative, e.g. "/audio/sa1". */
@@ -78,13 +91,7 @@ class HttpMalmunApi(
             client.newCall(req).execute().use { res ->
                 val bytes = res.body.bytes()
                 if (res.isSuccessful) return@use bytes
-                val message = runCatching { MalmunJson.decodeFromString<ErrorBody>(String(bytes)).error }.getOrNull()
-                    ?.takeIf { it.isNotBlank() } ?: "The server answered ${res.code}."
-                val kind = when (res.code) {
-                    400 -> ErrorKind.BAD; 401 -> ErrorKind.UNAUTHORIZED; 403 -> ErrorKind.FORBIDDEN; 404 -> ErrorKind.NOTFOUND
-                    else -> ErrorKind.SERVER
-                }
-                throw ApiError(kind, res.code, message)
+                throw apiErrorFor(res.code, String(bytes))
             }
         } catch (e: IOException) {
             throw ApiError(ErrorKind.NETWORK, 0, "Can't reach the server.")

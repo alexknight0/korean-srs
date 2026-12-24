@@ -115,6 +115,7 @@ header { display: flex; align-items: center; gap: 0.4rem; flex: none; padding: c
 .words-run-info { margin: 0.15rem 0 0; font-size: 0.78rem; }
 .words-run-error { margin: 0.3rem 0 0; font-size: 0.85rem; color: var(--danger); }
 .word-gen { font-size: 0.8rem; color: var(--accent); }
+.word-fail { display: block; font-size: 0.8rem; color: var(--danger); padding-left: 0.95rem; }
 .word-gen[data-stage="failed"] { color: var(--danger); }
 .word-eta { font-size: 0.8rem; }
 .word-issue { font-size: 0.8rem; color: var(--warn); }

@@ -37,7 +37,11 @@ export function createReporter({ base, token, env = process.env, fetchFn = fetch
           signal: AbortSignal.timeout(5000),
         });
         if (res.status === 404) { disabled = true; warn('404 (Worker has no sync routes)'); return null; }
-        if (!res.ok) { warn(String(res.status)); return null; }
+        if (!res.ok) { // (a short code from the Worker such as d1_limit says why: "progress: 503 d1_limit")
+          let code = '';
+          try { const c = (await res.json())?.code; if (typeof c === 'string' && /^[a-z0-9_]{1,30}$/.test(c)) code = ` ${c}`; } catch { /* no body */ }
+          warn(`${res.status}${code}`); return null;
+        }
         return await res.json();
       } catch (err) {
         if (attempt < RETRIES) { await new Promise((r) => setTimeout(r, retryMs * (attempt + 1))); continue; }

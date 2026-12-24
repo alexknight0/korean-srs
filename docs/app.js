@@ -6,7 +6,7 @@ import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
-import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText } from "./words-view.js";
+import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
 import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1019,7 +1019,7 @@ async function renderWords() {
         btn),
       r ? el("p", { class: "muted words-run-info", id: "words-run-info",
         text: `Started ${new Date(r.started_at).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" })} · ${durationText(end - r.started_at)} · ${r.done}/${r.planned} words` }) : null,
-      state === "failed" && r.error ? el("p", { class: "words-run-error", id: "words-run-error", text: r.error }) : null);
+      state === "failed" ? el("p", { class: "words-run-error", id: "words-run-error", text: r.error || (r.run_url ? "Failed: see the log" : "Failed") }) : null);
   };
   /** One word: a one-line row (state dot, word, english, S and L card badges, short due) and a detail (opened by a tap). */
   const row = (e, d, searching) => {
@@ -1042,7 +1042,9 @@ async function renderWords() {
           el("span", { class: "muted word-en", text: w.base ? `(${w.sense_gloss ?? w.english})` : w.english }),
           w.cards.map((c) => el("span", { class: `word-badge ${CARD_CLASS[c.state]}`, "data-kind": c.kind, title: `${c.kind}: ${CARD_STATES[c.state]}`, text: `${c.kind === "spelling" ? "S" : "L"}${c.state === 0 ? "" : ` ${CARD_SHORT[c.state]}`}` })),
           el("span", { class: "word-short muted", text: shortWhere(w, d.now) })),
-        searching ? el("span", { class: "word-where muted", text: whereText(e, d.now, { cardStates: CARD_STATES, dueText, genText }) }) : null),
+        searching ? el("span", { class: "word-where muted", text: whereText(e, d.now, { cardStates: CARD_STATES, dueText, genText }) }) : null,
+        // A word the newest run failed on says why right in the list (without opening it): "Failed: Gemini's free daily limit reached, resumes tomorrow".
+        w.gen?.stage === "failed" && w.gen.reason ? el("span", { class: "word-fail", "data-stage": "failed", text: genText(w.gen) }) : null),
       el("div", { class: "word-detail", hidden: !ui.open.has(w.lemma) },
         el("div", { class: "word-info" },
           w.base ? el("span", { class: "muted word-sense" }, "separate meaning of ", el("a", { href: "#words", class: "word-base-link", onclick: (ev) => { ev.preventDefault(); jumpTo(w.base); } }, w.base), `: ${w.sense_gloss ?? w.english}`) : null,
@@ -1196,8 +1198,10 @@ async function renderWords() {
   try { d = await api.getWords(); } catch (e) {
     if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
     if (route() !== "words") return;
-    if (cached) draw(cached, "Can't reach the server. This is the last copy.");
-    else box.replaceChildren(el("h2", { text: "Words" }), el("p", { class: "banner", id: "words-note", text: e.kind === "network" ? "Can't reach the server. The word list needs a connection." : e.message }));
+    // The cause in plain words (Cloudflare's daily database limit names its reset time); the last copy, with its run panel and Log link, stays.
+    const note = wordsFailureNote(e, !!cached);
+    if (cached) draw(cached, note);
+    else box.replaceChildren(el("h2", { text: "Words" }), el("p", { class: "banner", id: "words-note", text: note }));
     return;
   }
   api.setPref("words", JSON.stringify(d));

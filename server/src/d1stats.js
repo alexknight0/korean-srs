@@ -42,6 +42,14 @@ export function withStats(env, request) {
   // compare answers); x-d1-cold: 1 drops this isolate's copies first (as a new isolate: starts from the stored snapshots).
   if (request?.headers.get("x-d1-fresh") === "1") DB.fresh = true;
   if (request?.headers.get("x-d1-cold") === "1") DB.cold = true;
+  // Test-only: x-d1-fail makes every D1 call of this request throw, as D1 does when the plan's daily allowance is used up
+  // ("limit": the error text of a used-up allowance; "other": an ordinary D1 error), to check what the clients are told.
+  const fail = request?.headers.get("x-d1-fail");
+  if (fail) {
+    const boom = () => { throw new Error(fail === "limit" ? "D1_ERROR: Exceeded free tier daily row limit, retry after 00:00 UTC" : "D1_ERROR: no such table: nothing"); };
+    const dead = { prepare: () => ({ bind() { return this; }, all: boom, run: boom, first: boom, raw: boom }), batch: boom };
+    return { env: { ...env, DB: dead }, done: (res) => res };
+  }
   return {
     env: { ...env, DB },
     done(res) {

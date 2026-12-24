@@ -323,7 +323,7 @@ private fun RunPanel(c: Controller, s: SyncInfo, now: Long) {
                 Button({ c.runSyncNow() }, Modifier.testTag("words-run-now"), enabled = !s.running) { Text("Run now") }
             }
             if (r != null) Text(runInfoText(r, now), Modifier.testTag("words-run-info"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (r?.state == "failed" && !r.error.isNullOrBlank()) Text(r.error, Modifier.testTag("words-run-error"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (r != null) runErrorText(r)?.let { Text(it, Modifier.testTag("words-run-error"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
     }
 }
@@ -357,6 +357,8 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                 Text(shortWhere(w, now), Modifier.widthIn(min = 28.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
             if (searching) Text(whereText(e, now), Modifier.padding(start = 15.dp).testTag("word-where-${w.lemma}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // A word the newest run failed on says why right in the list, without opening it.
+            wordFailText(w.gen)?.let { Text(it, Modifier.padding(start = 15.dp).testTag("word-fail-${w.lemma}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             if (expanded) {
                 Column(Modifier.padding(start = 15.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (w.base != null) {
@@ -386,7 +388,7 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                     if (w.inMalmun) OutlinedButton({ c.wordSuspend(w.lemma, !suspended) }, Modifier.weight(1f).testTag("word-suspend"), enabled = !busy) { Text(if (suspended) "Unsuspend" else "Suspend") }
                     if (!w.inMalmun) Text("Not in Malmun yet: run malmun-sync to make its cards.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 }
-                val offline = c.online == false || c.wordsNote?.startsWith("Can't reach") == true
+                val offline = c.online == false || c.wordsNote?.startsWith("Can't reach") == true || c.wordsNote?.startsWith("Cloudflare") == true
                 OutlinedButton({ c.askDelete(w.lemma) }, Modifier.fillMaxWidth().testTag("word-delete-${w.lemma}"), enabled = !busy && !offline,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)

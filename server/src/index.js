@@ -17,6 +17,7 @@ import { autoDispatch, maybeDispatch } from "./dispatch.js";
 import { withStats } from "./d1stats.js";
 import { pruneLogs } from "./cache.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
+import { D1_LIMIT_MESSAGE, d1ResetAt, isD1Limit } from "./failures.js";
 export { GeminiRelay } from "./chat.js";
 
 async function handle(request, env, cors) {
@@ -36,6 +37,8 @@ export default {
     } catch (err) {
       if (err instanceof HttpError || err instanceof AuthError) return done(json({ error: err.message }, err.status, cors));
       console.error(err);
+      // D1's daily allowance used up: say so (code d1_limit, and when it resets) instead of a bare "server error".
+      if (isD1Limit(err)) return done(json({ error: D1_LIMIT_MESSAGE, code: "d1_limit", resets_at: d1ResetAt() }, 503, cors));
       return done(json({ error: "server error" }, 500, cors));
     }
   },

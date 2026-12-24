@@ -10,6 +10,7 @@ Run:  ~/projects/ai-tool-venv/bin/python docs/tests/test_site.py
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -114,6 +115,9 @@ def get_json(url, token=None, method="GET", body=None):
 
 def run():
     proc, info = start_fixture()
+    # (a listen backlog of 64, not the default 5: a page load asks for ~15 modules at once, and a full backlog reset one
+    # now and then (ERR_CONNECTION_RESET), leaving the page stuck on "Checking sign-in…")
+    ThreadingHTTPServer.request_queue_size = 64
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     # "localhost" (not 127.0.0.1) is the page origin; the Worker's CORS allows both.
@@ -517,6 +521,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
 
     test_word_popup(browser, base, info, admin, errors)
     test_words_page(browser, base, info, admin, errors)
+    test_failure_reasons(browser, base, info, errors)
     test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
     test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
@@ -951,6 +956,104 @@ def popup_context(browser, base, info, viewport=None, touch=False, sid="sa1"):
 
 def word_box(page, lemma):
     return page.eval_on_selector(f'#ans-ko .w[data-lemma="{lemma}"]', "e => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom}; }")
+
+
+FAILURE_CASES = [
+    # (shot name, run error, the word's reason): every class of failure the tools / Worker classify (tools/failures.mjs)
+    ("gemini-daily", "Gemini's free daily limit reached, resumes tomorrow", "Gemini's free daily limit reached, resumes tomorrow"),
+    ("gemini-busy", "Gemini busy, will retry", "Gemini busy, will retry"),
+    ("gemini-refused", "Gemini refused the request (location, key or bad request)", "Gemini refused the request (location, key or bad request)"),
+    ("tts-quota", "Text-to-speech quota used up", "Text-to-speech quota used up"),
+    ("tts-auth", "Text-to-speech sign-in failed", "Text-to-speech sign-in failed"),
+    ("cloudflare-db", "Cloudflare database daily limit reached", "Cloudflare database daily limit reached"),
+    ("server-unreachable", "Malmun's server unreachable", "Malmun's server unreachable"),
+    ("kiwi", "Kiwi couldn't check the sentences", "Kiwi couldn't check the sentences"),
+    ("github", "GitHub run failed or was cancelled: see log", None),
+    ("stale", "Run stopped reporting (no progress for 20 min)", None),
+]
+
+
+def test_failure_reasons(browser, base, info, errors):
+    """Failure reasons on the Words page: the run panel and each affected word say why in plain English (answered by routes, one case at
+    a time), and when GET /words itself fails because Cloudflare's daily database limit is reached the page says so, with the reset time
+    and the last copy (and its Log link). Screenshots: ~/.tmp/malmun-shots/failure-web-*.png."""
+    shots = os.path.expanduser("~/.tmp/malmun-shots")
+    os.makedirs(shots, exist_ok=True)
+    now = int(time.time() * 1000)
+    url = "https://github.com/alexknight0/korean-srs/actions/runs/77"
+    cors = {"Access-Control-Allow-Origin": "*"}
+
+    def page_data(error, reason):
+        fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4,
+                "counts": {"studying": 1, "next": 1, "creating": 0, "waiting": 2, "problems": 0, "learning_in_vocab": 4},
+                "studying": [fake_word("삽", "shovel", [("spelling", 2, now + 3 * 86400e3), ("listening", 1, now - 1000)], servable=14)],
+                "next": [fake_word("고르다", "to choose, pick", [("spelling", 0, None), ("listening", 0, None)], pos=1, eta=0, eta_day="2026-12-24")],
+                "waiting": [fake_word("배", "pear", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="no_sentences", pos=14, eta=3, eta_day="2026-12-27"),
+                            fake_word("달", "moon", [("spelling", 0, None), ("listening", 0, None)], servable=0, issue="no_sentences", pos=15, eta=3, eta_day="2026-12-27")],
+                "problems": []}
+        fake["sync"] = {"run": {"id": "r9", "source": "cloud", "state": "failed", "started_at": now - 600_000, "updated_at": now - 60_000, "finished_at": now - 60_000,
+                                "planned": 3, "done": 1, "run_url": url, "error": error}, "running": False, "can_dispatch": True}
+        for g in ("studying", "next", "waiting", "problems"):
+            for w in fake[g]: w["gen"] = None
+        if reason:
+            for g in ("waiting",):
+                for w in fake[g]: w["gen"] = {"stage": "failed", "n": None, "total": None, "reason": reason}
+        fake["studying"][0]["gen"] = {"stage": "done", "n": 15, "total": 15, "reason": None}
+        return fake
+
+    for label, scheme in (("dark", "dark"), ("light", "light")):
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        mode = {"body": None, "status": 200}
+        page.route("**/words", lambda r: r.fulfill(status=mode["status"], content_type="application/json", body=json.dumps(mode["body"]), headers=cors))
+        for name, error, reason in FAILURE_CASES:
+            mode["body"], mode["status"] = page_data(error, reason), 200
+            page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row")
+            page.click('#screen-home a[href="#words"]')
+            page.wait_for_selector("#words-run-error")
+            check(page.inner_text("#words-run-error") == error, f"{name}: the run panel says why ({label})")
+            check(page.inner_text("#words-run-state") == "Failed" and page.get_attribute("#words-run a.words-run-log", "href") == url, f"{name}: the run panel says Failed and links the log")
+            if reason:
+                check(page.locator(".word-fail").count() == 2 and page.inner_text('.word-row[data-lemma="배"] .word-fail') == f"Failed: {reason}", f"{name}: each affected word says why in the list ({label})")
+            else:
+                check(page.locator(".word-fail").count() == 0, f"{name}: no per-word reason when none was given")
+            if label == "dark" or name in ("gemini-daily", "cloudflare-db"):
+                page.screenshot(path=f"{shots}/failure-web-{name}{'' if label == 'dark' else '-light'}.png")
+        # a failed run with no reason text still says to look at the log
+        mode["body"] = page_data(None, None)
+        page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row"); page.click('#screen-home a[href="#words"]'); page.wait_for_selector("#words-run-error")
+        check(page.inner_text("#words-run-error") == "Failed: see the log", "a failed run without a reason says to see the log")
+
+        # GET /words itself fails because D1's daily limit is reached: a clear message with the reset time, over the last copy
+        mode["body"] = page_data("Gemini's free daily limit reached, resumes tomorrow", "Gemini's free daily limit reached, resumes tomorrow")
+        page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row"); page.click('#screen-home a[href="#words"]'); page.wait_for_selector(".word-row")
+        mode["status"], mode["body"] = 503, {"error": "Cloudflare's daily database limit is reached", "code": "d1_limit", "resets_at": now + 3 * 3600_000}
+        page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row"); page.click('#screen-home a[href="#words"]')
+        page.wait_for_selector("#words-note")
+        note = page.inner_text("#words-note")
+        check(note.startswith("Cloudflare's daily database limit is reached; Malmun works again after ") and re.search(r"after \d{1,2}:\d{2} (am|pm)( tomorrow)?\. This is the last copy\.$", note), f"D1 limit: clear message with the reset time and the last copy ({note!r})")
+        check(page.locator(".word-row").count() == 4 and page.inner_text("#words-run-error").startswith("Gemini's free daily limit") and page.locator("#words-run a.words-run-log").count() == 1, "D1 limit: the last copy keeps the run panel's last known reason and Log link")
+        check("server error" not in note.lower(), "D1 limit: not a generic error")
+        page.screenshot(path=f"{shots}/failure-web-d1-limit-copy{'' if label == 'dark' else '-light'}.png")
+        # other server errors with the copy
+        mode["status"], mode["body"] = 500, {"error": "server error"}
+        page.goto(base + "#home"); page.wait_for_selector("#home-modes .mode-row"); page.click('#screen-home a[href="#words"]'); page.wait_for_selector("#words-note")
+        check(page.inner_text("#words-note") == "server error. This is the last copy.", "an ordinary server error keeps the copy and says so")
+        ctx.close()
+
+    # no copy saved yet: the limit message stands alone
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/words", lambda r: r.fulfill(status=503, content_type="application/json", body=json.dumps({"error": "Cloudflare's daily database limit is reached", "code": "d1_limit", "resets_at": now + 26 * 3600_000}), headers=cors))
+    page.goto(base + "#words")
+    page.wait_for_selector("#words-note")
+    note = page.inner_text("#words-note")
+    check(re.search(r"^Cloudflare's daily database limit is reached; Malmun works again after \d{1,2}:\d{2} (am|pm) (tomorrow|[A-Z][a-z]{2},? .*)\.$", note) is not None and page.locator(".word-row").count() == 0, f"D1 limit without a saved copy: the message alone ({note!r})")
+    page.screenshot(path=f"{shots}/failure-web-d1-limit-nocopy.png")
+    ctx.close()
 
 
 def test_word_popup(browser, base, info, admin, errors):

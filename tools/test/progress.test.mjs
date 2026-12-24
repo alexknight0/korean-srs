@@ -121,3 +121,16 @@ test('setPlanned corrects the planned count of a run made by the parent', async 
     assert.deepEqual(f.hits.map((h) => [h.url, h.body]), [['/admin/sync/runs/runP', { planned: 20 }]]);
   } finally { f.close(); }
 });
+
+test('a Worker that cannot write because of the database limit is named once, and the run carries on', async () => {
+  const f = await fake(() => [503, { error: "Cloudflare's daily database limit is reached", code: 'd1_limit' }]);
+  const seen = [];
+  const orig = console.error;
+  console.error = (...a) => seen.push(a.join(' '));
+  try {
+    const r = createReporter({ base: f.base, token: 't', env: {}, retryMs: 1 });
+    assert.equal(await r.startRun({}), null);
+    await r.finishRun('failed', { error: 'x' }); // (never throws)
+  } finally { console.error = orig; f.close(); }
+  assert.deepEqual(seen, ['progress: 503 d1_limit']);
+});

@@ -37,6 +37,7 @@ import io.github.alexknight0.koreansrs.net.MalmunApi
 import io.github.alexknight0.koreansrs.session.Session
 import io.github.alexknight0.koreansrs.session.SessionState
 import io.github.alexknight0.koreansrs.session.SyncEngine
+import io.github.alexknight0.koreansrs.ui.wordsFailureNote
 import io.github.alexknight0.koreansrs.store.Device
 import io.github.alexknight0.koreansrs.store.OfflineStore
 import io.github.alexknight0.koreansrs.store.Pairing
@@ -869,8 +870,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             } catch (e: ApiError) {
                 if (e.isAuth) { authProblem(e); return@launch }
                 val copy = (words as? Loaded.Ok)?.value
-                if (copy != null) wordsNote = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. This is the last copy." else (e.message ?: "Failed.") + " This is the last copy."
-                else words = Loaded.Failed(failText(e, "The Words page needs a connection."))
+                // The cause in plain words (Cloudflare's daily database limit names its reset time); the last copy and its run panel stay.
+                if (copy != null) wordsNote = wordsFailureNote(e, true)
+                else words = Loaded.Failed(wordsFailureNote(e, false))
             }
         }
     }

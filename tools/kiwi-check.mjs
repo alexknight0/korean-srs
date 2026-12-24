@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { say } from './quiet.mjs';
+import { tagSource } from './failures.mjs';
 
 export const KIWI_ROOT = process.env.KIWI_ROOT || path.join(os.homedir(), 'projects/netflix-dual-subs');
 
@@ -20,8 +21,9 @@ function load() {
       const lib = createRequire(import.meta.url)(path.join(KIWI_ROOT, 'src/lib.js'));
       return { analyser: await nodeAnalyser(), lib };
     })();
+    loading.catch(() => {}); // (reported through the callers below)
   }
-  return loading;
+  return loading.catch((err) => { throw tagSource(err, 'kiwi'); }); // (tagged: the Words page says "Kiwi couldn't check the sentences")
 }
 
 /** The extension's lib.js (pure code, no model): dictKey, dictSummary, hanjaSpellings, wordSegments... */
@@ -31,14 +33,16 @@ export const getLib = () => createRequire(import.meta.url)(path.join(KIWI_ROOT, 
  *  the segments join back to the input, so offsets can be summed up (see segments.mjs). */
 export async function segmentsOfMany(texts) {
   const { analyser, lib } = await load();
-  return analyser.analyse(texts).map((tokens, i) => lib.wordSegments(texts[i], tokens));
+  try { return analyser.analyse(texts).map((tokens, i) => lib.wordSegments(texts[i], tokens)); } catch (err) { throw tagSource(err, 'kiwi'); }
 }
 
 /** Counted dictionary-form words of each text, in order (repeats kept): string[][]. */
 export async function lemmasOfMany(texts) {
   const { analyser, lib } = await load();
-  return analyser.analyse(texts).map((tokens, i) =>
-    lib.wordSegments(texts[i], tokens).filter((s) => s.kind === 'word').map((s) => s.lemma));
+  try {
+    return analyser.analyse(texts).map((tokens, i) =>
+      lib.wordSegments(texts[i], tokens).filter((s) => s.kind === 'word').map((s) => s.lemma));
+  } catch (err) { throw tagSource(err, 'kiwi'); }
 }
 
 export async function lemmasOf(text) {

@@ -324,7 +324,7 @@ test("runView: a running run with no update for 20 minutes is reported as failed
   assert.equal(isRunning(row, 1000 + STALE_MS), true);
   const stale = runView(row, 1001 + STALE_MS);
   assert.equal(stale.state, "failed");
-  assert.match(stale.error, /no progress/);
+  assert.equal(stale.error, "Run stopped reporting (no progress for 20 min)");
   assert.equal(isRunning(row, 1001 + STALE_MS), false);
   assert.equal(runView(null, 5), null);
   assert.equal(isRunning({ ...row, state: "done" }, 1000), false);
@@ -529,3 +529,23 @@ test("cmpText orders text like SQLite's BINARY collation (UTF-8 bytes = code poi
   assert.equal(cmpText("\u{1F600}", "\uFF5E"), 1); // (UTF-16 order would put the emoji first)
 });
 
+
+import { d1ResetAt, isD1Limit } from "../src/failures.js";
+
+test("isD1Limit: D1's used-up allowance is told apart from other errors", () => {
+  for (const m of [
+    "D1_ERROR: Exceeded free tier daily row limit",
+    "D1_ERROR: Your account has exceeded D1's free tier limits.",
+    "D1 DB reached its daily rows read quota",
+    "Error: D1_ERROR: too many requests, rate limited",
+  ]) assert.equal(isD1Limit(new Error(m)), true, m);
+  assert.equal(isD1Limit(Object.assign(new Error("D1_ERROR: failed"), { cause: new Error("Exceeded the free tier limit") })), true, "cause chain");
+  for (const m of ["D1_ERROR: no such table: words", "TypeError: x is not a function", "Network connection lost", "Exceeded the call stack limit"]) assert.equal(isD1Limit(new Error(m)), false, m);
+  assert.equal(isD1Limit(null), false);
+});
+
+test("d1ResetAt: the next 00:00 UTC", () => {
+  assert.equal(d1ResetAt(Date.UTC(2026, 11, 26, 5, 30)), Date.UTC(2026, 11, 27));
+  assert.equal(d1ResetAt(Date.UTC(2026, 11, 31, 23, 59, 59)), Date.UTC(2027, 0, 1));
+  assert.equal(d1ResetAt(Date.UTC(2026, 11, 27)), Date.UTC(2026, 11, 28));
+});
