@@ -176,7 +176,7 @@ gh.server.listen(gh.port, "127.0.0.1");
 const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
 const STATE_ROOT = state; // (main() has a helper of its own called state)
 const procs = [];
-async function startInstance(name, write, extraVars = [], { blame = false } = {}) {
+async function startInstance(name, write, extraVars = []) {
   const vocab = makeVocab();
   vocab.port = await freePort();
   vocab.server.listen(vocab.port, "127.0.0.1");
@@ -223,9 +223,6 @@ async function startInstance(name, write, extraVars = [], { blame = false } = {}
     return r;
   };
   inst.rawCall = call;
-  // The sections before "blame" test the scheduler and the queue as they were: a failed listening sentence would otherwise blame (and
-  // demote) the known words of those fixtures. The blame section runs with it on.
-  if (!blame) await call("PUT", "/settings", { body: { blame_enabled: false } });
   return inst;
 }
 
@@ -1622,191 +1619,6 @@ async function main() {
   const pos = (id) => sqlOrder.indexOf(id);
   check("order: the batch's new cards keep the order of the SQL join (priority, creation, lemma)", served.filter((id) => pos(id) >= 0).every((id, i, a) => i === 0 || pos(a[i - 1]) < pos(id)), JSON.stringify([served, sqlOrder]));
 
-  }
-
-  // ---------- blame: per-word evidence, Again shares, taps, marks, effects, undo, the Changes log ----------
-  {
-    const BL = await startInstance("BL", "on", [], { blame: true });
-    const BD = await startInstance("BD", "off", [], { blame: true }); // VOCAB_WRITE off: dry rows, no log
-    const enc = encodeURIComponent;
-    let tick = 0;
-    const at = () => Date.now() - 20_000 + ++tick;
-    const ans = (inst, lemma, rating, sentenceId, extra = {}) => inst.call("POST", "/sync/reviews", { body: { events: [rev(`${lemma}:listening`, at(), rating, { sentenceId, ...extra })] } });
-    const evid = async (inst, lemma) => (await inst.call("GET", `/words/${enc(lemma)}/evidence`)).data;
-    const cardOf = (r, id) => r.data.cards.find((c) => c.id === id);
-    const seedBlame = async (inst, { strong, plain, sentences, vocab }) => {
-      for (const [l, st, via] of vocab) inst.vocab.set(l, st, via);
-      await inst.call("POST", "/admin/words", { body: { words: [...strong, ...plain].map((lemma) => ({ lemma, english: `${lemma} en`, deck: "test" })) } });
-      await inst.call("POST", "/admin/sentences", { body: { sentences: sentences.map(([id, lemma, lemmas]) => ({ id, lemma, ko: `${id} 문장`, en: `${id} en`, lemmas, extras: [], voice: "Leda" })) } });
-      for (const [id] of sentences) await inst.call("PUT", `/admin/audio/${id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
-      // a long history makes a listening card strong (retrievability about 0.9+ now), without any sentence (no blame for these)
-      await inst.call("POST", "/sync/reviews", { body: { events: strong.flatMap((l) => [rev(`${l}:listening`, now - 30 * DAY, 3), rev(`${l}:listening`, now - 30 * DAY + 11 * MIN, 3), rev(`${l}:listening`, now - 12 * DAY, 3)]) } });
-      await inst.call("POST", "/admin/vocab-refresh");
-    };
-    const strongs = ["강1", "강2", "강3", "강4", "강5", "강6", "강7", "강8", "강9", "강10", "강11", "강12", "이웃", "이웃2"];
-    const mk = (id, lemma, others) => [id, lemma, [lemma, ...others]];
-    const sentences = [
-      mk("bg", "강1", ["가", "나1", "이웃"]), mk("bt", "표적", ["가", "나2"]), mk("bh", "강2", ["가", "약2"]), mk("bT", "강3", ["가", "나3"]),
-      mk("bw", "강4", ["가", "나4"]), mk("bs", "강5", ["가", "나5"]), mk("bm", "강6", ["가", "나7"]), mk("bx", "강7", ["가", "나8"]),
-      mk("bo", "강8", ["가", "나9"]), mk("bd", "강9", ["가", "돋"]), mk("bb", "강10", ["이웃2", "가"]), mk("bp", "강11", ["가", "돋2"]),
-      mk("bu", "강12", ["가", "돋3"]),
-    ];
-    const vocab = [["가", "known", "explicit"], ["나1", "known", "guess"], ["나2", "known", "guess"], ["약2", "learning", "explicit"], ["나3", "known", "guess"], ["나4", "known", "guess"],
-      ["나5", "known", "guess"], ["나7", "known", "guess"], ["나8", "known", "guess"], ["나9", "known", "guess"], ["돋", "known", "guess"], ["돋2", "known", "guess"], ["돋3", "known", "guess"]];
-    await seedBlame(BL, { strong: strongs, plain: ["표적", "활용"], sentences, vocab });
-    const putsOf = (inst, lemma) => inst.vocab.puts().filter((p) => decodeURIComponent(p.path) === `/words/${lemma}`);
-
-    // Good: every counted word's evidence rises, only the target's card changes
-    const goodEv = rev("강1:listening", at(), 3, { sentenceId: "bg" });
-    let r = await BL.call("POST", "/sync/reviews", { body: { events: [goodEv] } });
-    check("blame: a Good gives every counted word evidence and changes only the target's card",
-      r.status === 200 && r.data.blame?.[0]?.result === "good" && r.data.cards.length === 1 && r.data.cards[0].id === "강1:listening", JSON.stringify(r.data));
-    const e1 = await evid(BL, "나1");
-    check("blame: Good evidence on a word without cards (a +1, good 1, event listed with its sentence)", e1.evidence.a === 1 && e1.evidence.good === 1 && e1.events[0].outcome === "good" && e1.events[0].ko === "bg 문장" && e1.estimate > 0.85, JSON.stringify(e1));
-    check("blame: Good evidence reaches the other word that has cards, but its card is untouched", (await evid(BL, "이웃")).evidence.a === 1 && (await evid(BL, "이웃")).source === "card");
-    const dup = await BL.call("POST", "/sync/reviews", { body: { events: [goodEv] } });
-    check("blame: a duplicate event applies nothing twice", dup.data.duplicate.length === 1 && (await evid(BL, "나1")).evidence.a === 1);
-
-    // Again, target blamed (a never-reviewed target is 50/50): keeps Again
-    r = await ans(BL, "표적", 1, "bt");
-    let bl = r.data.blame?.[0];
-    check("blame: Again with the target blamed stays an Again (lapse path), target share >= 0.6",
-      bl?.result === "again" && bl.culprits.find((c) => c.lemma === "표적")?.share >= 0.6 && cardOf(r, "표적:listening").state === 1, JSON.stringify(r.data));
-    check("blame: the target's evidence took blame (b > 0), a known word with a high prior little", (await evid(BL, "표적")).evidence.b > 0.6);
-
-    // Again, another word blamed: target Hard (no lapse), the other word's estimate drops
-    const before = (await evid(BL, "약2")).estimate;
-    const hardEv = rev("강2:listening", at(), 1, { sentenceId: "bh" });
-    r = await BL.call("POST", "/sync/reviews", { body: { events: [hardEv] } });
-    bl = r.data.blame?.[0];
-    let c2 = cardOf(r, "강2:listening");
-    check("blame: Again with another word blamed is Hard (no lapse) and blames that word by its share",
-      bl?.result === "hard" && c2.lapses === 0 && c2.reps === 4 && bl.culprits.find((c) => c.lemma === "약2")?.share > 0.7, JSON.stringify(r.data));
-    const e2 = await evid(BL, "약2");
-    check("blame: the blamed word's estimate drops (evidence b), event outcome blamed", e2.estimate < before && e2.evidence.b > 0.7 && e2.events[0].outcome === "blamed", JSON.stringify(e2));
-
-    // taps
-    r = await ans(BL, "강3", 1, "bT", { blame: { kind: "target" } });
-    check("blame: tap 'the word itself' is Again (lapse), only the target blamed", r.data.blame[0].result === "again" && cardOf(r, "강3:listening").lapses === 1 && r.data.blame[0].culprits.length === 1 && r.data.blame[0].culprits[0].lemma === "강3", JSON.stringify(r.data));
-    r = await ans(BL, "강4", 1, "bw", { blame: { kind: "word", lemma: "나4" } });
-    const e4 = await evid(BL, "나4");
-    check("blame: tap another word -> that word fully blamed, target Hard", r.data.blame[0].result === "hard" && cardOf(r, "강4:listening").lapses === 0 && r.data.blame[0].culprits.length === 1 && r.data.blame[0].culprits[0].share === 1 && e4.events[0].outcome === "tapped" && e4.evidence.b === 1, JSON.stringify([r.data, e4]));
-    r = await ans(BL, "강5", 1, "bs", { blame: { kind: "speed" } });
-    check("blame: tap speed/grammar -> target Hard, nobody blamed, no evidence rows for the others", r.data.blame[0].result === "hard" && r.data.blame[0].culprits.length === 0 && (await evid(BL, "나5")).evidence.b === 0);
-    check("blame: a tap on a Good is ignored", (await ans(BL, "강1", 3, "bg", { blame: { kind: "word", lemma: "나1" } })).data.blame[0].result === "good");
-
-    // marks: a word re-marked while the card was on screen is a tapped culprit; never demoted again
-    r = await ans(BL, "강6", 1, "bm", { marks: [{ lemma: "나7", status: "learning", during: true }] });
-    check("blame: a word re-marked learning while the card was shown is a culprit (Hard, share 1, outcome marked)", r.data.blame[0].result === "hard" && r.data.blame[0].culprits[0].lemma === "나7" && (await evid(BL, "나7")).events[0].outcome === "marked", JSON.stringify(r.data));
-    r = await ans(BL, "강6", 1, "bm", { marks: [{ lemma: "나7", status: "learning", during: true }] });
-    check("blame: ... and is not demoted by us (the user already did it), even past blame_min_misses", r.data.blame[0].demoted.length === 0 && putsOf(BL, "나7").length === 0);
-    r = await ans(BL, "강7", 1, "bx", { marks: [{ lemma: "강7", status: "learning", during: true }] });
-    check("blame: re-marking the target itself keeps its Again", r.data.blame[0].result === "again" && cardOf(r, "강7:listening").lapses === 1);
-    r = await ans(BL, "강8", 1, "bo", { marks: [{ lemma: "나9", status: "learning", during: false }] });
-    check("blame: a queued mark (during false) overrides the word's state in the prior, without being a tap",
-      r.data.blame[0].culprits.find((c) => c.lemma === "나9")?.share > 0.8 && (await evid(BL, "나9")).events[0].outcome === "blamed", JSON.stringify(r.data));
-    check("blame: bad marks and blame fields are ignored, never a 400", (await BL.call("POST", "/sync/reviews", { body: { events: [rev("강1:listening", at(), 3, { sentenceId: "bg", marks: [{ lemma: 5 }, "x", { lemma: "a", status: "bad", during: true }], blame: "oops" })] } })).status === 200);
-
-    // demotion at the threshold: the first miss is not enough, the second is
-    r = await ans(BL, "강9", 1, "bd", { blame: { kind: "word", lemma: "돋" } });
-    check("blame: one miss does not demote (estimate 0.68 and blame_min_misses 2)", r.data.blame[0].demoted.length === 0 && putsOf(BL, "돋").length === 0);
-    const dEv = rev("강9:listening", at(), 1, { sentenceId: "bd", blame: { kind: "word", lemma: "돋" } });
-    r = await BL.call("POST", "/sync/reviews", { body: { events: [dEv] } });
-    const put = putsOf(BL, "돋")[0];
-    check("blame: the second miss demotes: the fake vocab API gets PUT learning from source korean-srs", r.data.blame[0].demoted[0] === "돋" && put?.body?.status === "learning" && put.body.source === "korean-srs", JSON.stringify([r.data.blame, BL.vocab.puts().slice(-2)]));
-    const ch = (await BL.call("GET", "/changes")).data;
-    const row = ch.changes.find((c) => c.lemma === "돋");
-    check("changes: the demotion is logged with from -> to, source and a plain-words why with the sentences",
-      row && row.from === "known" && row.to === "learning" && row.kind === "demotion" && row.source === "blame" && /^Missed in 2 sentences: “bd 문장”, “bd 문장” \(now 5\d% sure/.test(row.why) && row.detail.misses === 2 && row.undoneAt === null, JSON.stringify(row));
-    check("changes: the filters split demotions from promotions, a bad kind is 400",
-      (await BL.call("GET", "/changes?kind=demotion")).data.changes.some((c) => c.lemma === "돋") && !(await BL.call("GET", "/changes?kind=promotion")).data.changes.some((c) => c.lemma === "돋")
-      && (await BL.call("GET", "/changes?kind=zzz")).status === 400);
-    check("changes: a device token can read the log and the evidence", (await BL.call("GET", "/changes", { token: (await BL.call("POST", "/devices", { token: fb, body: { label: "t" } })).data.token })).status === 200);
-
-    // card brought forward (word with cards, no lapse)
-    const cb0 = (await BL.call("GET", "/sync/batch?limit=200")).data;
-    const bringEv = rev("강10:listening", at(), 1, { sentenceId: "bb", blame: { kind: "word", lemma: "이웃2" } });
-    r = await BL.call("POST", "/sync/reviews", { body: { events: [bringEv] } });
-    const nb = cardOf(r, "이웃2:listening");
-    check("blame: a blamed word with cards has its card brought forward (due within 8 h), no lapse, reported", nb && nb.due <= Date.now() + 8 * 3600_000 + 5000 && nb.due > Date.now() && nb.lapses === 0 && r.data.blame[0].broughtForward[0] === "이웃2", JSON.stringify(r.data));
-
-    // undo reverses each
-    let u = await BL.call("POST", "/sync/reviews", { body: { events: [und("강10:listening", at(), bringEv.id)] } });
-    const nb2 = cardOf(u, "이웃2:listening");
-    check("undo: the brought-forward card gets its due back (and the target's Again/Hard is gone)", nb2 && nb2.due > Date.now() + 24 * 3600_000 && cardOf(u, "강10:listening").reps === 3, JSON.stringify(u.data.cards.map((c) => [c.id, c.due - Date.now(), c.reps])));
-    check("undo: the blamed word's evidence is back", (await evid(BL, "이웃2")).evidence.b === 0 && (await evid(BL, "이웃2")).events[0].undone === true);
-    u = await BL.call("POST", "/sync/reviews", { body: { events: [und("강2:listening", at(), hardEv.id)] } });
-    check("undo: a Hard answer is reversed (card back, the other word's estimate back to its prior)", cardOf(u, "강2:listening").reps === 3 && (await evid(BL, "약2")).evidence.b === 0 && Math.abs((await evid(BL, "약2")).estimate - 0.5) < 1e-9);
-    const aBefore = (await evid(BL, "나1")).evidence;
-    u = await BL.call("POST", "/sync/reviews", { body: { events: [und("강1:listening", at(), goodEv.id)] } });
-    const aAfter = (await evid(BL, "나1")).evidence;
-    check("undo: a Good's evidence is reversed (a and the count of Goods go down by one)", aAfter.a === aBefore.a - 1 && aAfter.good === aBefore.good - 1 && (await evid(BL, "나1")).events.find((x) => x.eventId === goodEv.id || x.id) !== undefined);
-    u = await BL.call("POST", "/sync/reviews", { body: { events: [und("강9:listening", at(), dEv.id)] } });
-    const back = putsOf(BL, "돋").pop();
-    const chu = (await BL.call("GET", "/changes")).data.changes.find((c) => c.id === row.id);
-    check("undo: a demotion already sent is written back (PUT known) and its log row is marked undone", back.body.status === "known" && chu.undoneAt > 0 && (await evid(BL, "돋")).evidence.b === 1, JSON.stringify([back, chu]));
-
-    // a demotion still pending (the vocab API is down) is deleted by the undo
-    BL.vocab.failPut = true;
-    await ans(BL, "강11", 1, "bp", { blame: { kind: "word", lemma: "돋2" } });
-    const pEv = rev("강11:listening", at(), 1, { sentenceId: "bp", blame: { kind: "word", lemma: "돋2" } });
-    r = await BL.call("POST", "/sync/reviews", { body: { events: [pEv] } });
-    const pend = (await BL.call("GET", "/admin/outbox")).data.outbox.filter((o) => o.lemma === "돋2" && o.sent_at === null);
-    check("blame: with the vocab API down the demotion stays pending in the outbox", r.data.blame[0].demoted[0] === "돋2" && pend.length === 1 && pend[0].reason === "blame", JSON.stringify(pend));
-    await BL.call("POST", "/sync/reviews", { body: { events: [und("강11:listening", at(), pEv.id)] } });
-    BL.vocab.failPut = false;
-    const pend2 = (await BL.call("GET", "/admin/outbox")).data.outbox.filter((o) => o.lemma === "돋2" && o.sent_at === null);
-    check("undo: a demotion not yet sent is deleted from the outbox (nothing ever reaches the vocab API)", pend2.length === 0 && BL.vocab.rows.get("돋2").status === "known", JSON.stringify(pend2));
-
-    // revert from the Changes log
-    const rv = await BL.call("POST", `/changes/${row.id}/revert`);
-    check("changes: the log of an undone row cannot be reverted again (409)", rv.status === 409);
-    // demote 돋3 for real, then revert it from the log
-    await ans(BL, "강12", 1, "bu", { blame: { kind: "word", lemma: "돋3" } });
-    await ans(BL, "강12", 1, "bu", { blame: { kind: "word", lemma: "돋3" } });
-    const row3 = (await BL.call("GET", "/changes?kind=demotion")).data.changes.find((c) => c.lemma === "돋3");
-    const rv3 = await BL.call("POST", `/changes/${row3.id}/revert`);
-    const after3 = (await BL.call("GET", "/changes")).data.changes;
-    check("changes: revert writes the old status back, marks the row, logs a revert row and resets the word's evidence",
-      rv3.status === 200 && putsOf(BL, "돋3").pop().body.status === "known" && after3.find((c) => c.id === row3.id).undoneAt > 0
-      && after3[0].source === "revert" && after3[0].kind === "promotion" && (await evid(BL, "돋3")).evidence.b === 0, JSON.stringify([rv3.data, after3.slice(0, 2)]));
-    check("changes: reverting an unknown id is 404", (await BL.call("POST", "/changes/999999/revert")).status === 404);
-
-    // promotions: a card rule flip (review) and a probably-known flip
-    await BL.call("POST", "/admin/words", { body: { words: [{ lemma: "활용", english: "use" }] } });
-    BL.vocab.set("활용", "learning");
-    await BL.call("POST", "/admin/vocab-refresh");
-    await BL.call("POST", "/sync/reviews", { body: { events: ["spelling", "listening"].flatMap((k) => [rev(`활용:${k}`, now - 90 * DAY, 3), rev(`활용:${k}`, now - 90 * DAY + 11 * MIN, 3), rev(`활용:${k}`, now - 60 * DAY, 3), rev(`활용:${k}`, now - 20 * DAY, 3)]) } });
-    const prom = (await BL.call("GET", "/changes?kind=promotion")).data.changes.find((c) => c.lemma === "활용");
-    check("changes: both cards stable -> a promotion row from the card rule, with the stabilities in words", prom && prom.source === "review" && prom.from === "learning" && prom.to === "known" && /^Both cards are stable: listening \d+ d, spelling \d+ d/.test(prom.why), JSON.stringify(prom));
-    BL.vocab.set("프로", "learning"); await BL.call("POST", "/admin/vocab-refresh");
-    BL.vocab.setProbable("프로"); await BL.call("POST", "/admin/vocab-refresh");
-    const pk = (await BL.call("GET", "/changes?kind=promotion")).data.changes.find((c) => c.lemma === "프로");
-    check("changes: a probably-known flip seen in the vocab refresh is logged (source probable)", pk && pk.source === "probable" && pk.to === "known" && /^Probably known/.test(pk.why), JSON.stringify(pk));
-
-    const all = (await BL.call("GET", "/changes?kind=all")).data.changes;
-    const pg = (await BL.call("GET", "/changes?limit=2")).data;
-    check("changes: newest first, paging by `before`", all.every((c, i) => !i || all[i - 1].id > c.id) && pg.changes.length === 2 && pg.more === true
-      && (await BL.call("GET", `/changes?before=${pg.changes[1].id}&limit=50`)).data.changes.every((c) => c.id < pg.changes[1].id), JSON.stringify(pg));
-
-    // settings
-    check("settings: the blame keys are validated and have documented defaults",
-      (await BL.call("GET", "/settings")).data.settings.blame_again_share === 0.6 && (await BL.call("GET", "/settings")).data.settings.blame_demote_below === 0.65 && (await BL.call("GET", "/settings")).data.settings.blame_prior_explicit === 0.97
-      && (await BL.call("PUT", "/settings", { body: { blame_again_share: 2 } })).status === 400 && (await BL.call("PUT", "/settings", { body: { blame_min_misses: 0 } })).status === 400
-      && (await BL.call("PUT", "/settings", { body: { blame_enabled: "yes" } })).status === 400);
-    await BL.call("PUT", "/settings", { body: { blame_enabled: false } });
-    r = await ans(BL, "강1", 1, "bg");
-    check("settings: blame_enabled false -> the answer counts as before (no blame, no evidence rows)", r.data.blame.length === 0 && cardOf(r, "강1:listening").lapses === 1);
-    await BL.call("PUT", "/settings", { body: { blame_enabled: true } });
-    check("blame: a sentence that is not held (unknown id) counts as before, no blame", (await ans(BL, "강1", 3, "nosuch")).data.blame.length === 0);
-
-    // dry instance: the demotion is only a dry outbox row and the Changes log stays empty
-    await seedBlame(BD, { strong: ["강D"], plain: [], sentences: [mk("dd", "강D", ["가", "돋D"])], vocab: [["가", "known", "explicit"], ["돋D", "known", "guess"]] });
-    await ans(BD, "강D", 1, "dd", { blame: { kind: "word", lemma: "돋D" } });
-    r = await ans(BD, "강D", 1, "dd", { blame: { kind: "word", lemma: "돋D" } });
-    const dry = (await BD.call("GET", "/admin/outbox")).data.outbox.find((o) => o.lemma === "돋D");
-    check("blame: with VOCAB_WRITE off the demotion is a dry outbox row, nothing is sent and the Changes log shows nothing",
-      r.data.blame[0].demoted[0] === "돋D" && dry?.dry === 1 && putsOf(BD, "돋D").length === 0 && (await BD.call("GET", "/changes")).data.changes.length === 0, JSON.stringify(dry));
   }
 
   check(`held copies: every compared read (${freshCompared}) gave the same answer as a fresh read of the tables`, freshCompared > 100 && !freshDiffs.length, freshDiffs.slice(0, 3).join("\n"));

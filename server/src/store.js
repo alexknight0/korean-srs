@@ -2,7 +2,6 @@
 
 import { HttpError } from "./http.js";
 import { replay, preview } from "./fsrs.js";
-import { planAnswer, reverseAnswer } from "./blame.js";
 import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
 import { pick, validateForServe } from "./sentences.js";
@@ -18,8 +17,6 @@ import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuse
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
 const ID_RE = /^[A-Za-z0-9._:-]{1,80}$/; // no '~'
-const MAX_LEMMA = 60;
-const MAX_MARKS = 12;
 const MAX_MS = 300_000; // answer time is clamped to 5 minutes
 
 export const cardId = (lemma, kind) => `${lemma}:${kind}`;
@@ -36,7 +33,7 @@ export function cleanEvent(raw, now) {
   if (typeof raw.id !== "string" || !ID_RE.test(raw.id)) throw new HttpError(400, "bad event id");
   if (typeof raw.cardId !== "string" || !raw.cardId || raw.cardId.length > 120) throw new HttpError(400, "bad cardId");
   if (!Number.isInteger(raw.at) || raw.at <= 0) throw new HttpError(400, "at must be a time in ms");
-  const out = { id: raw.id, cardId: raw.cardId, kind, at: Math.min(raw.at, now + MAX_FUTURE_MS), rating: null, undoes: null, sentenceId: null, typed: null, ms: null, blame: null, marks: [] };
+  const out = { id: raw.id, cardId: raw.cardId, kind, at: Math.min(raw.at, now + MAX_FUTURE_MS), rating: null, undoes: null, sentenceId: null, typed: null, ms: null };
   // Answer time is optional and never a reason to refuse an event: anything that is not a non-negative integer is ignored.
   if (kind === "review" && Number.isInteger(raw.ms) && raw.ms >= 0) out.ms = Math.min(raw.ms, MAX_MS);
   if (kind === "review") {
@@ -54,29 +51,13 @@ export function cleanEvent(raw, now) {
     if (typeof raw.typed !== "string" || raw.typed.length > 200) throw new HttpError(400, "bad typed");
     out.typed = raw.typed;
   }
-  if (kind === "review") {
-    // What tripped the user up on a listening Again (src/blame.js) and the words the user set in the word popup around this answer
-    // (during = made while this card was on screen). Both are optional extras and never a reason to refuse an event: bad ones are ignored.
-    const b = raw.blame;
-    if (out.rating === 1 && b && typeof b === "object") {
-      if (b.kind === "target" || b.kind === "speed") out.blame = { kind: b.kind };
-      else if (b.kind === "word" && typeof b.lemma === "string" && b.lemma && b.lemma.length <= MAX_LEMMA) out.blame = { kind: "word", lemma: b.lemma };
-    }
-    if (Array.isArray(raw.marks)) {
-      for (const m of raw.marks.slice(0, MAX_MARKS)) {
-        if (m && typeof m.lemma === "string" && m.lemma && m.lemma.length <= MAX_LEMMA && ["known", "learning", "unknown"].includes(m.status) && typeof m.during === "boolean") {
-          out.marks.push({ lemma: m.lemma, status: m.status, during: m.during });
-        }
-      }
-    }
-  }
   return out;
 }
 
 async function eventsOfCards(db, ids) {
   const out = new Map(ids.map((i) => [i, []]));
   for (const id of ids) {
-    out.set(id, await rowsOf(q(db, "SELECT id, card_id, kind, rating, eff, at, undoes, received_at FROM reviews WHERE card_id = ?1", id)));
+    out.set(id, await rowsOf(q(db, "SELECT id, card_id, kind, rating, at, undoes, received_at FROM reviews WHERE card_id = ?1", id)));
   }
   return out;
 }
@@ -87,9 +68,7 @@ export async function recomputeCards(db, ids, settings) {
   const stmts = [];
   for (const id of ids) {
     const r = replay(logs.get(id), settings);
-    // A card brought forward by blame (bring_due) keeps the earlier due until it is reviewed again (last_review >= bring_at).
-    stmts.push(q(db, `UPDATE cards SET fsrs_json = ?2, stability = ?4, state = ?5, reps = ?6, lapses = ?7,
-      due = CASE WHEN ?3 IS NOT NULL AND bring_due IS NOT NULL AND bring_at IS NOT NULL AND (?8 IS NULL OR ?8 < bring_at) THEN MIN(?3, bring_due) ELSE ?3 END,
+    stmts.push(q(db, `UPDATE cards SET fsrs_json = ?2, due = ?3, stability = ?4, state = ?5, reps = ?6, lapses = ?7,
       last_review = ?8, first_review_at = ?9 WHERE id = ?1`,
     id, r.fsrs_json, r.due, r.stability, r.state, r.reps, r.lapses, r.last_review, r.first_review_at));
   }
@@ -123,7 +102,7 @@ export async function submitEvents(env, rawEvents, device, settings) {
   await refreshCache(env);
   const statuses = await loadStatuses(db);
 
-  const applied = [], duplicate = [], rejected = [], blame = [], afters = [];
+  const applied = [], duplicate = [], rejected = [];
   const affected = new Set();
   for (const e of events) {
     const card = await q(db, "SELECT id, lemma, kind FROM cards WHERE id = ?1", e.cardId).first();
@@ -133,37 +112,15 @@ export async function submitEvents(env, rawEvents, device, settings) {
       if (target?.kind === "undo") { rejected.push({ id: e.id, reason: "cannot undo an undo" }); continue; }
       if (target && target.card_id !== e.cardId) { rejected.push({ id: e.id, reason: "undo names another card's event" }); continue; }
     }
-    if (await q(db, "SELECT 1 AS x FROM reviews WHERE id = ?1", e.id).first()) { duplicate.push(e.id); continue; }
-    // A listening answer is evidence about every word of its sentence (src/blame.js). A failure there never loses the answer.
-    let plan = null;
-    if (e.kind === "review" && card.kind === "listening" && e.sentenceId && settings.blame_enabled) {
-      try {
-        // (an undo that arrived before its review cancels it: nothing to blame)
-        if (!(await q(db, "SELECT 1 AS x FROM reviews WHERE kind = 'undo' AND undoes = ?1", e.id).first())) plan = await planAnswer(env, { e, card, settings, now });
-      } catch (err) { console.error("blame failed", err); }
-    }
-    const [res] = await db.batch([
-      q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at, ms, eff)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
-      e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now, e.ms, plan && plan.eff !== e.rating ? plan.eff : null),
-      ...(plan?.stmts ?? []),
-    ]);
+    const res = await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at, ms)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+    e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now, e.ms).run();
     if (!res.meta.changes) { duplicate.push(e.id); continue; }
     applied.push(e.id);
     affected.add(e.cardId);
 
-    if (e.kind === "undo") {
-      if (card.kind === "listening") {
-        try { for (const id of await reverseAnswer(env, e.undoes)) affected.add(id); } catch (err) { console.error("blame undo failed", err); }
-      }
-      continue;
-    }
+    if (e.kind === "undo") continue;
 
-    if (plan) {
-      for (const id of plan.brought) affected.add(id);
-      afters.push(plan.after);
-      blame.push({ id: e.id, result: plan.result, culprits: plan.culprits, demoted: plan.demoted, broughtForward: plan.brought.map((id) => parseCardId(id).lemma) });
-    }
     if (card.kind === "listening" && e.sentenceId) {
       await recordSeen(db, card.lemma, e.sentenceId, e.at);
     }
@@ -172,10 +129,9 @@ export async function submitEvents(env, rawEvents, device, settings) {
   const ids = [...affected];
   await recomputeCards(db, ids, settings);
   const changes = await evaluateWords(env, [...new Set(ids.map((i) => parseCardId(i).lemma))], settings, statuses);
-  for (const after of afters) { try { await after(); } catch (err) { console.error("blame effects failed", err); } }
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
   const cards = (await cardRows(db, ids)).map((r) => cardView(r, now, settings));
-  return { applied, duplicate, rejected, cards, statusChanges: changes, blame, now };
+  return { applied, duplicate, rejected, cards, statusChanges: changes, now };
 }
 
 /** First use of a sentence in the current cycle, or the start of a new cycle when it was already used. */
@@ -199,19 +155,7 @@ async function evaluateWords(env, lemmas, settings, statuses) {
     }
     const status = statuses.get(lemma) ?? "unknown";
     const d = decide(by, status, settings);
-    if (d && (await enqueueStatus(env, lemma, d, "review"))) {
-      changes.push({ lemma, status: d });
-      // Changes log: a word becoming known, or falling from known back to learning, because of its cards (unknown -> learning is just the start of studying)
-      if ((d === "known" || status === "known") && env.VOCAB_WRITE === "on") { // (only real changes are logged)
-        const days = (k) => (by[k]?.introduced ? `${Math.round(by[k].stability)} d` : "no card yet");
-        const why = d === "known"
-          ? `Both cards are stable: listening ${days("listening")}, spelling ${days("spelling")} (known at ${settings.known_threshold} d)`
-          : `A card fell below ${settings.revert_threshold} d: listening ${days("listening")}, spelling ${days("spelling")}`;
-        await q(db, `INSERT INTO status_changes (at, lemma, from_status, to_status, kind, source, why, detail) VALUES (?1, ?2, ?3, ?4, ?5, 'review', ?6, ?7)`,
-          Date.now(), lemma, status === "unknown" ? null : status, d, d === "known" ? "promotion" : "demotion", why,
-          JSON.stringify({ listening: by.listening?.stability ?? null, spelling: by.spelling?.stability ?? null })).run();
-      }
-    }
+    if (d && (await enqueueStatus(env, lemma, d, "review"))) changes.push({ lemma, status: d });
   }
   return changes;
 }

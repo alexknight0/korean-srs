@@ -16,7 +16,6 @@ import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombs
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
 import { withStats } from "./d1stats.js";
 import { pruneLogs } from "./cache.js";
-import { listChanges, pruneBlame, revertChange, wordEvidence } from "./blame.js";
 import { chatContents, chatResponse, checkChatBody } from "./chat.js";
 import { D1_LIMIT_MESSAGE, d1ResetAt, isD1Limit } from "./failures.js";
 export { GeminiRelay } from "./chat.js";
@@ -53,7 +52,6 @@ export default {
       await env.DB.prepare("DELETE FROM deleted_words WHERE deleted_at < ?1").bind(Date.now() - TOMBSTONE_KEEP_MS).run();
     } catch (err) { console.error("tombstone prune failed", err); }
     try { await pruneLogs(env.DB); } catch (err) { console.error("change log prune failed", err); }
-    try { await pruneBlame(env.DB, (await getSettings(env.DB)).changes_keep_days); } catch (err) { console.error("blame prune failed", err); }
   },
 };
 
@@ -62,7 +60,6 @@ const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
   ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
-  ["GET", /^\/changes$/], ["POST", /^\/changes\/\d+\/revert$/], ["GET", /^\/words\/[^/]+\/evidence$/],
 ];
 
 function requireToken(identity) {
@@ -117,26 +114,11 @@ async function route(request, env, url, cors, identity) {
     throw new HttpError(502, `GitHub refused the dispatch${r.status ? ` (${r.status})` : ""}`);
   }
 
-  if (pathname === "/changes" && method === "GET") {
-    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 100);
-    const b = url.searchParams.get("before");
-    if (b !== null && !/^\d{1,15}$/.test(b)) throw new HttpError(400, "before must be a change id");
-    return json(await listChanges(db, { kind: url.searchParams.get("kind") ?? "all", limit, before: b === null ? null : Number(b) }), 200, cors);
-  }
-
   if (pathname === "/words" && method === "GET") return json(await wordsPage(env, await getSettings(db)), 200, cors);
 
   let m;
   if ((m = pathname.match(/^\/sentences\/([^/]+)\/bad$/)) && method === "POST") {
     return json(await markBad(db, decodeURIComponent(m[1])), 200, cors);
-  }
-
-  if ((m = pathname.match(/^\/changes\/(\d+)\/revert$/)) && method === "POST") {
-    return json(await revertChange(env, Number(m[1])), 200, cors);
-  }
-
-  if ((m = pathname.match(/^\/words\/([^/]+)\/evidence$/)) && method === "GET") {
-    return json(await wordEvidence(env, decodeLemma(m[1]), await getSettings(db)), 200, cors);
   }
 
   if ((m = pathname.match(/^\/words\/([^/]+)\/delete-info$/)) && method === "GET") {

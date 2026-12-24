@@ -40,9 +40,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
   "day": "2026-12-19",
   "settings": { "learning_steps": ["1m","10m"], "new_per_day": 10, "extra_new_step": 10, "desired_retention": 0.9,
     "known_threshold": 21, "revert_threshold": 14, "day_start_hour": 4, "timezone": "Australia/Brisbane",
-    "slow_replay_rate": 0.7, "blame_enabled": true, "blame_again_share": 0.6, "blame_demote_below": 0.65, "blame_min_misses": 2,
-    "blame_bring_share": 0.5, "blame_bring_hours": 8, "blame_prior_explicit": 0.97, "blame_prior_guess": 0.85, "blame_prior_learning": 0.5,
-    "blame_target_new_prior": 0.5, "blame_prior_strength": 4, "changes_keep_days": 365 },
+    "slow_replay_rate": 0.7 },
   "counts": { "learning": 2, "review": 7, "new_available": 4, "new_left": 8, "new_limit": 10,
     "introduced_today": 2, "extra_new_today": 0, "needs_sentences": 1 },
   "cards": [
@@ -63,7 +61,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
 * A listening prompt (and each of its `alts`) has an optional `sense` (English gloss, max 120 chars) when the sentence was written for one sense: always for a variant, and for ordinary words that spread over several senses. Clients show "Meaning here: <sense>" after the answer; absent = nothing to show. `alts` interleave the senses, and a card prefers an unseen sentence of a different sense than the last one served. For a variant, `lemma` is the variant key and `word` its gloss; a variant's card only ever gets sentences written for that variant.
 * A spelling prompt for a variant has `english` = the variant's gloss and `ko` = the **base** lemma (the answer to type; `shared/typein-cases.json` is unchanged). A word and its variants share one spelling, so they are never rivals for the hint (`hint` is computed on base strings; another word's confusability against a variant uses the variant's gloss).
 * `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
-* `preview.good/again` are what the card becomes after each button, for offline play and the button labels. `preview.hard` (additive) is what the card becomes when the server rates an Again as Hard (see "Blame" under `POST /sync/reviews`); clients that do not know it ignore it.
+* `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.
 * `audioUrl` is relative to the base URL and needs the Authorization header.
 * Listening prompts whose sentence has word data also carry (additive; absent otherwise, old clients ignore them):
@@ -87,19 +85,8 @@ Event shapes:
 events may arrive in any order and are replayed by `(at, arrival, id)`. An undo may arrive before the review it cancels. An undo of an undo is rejected.
 `ms` (optional, reviews only) is the time in ms from showing the card to answering; clients cap it at 60000. The server stores it (column `reviews.ms`) and clamps it to 300000;
 anything that is not a non-negative integer is ignored (stored NULL, never an error), so old clients and bad values still sync. An undo-redo re-answer sends the original `ms`.
-A listening review with `sentenceId` records the sentence as used. A review only ever changes the card it names (as in Anki): a Good never changes another word's card.
-An Again on a listening card with a `sentenceId` is split up by the blame model (below): the target may be rated **Hard** instead of Again (no lapse), and the other words of the sentence take part of the blame.
-
-Optional fields of a listening **Again** (reviews only; additive, anything invalid is ignored, never an error; `blame` on a Good is ignored):
-```json
-{ "id": "uuid-4", "cardId": "삽:listening", "rating": 1, "at": 1797675830000, "sentenceId": "sa1",
-  "blame": { "kind": "word", "lemma": "먹다" },
-  "marks": [ { "lemma": "먹다", "status": "learning", "during": true }, { "lemma": "책", "status": "known", "during": false } ] }
-```
-* `blame` = the user's answer to "What tripped you up?": `{"kind":"target"}` (the word itself: target Again), `{"kind":"word","lemma":"<lemma in the sentence>"}` (that word fully blamed, target Hard) or `{"kind":"speed"}` (speed/grammar: target Hard, nobody blamed). Absent = no tap: the server decides by shares.
-* `marks` (at most 12) = the words the user set to known/learning/unknown in the word popup: `during: true` for changes made while this card was on screen, `false` for changes still waiting in the offline queue from earlier. Every mark overrides the vocab state of that word for this answer; a `during: true` mark to `learning`/`unknown` counts exactly as a tapped culprit (share 1; target Hard unless the target itself was marked or tapped; no demotion is queued for it).
-
-**Blame (server, `server/src/blame.js`).** Counted words = the sentence's `lemmas` minus ignored words. P(known now) per word: the FSRS retrievability of its listening (else spelling) card when it has one; the target of a never-reviewed card 0.5; otherwise `(prior*k + a)/(k + a + b)` with the prior by where "known" came from (`blame_prior_explicit` 0.97 for explicit known, `blame_prior_guess` 0.85 for base list / loanword / family / probably known, `blame_prior_learning` 0.5), `k` = `blame_prior_strength` and `a`/`b` the stored evidence. Good: `a += 1` for every counted word. Again: noisy-AND, each word's share of the blame is `(1-p_i)/(1-prod p)`; without a tap the target keeps Again when its share is >= `blame_again_share`, otherwise it is rated Hard and every other word with share > 0.05 takes `b += share`. A known word without cards whose estimate falls below `blame_demote_below` after at least `blame_min_misses` sentences (share >= 0.2) is set to learning in the vocab API (source `korean-srs`, through the outbox); a word with cards and share >= `blame_bring_share` has its card brought forward (due within `blame_bring_hours`, no lapse). `blame_enabled: false` turns it all off (the answer counts as it pressed). A sentence that is not held (deleted) counts as before. Undo reverses all of it: evidence, Hard/Again, the brought-forward due, a demotion still in the outbox (deleted) or already sent (the old status is written back while the word is still learning from it). The stored `reviews.rating` stays what was pressed (stats use it); `reviews.eff` holds the rating the scheduler used (1/2/3).
+A listening review with `sentenceId` records the sentence as used. A review only ever changes the card it names (as in Anki):
+the other words in the sentence get no credit and no penalty.
 
 Response:
 ```json
@@ -108,12 +95,10 @@ Response:
   "cards": [ { "id": "삽:spelling", "lemma": "삽", "kind": "spelling", "state": 1, "due": 1797676400000, "stability": 2.3, "reps": 1, "lapses": 0,
               "preview": { "good": { "due": 0, "state": 2, "stability": 0 }, "again": { "due": 0, "state": 1, "stability": 0 } } } ],
   "statusChanges": [ { "lemma": "삽", "status": "learning" } ],
-  "blame": [ { "id": "uuid-4", "result": "hard", "culprits": [ { "lemma": "먹다", "share": 1 } ], "demoted": [], "broughtForward": [] } ],
   "now": 1797675815921
 }
 ```
-`blame` (additive, empty when there was none) has one entry per applied listening review that was blame-processed: `result` is `good`, `hard` or `again` (what the scheduler used), `culprits` the words that took blame with their share (0-1), `demoted` the words set to learning, `broughtForward` the words whose card was brought forward (those cards are in `cards`).
-`cards` holds every card whose state changed (the cards the events name, and cards brought forward or restored by blame). `statusChanges` are the known/learning writes decided
+`cards` holds every card whose state changed (the cards the events name). `statusChanges` are the known/learning writes decided
 for the vocab API (real when `VOCAB_WRITE=on`, otherwise recorded as dry rows). `rejected.reason` is one of `unknown card`,
 `cannot undo an undo`, `undo names another card's event`.
 
@@ -236,16 +221,6 @@ Worker configuration: secret `GITHUB_DISPATCH_TOKEN` (fine-grained token, only t
 `{ "settings": { ...all keys as in the batch example... } }`. PUT takes a partial object, validates every key (400 on unknown keys or bad values), and returns all settings.
 Keys: `learning_steps` (list like `"1m"`, `"10m"`, `"1h"`, `"1d"`), `new_per_day` 0-500, `extra_new_step` 1-200, `desired_retention` 0.7-0.99, `known_threshold` days,
 `revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `slow_replay_rate` 0.3-1.
-Blame keys (defaults in brackets, see `POST /sync/reviews`): `blame_enabled` (true), `blame_again_share` 0.05-0.95 (0.6), `blame_demote_below` 0.1-0.95 (0.65), `blame_min_misses` 1-10 (2), `blame_bring_share` 0.05-1 (0.5), `blame_bring_hours` 1-168 (8), `blame_prior_explicit` 0.5-0.999 (0.97), `blame_prior_guess` 0.3-0.999 (0.85), `blame_prior_learning` 0.05-0.95 (0.5), `blame_target_new_prior` 0.05-0.95 (0.5), `blame_prior_strength` 1-50 (4), `changes_keep_days` 1-3650 (365). Tune with e.g. `PUT /settings {"blame_demote_below":0.6}`.
-
-### `GET /changes?kind=all|demotion|promotion&limit=50&before=<id>` (device)
-The Changes log: automatic status changes, newest first. `{ "changes": [ { "id", "at", "lemma", "from": "known|learning|null", "to": "known|learning|unknown", "kind": "demotion|promotion", "source": "blame|review|probable|revert", "why": "Missed in 3 sentences: “…”, “…” (now 58% sure you know it)", "detail": {...}|null, "eventId", "undoneAt": ms|null } ], "more": true }`. `limit` 1-100, `before` pages by id (400 for a bad `kind` or `before`). Sources: `blame` (a known word without cards fell below the threshold), `review` (the card rule: both cards >= `known_threshold` promotes; a card below `revert_threshold` demotes), `probable` (the vocab API's probably-known rule flipped for a word seen in the cache refresh), `revert` (a revert below). Only real changes are logged (nothing with `VOCAB_WRITE` off). Bounded: the cron keeps `changes_keep_days` (365) days and 5000 rows.
-
-### `POST /changes/:id/revert` (device)
-Writes the row's old status back to the vocab API (`from`, `null` = `unknown`), marks the row undone, resets the word's evidence (its prior returns) and logs a `revert` row. `{ "id", "reverted": true, "lemma", "status", "applied", "dry" }`. 404 unknown id, 409 already reverted, 502 (nothing changed) when the vocab API write fails.
-
-### `GET /words/:lemma/evidence` (device)
-`{ "lemma", "estimate": 0.83, "source": "card|evidence|prior", "card": "listening|spelling|null", "prior": 0.85, "priorVia": "explicit|guess|family|loanword|reviews|learning|unknown", "evidence": { "a", "b", "good", "blamed" }, "events": [ { "id", "at", "sentenceId", "ko", "outcome": "good|blamed|tapped|marked", "share": null|0.4, "undone": false } ] }` with the last 5 evidence events. Not polled by clients.
 
 ### `GET /overview` (device)
 The home screen (like Anki's deck list): what each way of studying has now, with the same rules as `/sync/batch`
@@ -342,7 +317,7 @@ scheduled interval < 21 d), `mature` (>= 21 d). Day = app day (`tz`, `day_start_
 ## Rules the server applies
 
 * Both cards need stability >= `known_threshold` (21 d) to promote a word to `known`; a known word drops to `learning` only when either card is below `revert_threshold` (14 d) and both cards have been introduced. `ignored` is never overwritten except by `unsuspend`. Introducing a word writes `learning` only if the vocab API has no status for it.
-* A review changes only the card it names, with one exception: an Again on a listening card is split by the blame model (see `POST /sync/reviews`), so another word's card may be brought forward (never lapsed) and a known word without cards may be set to learning. A Good never touches another word's card; it only feeds that word's evidence.
+* A review changes only the card it names. The other words in a listening sentence get no credit and no penalty (the Anki model).
 * A sentence is served only when every lemma except its target and extras is known or ignored in the vocab API's effective status (probably-known included), checked at serve time. Sentences do not repeat until the word's pool is used up, then a new cycle starts; the same sentence is never served twice in a row.
 * A variant is cached from the vocab API's `GET /variants?lang=ko` after each normal refresh: rows go to `variant_cache` and to `vocab_cache` (`via = 'variant'`, so every status lookup by key works; a variant with status `unknown` is not cached), unchanged rows are not rewritten. A variant that disappears suspends its word (`reason` `variant removed`, nothing written back).
 * The vocab cache refreshes lazily (older than 2 min on batch/review/admin calls) and every 30 minutes by cron.

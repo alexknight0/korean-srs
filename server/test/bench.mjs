@@ -42,8 +42,6 @@ for (let i = 0; i < 3000; i++) {
   sql.push(`INSERT INTO reviews (id, card_id, kind, rating, at, received_at) VALUES ('r${i}', ${esc(c)}, 'review', 3, ${now - Math.floor(i / 100) * 86400_000 - i * 1000}, ${now});`);
 }
 for (let i = 0; i < 2500; i++) sql.push(`INSERT INTO sentence_seen (lemma, sentence_id, cycle, at) VALUES (${esc(lem(150 + (i % 850)))}, ${esc(`s${150 + (i % 850)}-${i % 4}`)}, 1, ${now - i * 1000});`);
-// an 8-word sentence for the blame answer below (7 known words without cards plus the target)
-sql.push(`INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, audio_key, status, created_at) VALUES ('bench8', ${esc(lem(200))}, '여덟 단어 문장', 'eight words', ${esc(JSON.stringify([lem(200), ...Array.from({ length: 7 }, (_, k) => `단어${1100 + k}`)]))}, '[]', 'audio/b8.mp3', 'active', ${now});`);
 sql.push(`INSERT INTO sync_runs (id, source, state, started_at, updated_at, finished_at, planned, done) VALUES ('run1', 'cloud', 'done', ${now - 3600_000}, ${now - 3000_000}, ${now - 3000_000}, 20, 20);`);
 for (let i = 0; i < 20; i++) sql.push(`INSERT INTO sync_words (lemma, run_id, stage, n, total, updated_at) VALUES (${esc(lem(i))}, 'run1', 'done', 5, 5, ${now});`);
 // the vocab cache counts as just refreshed, for a long time, so no request reaches the (absent) vocab API
@@ -84,11 +82,6 @@ try {
   const c = batch.cards[0];
   const rv = await call("POST", "/sync/reviews", { events: [{ id: `b${Date.now()}`, cardId: c.id, at: Date.now(), rating: 3 }] });
   console.log(`${label}  POST /sync/reviews  status ${rv.status}  rows read ${rv.read}  written ${rv.written}  queries ${rv.queries}`);
-  // a listening Again of an 8-word sentence: evidence (about 8 rows read), blame, evidence rows written (the step-1 numbers of the blame build)
-  const ba = await call("POST", "/sync/reviews", { events: [{ id: `ba${Date.now()}`, cardId: `${lem(200)}:listening`, at: Date.now(), rating: 1, sentenceId: "bench8" }] });
-  console.log(`${label}  POST /sync/reviews (listening Again, 8-word sentence, blame)  status ${ba.status}  rows read ${ba.read}  written ${ba.written}  queries ${ba.queries}`);
-  const bg = await call("POST", "/sync/reviews", { events: [{ id: `bg${Date.now()}`, cardId: `${lem(200)}:listening`, at: Date.now() + 1, rating: 3, sentenceId: "bench8" }] });
-  console.log(`${label}  POST /sync/reviews (listening Good, 8-word sentence, blame)  status ${bg.status}  rows read ${bg.read}  written ${bg.written}  queries ${bg.queries}`);
   const after = await call("GET", "/sync/batch");
   console.log(`${label}  GET /sync/batch (after a review)  rows read ${after.read}`);
   const chat = await call("POST", "/chat", { sentence: "s0-0", whole: true, messages: [] });

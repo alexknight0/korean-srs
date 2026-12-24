@@ -101,8 +101,6 @@ test("copies follow every kind of change made by SQL, from memory and from the s
     ["sentence word data only (not held)", "UPDATE sentences SET words = '{}' WHERE id = 's4-1'"],
     ["sentence insert and delete", "INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, audio_key, status, created_at) VALUES ('n1', 'w9', 'k', 'e', '[\"w9\"]', '[]', 'a', 'active', 1); DELETE FROM sentences WHERE id = 's0-0'"],
     ["card review", "UPDATE cards SET state = 2, reps = reps + 1, first_review_at = 5 WHERE id = 'w7:listening'"],
-    ["card brought forward by blame (bring_due)", "UPDATE cards SET due = 5, bring_due = 5, bring_event = 'e1', bring_at = 4 WHERE id = 'w7:listening'"],
-    ["review with an effective rating (Hard)", `INSERT INTO reviews (id, card_id, kind, rating, eff, at, received_at) VALUES ('r98', 'w7:listening', 'review', 1, 2, ${now - 2}, ${now})`],
     ["word suspend and priority", "UPDATE words SET state = 'suspended' WHERE lemma = 'w8'; UPDATE words SET priority = 9 WHERE lemma = 'w20'"],
     ["word and cards added", "INSERT INTO words (lemma, english, created_at) VALUES ('nw', 'n', 1); INSERT INTO cards (id, lemma, kind) VALUES ('nw:spelling', 'nw', 'spelling')"],
     ["word and cards deleted", "DELETE FROM cards WHERE lemma = 'w9'; DELETE FROM words WHERE lemma = 'w9'"],

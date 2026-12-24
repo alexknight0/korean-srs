@@ -7,7 +7,6 @@ import { newestSeqs, rowsByKey, syncedCopy } from "./cache.js";
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CHUNK = 500;
-const MAX_FLIPS = 50; // Changes log rows per refresh page for probably-known flips
 const MAX_CONFIRMS = 10; // vocab API confirm calls per refresh (subrequest limit)
 export const SOURCE = "korean-srs";
 
@@ -178,9 +177,7 @@ async function refreshRows(env, { force = false } = {}) {
       const keep = body.words.filter((w) => !(w.status === "unknown" || w.via === "none"));
       const wasLearning = await learningAmong(db, body.words.filter((w) => w.status !== "learning").map((w) => w.lemma));
       const stmts = [...deleteRows(db, gone), ...upsertRows(db, keep)];
-      const flips = body.words.length ? probableFlips(await loadVocab(db), body.words) : []; // (the copy as it was before this batch)
       if (stmts.length) await db.batch(stmts); // (an empty batch is an error: nothing changed since the last read)
-      if (flips.length) await logFlips(db, flips);
       await mirrorDeletes(env, wasLearning);
       n += body.words.length;
       last = body;
@@ -193,27 +190,6 @@ async function refreshRows(env, { force = false } = {}) {
     console.error("vocab refresh failed", err);
     return { refreshed: false, error: String(err?.message ?? err) };
   }
-}
-
-/** Words whose "known only because reviews say so" (probably known) changed with this page of rows, for the Changes log. */
-function probableFlips(held, words) {
-  const out = [];
-  for (const w of words) {
-    if (isVariantKey(w.lemma)) continue;
-    const old = held.get(w.lemma);
-    const was = old?.status === "known" && old.via === "reviews", now = w.status === "known" && w.via === "reviews";
-    if (was === now) continue;
-    if (was && w.status === "known") continue; // now known outright: still known
-    out.push({ lemma: w.lemma, from: old?.status ?? null, to: now ? "known" : (w.status === "unknown" || w.via === "none" ? "unknown" : w.status), probable: now });
-  }
-  return out.slice(0, MAX_FLIPS);
-}
-
-async function logFlips(db, flips) {
-  const at = Date.now();
-  await db.batch(flips.map((f) => db.prepare(`INSERT INTO status_changes (at, lemma, from_status, to_status, kind, source, why, detail) VALUES (?1, ?2, ?3, ?4, ?5, 'probable', ?6, NULL)`)
-    .bind(at, f.lemma, f.from, f.to, f.to === "known" ? "promotion" : "demotion",
-      f.probable ? "Probably known: your reviews in the vocab API now count it as known" : "No longer counted as known from your reviews (changed in the vocab API)")));
 }
 
 const VOCAB_SQL = "SELECT rowid AS _r, lemma, status, via FROM vocab_cache";

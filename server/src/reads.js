@@ -133,7 +133,7 @@ export const loadDeck = (db) => deckCopy(db);
 
 // ---------- the review log and the seen log ----------
 
-const REVIEW_COLS = "id, card_id, kind, rating, eff, at, undoes, received_at, ms";
+const REVIEW_COLS = "id, card_id, kind, rating, at, undoes, received_at, ms";
 const SEEN_COLS = "lemma, sentence_id, cycle, at";
 const split = (rows) => ({ rows: rows.map(({ _r, ...v }) => v), max: rows.length ? rows[rows.length - 1]._r : null });
 

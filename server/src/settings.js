@@ -10,19 +10,6 @@ export const DEFAULTS = {
   day_start_hour: 4,
   timezone: "Australia/Brisbane",
   slow_replay_rate: 0.7,
-  // Blame for listening answers (src/blame.js, README "Blame and evidence"). Tune with PUT /settings.
-  blame_enabled: true,
-  blame_again_share: 0.6,    // an untapped Again keeps the target's Again when the target's share of the blame is at least this
-  blame_demote_below: 0.65,  // a known word without cards whose estimate falls below this is set to learning
-  blame_min_misses: 2,       // ... after at least this many sentences blamed it (share >= 0.2)
-  blame_bring_share: 0.5,    // a word with cards whose share is at least this has its card brought forward
-  blame_bring_hours: 8,      // ... to be due within this many hours
-  blame_prior_explicit: 0.97, // P(known) of a word marked known in the vocab API
-  blame_prior_guess: 0.85,    // ... of a word known by the base list, loanword, family or probably-known rule
-  blame_prior_learning: 0.5,  // ... of a learning / unknown word without cards
-  blame_target_new_prior: 0.5, // ... of the target word of a card that has never been reviewed
-  blame_prior_strength: 4,    // pseudo-observations the prior counts for against the evidence
-  changes_keep_days: 365,     // the Changes log keeps this many days
 };
 
 const CHECKS = {
@@ -35,18 +22,6 @@ const CHECKS = {
   day_start_hour: (v) => Number.isInteger(v) && v >= 0 && v <= 12,
   timezone: (v) => { try { new Intl.DateTimeFormat("en", { timeZone: v }); return typeof v === "string"; } catch { return false; } },
   slow_replay_rate: (v) => typeof v === "number" && v >= 0.3 && v <= 1,
-  blame_enabled: (v) => typeof v === "boolean",
-  blame_again_share: (v) => typeof v === "number" && v >= 0.05 && v <= 0.95,
-  blame_demote_below: (v) => typeof v === "number" && v >= 0.1 && v <= 0.95,
-  blame_min_misses: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
-  blame_bring_share: (v) => typeof v === "number" && v >= 0.05 && v <= 1,
-  blame_bring_hours: (v) => typeof v === "number" && v >= 1 && v <= 168,
-  blame_prior_explicit: (v) => typeof v === "number" && v >= 0.5 && v <= 0.999,
-  blame_prior_guess: (v) => typeof v === "number" && v >= 0.3 && v <= 0.999,
-  blame_prior_learning: (v) => typeof v === "number" && v >= 0.05 && v <= 0.95,
-  blame_target_new_prior: (v) => typeof v === "number" && v >= 0.05 && v <= 0.95,
-  blame_prior_strength: (v) => typeof v === "number" && v >= 1 && v <= 50,
-  changes_keep_days: (v) => Number.isInteger(v) && v >= 1 && v <= 3650,
 };
 
 export async function getSettings(db) {
