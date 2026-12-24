@@ -1,7 +1,7 @@
 // nextSentence (offline.js): a listening card that comes back plays the word's next sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextSentence, fillAltWords, queueWordState, setWordState, hasPendingState, flush, hooks, S } from '../offline.js';
+import { answer, nextSentence, fillAltWords, queueWordState, setWordState, hasPendingState, flush, hooks, S } from '../offline.js';
 import { setTokenSource } from '../api.js';
 
 test('a returning listening card rotates through its sentences', () => {
@@ -118,4 +118,19 @@ test('forgetWord drops the cards, history, answers and queued changes of a word 
   Object.assign(S, { queue: [card('사과'), card('사과#kr1.1')], history: [], events: [], ops: [] });
   forgetWord('사과#kr1.1');
   assert.deepEqual(S.queue.map((c) => c.id), ['사과:spelling']);
+});
+
+test('a listening Again blaming another word or speed is placed with the Hard preview; target tap and untapped stay Again', () => {
+  const step = (due) => ({ due, state: 1, stability: 1 });
+  const mk = () => ({ id: '가:listening', kind: 'listening', lemma: '가', reps: 0, prompt: { sentenceId: 's1', ko: 'x' },
+    preview: { good: { due: 9e15, state: 2 }, hard: step(Date.now() + 5 * 60e3), again: step(Date.now() + 60e3) } });
+  const dueAfter = (extra) => { Object.assign(S, { queue: [mk()], history: [], events: [], ops: [] }); const ev = answer(S.queue[0], 1, extra); return { ev, due: S.queue[0].localDue }; };
+  const hard = dueAfter({ blame: { kind: 'word', lemma: '책' } });
+  assert.equal(hard.ev.blame.lemma, '책');
+  assert.ok(hard.due - Date.now() > 4 * 60e3, 'word tap: Hard step');
+  assert.ok(dueAfter({ blame: { kind: 'speed' } }).due - Date.now() > 4 * 60e3, 'speed: Hard step');
+  assert.ok(dueAfter({ marks: [{ lemma: '책', status: 'learning', during: true }] }).due - Date.now() > 4 * 60e3, 're-mark during the card: Hard step');
+  assert.ok(dueAfter({ marks: [{ lemma: '책', status: 'learning', during: false }] }).due - Date.now() < 2 * 60e3, 'an older queued mark is not a culprit');
+  assert.ok(dueAfter({ blame: { kind: 'target' }, marks: [{ lemma: '책', status: 'learning', during: true }] }).due - Date.now() < 2 * 60e3, 'target tap: Again');
+  assert.ok(dueAfter({}).due - Date.now() < 2 * 60e3, 'no tap: Again');
 });

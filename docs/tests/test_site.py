@@ -1538,9 +1538,8 @@ def test_blame_step(browser, base, info, errors):
         check("Tripped you up: 책" in toast and "Set to learning: 별" in toast, f"blame ({scheme}): the result is shown: {toast}")
         ev = [e for e in sent if e.get("rating") == 1]
         check(len(ev) == 1 and ev[0]["blame"] == {"kind": "word", "lemma": "책"} and ev[0]["sentenceId"] == "sa1", f"blame ({scheme}): the tap goes with the answer {ev}")
-        if scheme == "light":
-            page.screenshot(path=f"{shots}/blame-web-{scheme}-result.png")
-        ctx.close()
+        page.screenshot(path=f"{shots}/blame-web-{scheme}-result.png")
+        ctx.unroute_all(behavior="ignoreErrors"); ctx.close()  # routes still fetching /sync/batch would otherwise fail the next context
 
     # keyboard: 1 = Again, then t / s / a number / Enter; z goes back; Good never asks
     sent.clear()
@@ -1554,7 +1553,7 @@ def test_blame_step(browser, base, info, errors):
     page.keyboard.press("2")
     settled()(page)
     check(sent[-1]["rating"] == 3 and "blame" not in sent[-1], f"blame: a Good does not ask {sent[-1]}")
-    ctx.close()
+    ctx.unroute_all(behavior="ignoreErrors"); ctx.close()  # routes still fetching /sync/batch would otherwise fail the next context
     for key, want in (("t", {"kind": "target"}), ("s", {"kind": "speed"}), ("2", {"kind": "word", "lemma": "달"}), ("Enter", None)):
         sent.clear()
         ctx, page = fresh()
@@ -1564,7 +1563,7 @@ def test_blame_step(browser, base, info, errors):
         page.keyboard.press(key)
         settled()(page)
         check(len(sent) == 1 and sent[0].get("blame") == want and sent[0]["rating"] == 1, f"blame: key {key} sends {want}: {sent}")
-        ctx.close()
+        ctx.unroute_all(behavior="ignoreErrors"); ctx.close()  # routes still fetching /sync/batch would otherwise fail the next context
 
     # a word re-marked in the popup while the card is on screen: no step, the mark goes with the answer; earlier queued changes ride along too
     sent.clear()
@@ -1584,7 +1583,7 @@ def test_blame_step(browser, base, info, errors):
     check(len(ev) == 1 and {"lemma": "책", "status": "learning", "during": True} in ev[0].get("marks", []) and "blame" not in ev[0], f"blame: the re-marked word travels with the answer {ev}")
     page.wait_for_timeout(500)
     ctx.unroute_all(behavior="ignoreErrors")
-    ctx.close()
+    ctx.unroute_all(behavior="ignoreErrors"); ctx.close()  # routes still fetching /sync/batch would otherwise fail the next context
 
     # offline: the choice is queued and sent with its marks later; Undo takes the answer back as before
     sent.clear()
@@ -1597,7 +1596,7 @@ def test_blame_step(browser, base, info, errors):
     ev = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).events[0]")
     check(ev["blame"] == {"kind": "word", "lemma": "별"}, f"blame: queued offline with the tap {ev}")
     ctx.set_offline(False)
-    ctx.close()
+    ctx.unroute_all(behavior="ignoreErrors"); ctx.close()  # routes still fetching /sync/batch would otherwise fail the next context
 
 
 def test_design_shots(browser, base, info, admin, errors):

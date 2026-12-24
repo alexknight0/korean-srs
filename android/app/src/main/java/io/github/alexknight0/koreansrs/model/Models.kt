@@ -55,7 +55,7 @@ data class Step(val due: Long, val state: Int, val stability: Double = 0.0, @Ser
 
 /** What a card becomes after each button (for button labels and offline play). */
 @Serializable
-data class Preview(val good: Step? = null, val again: Step? = null)
+data class Preview(val good: Step? = null, val again: Step? = null, val hard: Step? = null)
 
 @Serializable
 data class Hint(val pattern: String = "", val shown: List<Int> = emptyList())

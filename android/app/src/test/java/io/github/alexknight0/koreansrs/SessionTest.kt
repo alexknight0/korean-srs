@@ -226,4 +226,21 @@ class SessionTest {
         assertEquals(1, s.state.history.size)
         assertEquals(tap, s.state.history.single().blame); assertEquals(marks, s.state.history.single().marks)
     }
+
+    @Test
+    fun hardPreviewIsUsedWhenAnotherWordOrSpeedTookTheBlame() {
+        val now0 = now
+        fun dueFor(blame: io.github.alexknight0.koreansrs.model.BlameTap?, marks: List<io.github.alexknight0.koreansrs.model.WordMark> = emptyList()): Long {
+            val card = listening("가").copy(preview = io.github.alexknight0.koreansrs.model.Preview(
+                again = io.github.alexknight0.koreansrs.model.Step(now0 + 60_000, 1), hard = io.github.alexknight0.koreansrs.model.Step(now0 + 600_000, 1)))
+            val s = session(card)
+            s.answer(card, 1, now0, sentenceId = "s-가", blame = blame, marks = marks)
+            return s.state.queue.single().localDue!!
+        }
+        assertEquals(now0 + 600_000, dueFor(io.github.alexknight0.koreansrs.model.BlameTap("word", "책")))
+        assertEquals(now0 + 600_000, dueFor(io.github.alexknight0.koreansrs.model.BlameTap("speed")))
+        assertEquals(now0 + 600_000, dueFor(null, listOf(io.github.alexknight0.koreansrs.model.WordMark("책", "learning", true))))
+        assertEquals(now0 + 60_000, dueFor(io.github.alexknight0.koreansrs.model.BlameTap("target")))
+        assertEquals(now0 + 60_000, dueFor(null))
+    }
 }

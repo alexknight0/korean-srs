@@ -84,7 +84,9 @@ export function answer(card, rating, extra = {}, now = Date.now()) {
   S.history.push({ eventId: ev.id, card: structuredClone(card), ms: ev.ms });
   if (S.history.length > MAX_HISTORY) S.history.shift();
   S.queue = S.queue.filter((c) => c.id !== card.id);
-  const p = card.preview?.[rating === 3 ? "good" : "again"];
+  // A listening Again that blames another word (a tap, or a word just re-marked) or speed / grammar becomes Hard on the server (no lapse).
+  const hard = rating === 1 && card.preview?.hard && extra.blame?.kind !== "target" && (extra.blame?.kind === "word" || extra.blame?.kind === "speed" || extra.marks?.some((m) => m.during && m.status !== "known"));
+  const p = card.preview?.[rating === 3 ? "good" : hard ? "hard" : "again"];
   if (p) {
     if ((p.state === 1 || p.state === 3) && p.due - now <= LEARN_AHEAD) {
       // Learning step: back into the queue at its due time. The preview of the step after this one is not

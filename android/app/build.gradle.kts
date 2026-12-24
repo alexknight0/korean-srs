@@ -18,6 +18,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Experimental branch: installs side by side with the real app (own name, see src/debug/res/values/strings.xml).
+            applicationIdSuffix = ".experimental"
+        }
         release {
             isMinifyEnabled = false
             // Sideloaded only: sign with the debug key so it installs over the debug build.

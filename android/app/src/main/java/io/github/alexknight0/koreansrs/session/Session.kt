@@ -81,7 +81,9 @@ class Session(
         val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId, ms = ms,
             blame = blame, marks = marks.takeIf { it.isNotEmpty() })
         var queue = state.queue.filter { it.id != card.id }
-        val p = card.preview?.let { if (rating == 3) it.good else it.again }
+        // A listening Again that blames another word (tap or re-mark) or speed / grammar is Hard on the server (no lapse).
+        val hard = rating == 1 && blame?.kind != "target" && (blame?.kind == "word" || blame?.kind == "speed" || marks.any { it.during && it.status != "known" })
+        val p = card.preview?.let { if (rating == 3) it.good else if (hard) (it.hard ?: it.again) else it.again }
         if (p != null) {
             if ((p.state == 1 || p.state == 3) && p.due - now <= LEARN_AHEAD) {
                 // The preview of the step after this one is unknown until the server answers, so it is cleared.
