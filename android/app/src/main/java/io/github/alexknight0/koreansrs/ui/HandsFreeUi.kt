@@ -46,14 +46,14 @@ import io.github.alexknight0.koreansrs.handsfree.HfPhase
 import io.github.alexknight0.koreansrs.handsfree.HfState
 import io.github.alexknight0.koreansrs.handsfree.StoppedBy
 
-private const val COMMANDS = "stop · english · good · again · undo · repeat · exit"
+private const val COMMANDS = "stop · english · good · again · undo · repeat (or start, resume) · exit"
 
 private fun granted(ctx: android.content.Context, p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
 
 /** One line of what the mode is doing now. */
 fun hfStatus(s: HfState, pauseSec: Double): String = when (s.phase) {
     HfPhase.PLAYING, HfPhase.GAP, HfPhase.LOADING -> "Repeating the Korean with ${pauseSec.toString().removeSuffix(".0")} s pauses"
-    HfPhase.STOPPED -> if (s.stoppedBy == StoppedBy.TIMEOUT) "No command heard for a while, so it stopped. Say repeat to go on." else "Stopped. Say repeat to go on."
+    HfPhase.STOPPED -> if (s.stoppedBy == StoppedBy.TIMEOUT) "No command heard for a while, so it stopped. Say repeat, start or resume to go on." else "Stopped. Say repeat, start or resume to go on."
     HfPhase.ENGLISH -> "Speaking the English"
     HfPhase.FOCUS_PAUSED -> "Paused: another app is playing"
     HfPhase.DONE -> s.message ?: "No more cards"

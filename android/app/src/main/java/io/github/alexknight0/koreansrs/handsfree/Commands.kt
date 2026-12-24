@@ -25,7 +25,7 @@ private val STRICT: Map<String, Command> =
         words(Command.GOOD, "good goods gud great correct right yes yeah perfect nice") +
         words(Command.AGAIN, "again fail failed fails wrong incorrect nope agin") +
         words(Command.UNDO, "undo undone undue") +
-        words(Command.REPEAT, "repeat replay play resume continue korean") +
+        words(Command.REPEAT, "repeat replay play resume continue start restart korean") +
         words(Command.EXIT, "exit end quit leave close")
 
 /** Common mis-hearings of a command. Only counted when the whole utterance is that one word ("could you" is not Good). */

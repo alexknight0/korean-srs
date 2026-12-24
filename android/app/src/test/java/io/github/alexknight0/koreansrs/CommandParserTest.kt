@@ -25,7 +25,7 @@ class CommandParserTest {
         for (w in listOf("wrong", "failed", "incorrect", "nope")) assertEquals(Command.AGAIN, p(w), w)
         for (w in listOf("great", "correct", "yes", "perfect")) assertEquals(Command.GOOD, p(w), w)
         for (w in listOf("pause", "halt", "wait", "enough")) assertEquals(Command.STOP, p(w), w)
-        for (w in listOf("play", "resume", "replay", "continue")) assertEquals(Command.REPEAT, p(w), w)
+        for (w in listOf("play", "resume", "replay", "continue", "start", "restart")) assertEquals(Command.REPEAT, p(w), w)
         for (w in listOf("translate", "translation", "meaning")) assertEquals(Command.ENGLISH, p(w), w)
         for (w in listOf("quit", "leave")) assertEquals(Command.EXIT, p(w), w)
     }
