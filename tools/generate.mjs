@@ -20,7 +20,7 @@ import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 import { workerToken } from './env.mjs';
 import { info, say, isQuiet, httpError, statusOf, errText } from './quiet.mjs';
-import { startRun, stage as reportStage, finishRun } from './progress.mjs';
+import { startRun, stage as reportStage, finishRun, setPlanned } from './progress.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
 const MAX_POOL = 20; // never keep more than this many unseen sentences for a word
@@ -93,7 +93,9 @@ const stage = (...a) => { if (report) reportStage(...a); };
 const needOf = (w) => Math.min(perWord, MAX_POOL) - w.unseen;
 const queue = todo.filter((w) => needOf(w) > 0);
 if (report && queue.length) {
-  await startRun({ planned: queue.length }); // (a no-op when sync-learning already made the run: MALMUN_RUN_ID)
+  // (a no-op when sync-learning already made the run, MALMUN_RUN_ID; then its count is corrected to the words this run
+  // really does: sync-learning counted every word that needs sentences, which --max-words may cut, e.g. 67 -> 20)
+  if (process.env.MALMUN_RUN_ID) await setPlanned(queue.length); else await startRun({ planned: queue.length });
   for (const w of queue) stage(w.lemma, 'queued');
 }
 // Why a word failed, for the page: a short reason without vocabulary text.

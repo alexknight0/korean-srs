@@ -25,7 +25,7 @@ const env = { GITHUB_ACTIONS: 'true', GITHUB_SERVER_URL: 'https://github.com', G
 test('run lifecycle: source cloud, run url, batched stages, finish', async () => {
   const f = await fake(ok);
   try {
-    const r = createReporter({ base: f.base, token: 'tok', env });
+    const r = createReporter({ base: f.base, token: 'tok', env, retryMs: 1 });
     assert.equal(await r.startRun({ planned: 3 }), 'run1');
     assert.deepEqual(f.hits[0].body, { source: 'cloud', run_url: 'https://github.com/a/b/actions/runs/42', planned: 3 });
     assert.equal(f.hits[0].auth, 'Bearer tok');
@@ -47,7 +47,7 @@ test('run lifecycle: source cloud, run url, batched stages, finish', async () =>
 test('at most one batch request per FLUSH_MS', async () => {
   const f = await fake(ok);
   try {
-    const r = createReporter({ base: f.base, token: 't', env: {} });
+    const r = createReporter({ base: f.base, token: 't', env: {}, retryMs: 1 });
     await r.startRun({});
     const t0 = Date.now();
     for (let i = 0; i < 40; i++) { r.stage(`w${i}`, 'audio', i, 40); await new Promise((x) => setTimeout(x, 100)); }
@@ -66,7 +66,7 @@ test('connection refused and 500 never throw', async () => {
 
   const f = await fake(() => [500, { error: 'boom' }]);
   try {
-    const r = createReporter({ base: f.base, token: 't', env: { MALMUN_RUN_ID: 'r' } });
+    const r = createReporter({ base: f.base, token: 't', env: { MALMUN_RUN_ID: 'r' }, retryMs: 1 });
     r.stage('x', 'queued'); r.stage('x', 'done');
     await r.finishRun('done');
   } finally { f.close(); }
@@ -75,7 +75,7 @@ test('connection refused and 500 never throw', async () => {
 test('404 (old Worker) disables the reporter; MALMUN_PROGRESS=off sends nothing', async () => {
   const f = await fake(() => [404, {}]);
   try {
-    const r = createReporter({ base: f.base, token: 't', env: {} });
+    const r = createReporter({ base: f.base, token: 't', env: {}, retryMs: 1 });
     assert.equal(await r.startRun({}), null);
     r.stage('x', 'queued');
     await r.finishRun('done');
@@ -89,10 +89,35 @@ test('404 (old Worker) disables the reporter; MALMUN_PROGRESS=off sends nothing'
 test('a child process using MALMUN_RUN_ID reports into it and does not close it', async () => {
   const f = await fake(ok);
   try {
-    const r = createReporter({ base: f.base, token: 't', env: { MALMUN_RUN_ID: 'parent' } });
+    const r = createReporter({ base: f.base, token: 't', env: { MALMUN_RUN_ID: 'parent' }, retryMs: 1 });
     assert.equal(await r.startRun({}), 'parent');
     r.stage('w', 'done');
     await r.finishRun('done');
     assert.deepEqual(f.hits.map((h) => h.url), ['/admin/sync/words']);
+  } finally { f.close(); }
+});
+
+test('a dropped connection (EPIPE) is tried again, so the finish still arrives', async () => {
+  const f = await fake(ok);
+  let drops = 2;
+  const flaky = (url, init) => (drops-- > 0 ? Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'EPIPE' } })) : fetch(url, init));
+  try {
+    const r = createReporter({ base: f.base, token: 'tok', env, fetchFn: flaky, retryMs: 1 });
+    assert.equal(await r.startRun({ planned: 1 }), 'run1');
+    drops = 1;
+    r.stage('w', 'done');
+    drops = 1;
+    await r.finishRun('done');
+    assert.ok(f.hits.some((h) => h.url === '/admin/sync/runs/run1' && h.body.state === 'done'), JSON.stringify(f.hits.map((h) => h.url)));
+    assert.ok(f.hits.some((h) => h.url === '/admin/sync/words' && h.body.words[0].stage === 'done'));
+  } finally { f.close(); }
+});
+
+test('setPlanned corrects the planned count of a run made by the parent', async () => {
+  const f = await fake(ok);
+  try {
+    const r = createReporter({ base: f.base, token: 'tok', env: { ...env, MALMUN_RUN_ID: 'runP' }, retryMs: 1 });
+    await r.setPlanned(20);
+    assert.deepEqual(f.hits.map((h) => [h.url, h.body]), [['/admin/sync/runs/runP', { planned: 20 }]]);
   } finally { f.close(); }
 });

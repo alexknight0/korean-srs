@@ -188,4 +188,26 @@ class SessionTest {
         val old = io.github.alexknight0.koreansrs.model.MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.Op>("""{"type":"state","lemma":"가","status":"known"}""")
         assertNull(old.at)
     }
+
+    @Test
+    fun cardPlayingOnOpenStaysWhenTheFreshQueueStillHasItDue() {
+        val shown = listening("나").let { it.copy(prompt = it.prompt.copy(sentenceId = "s-other")) }
+        val s = session(listening("가"), listening("나"))
+        assertEquals(true, s.keepOnScreen(shown, now))
+        val front = s.nextCard(now)!!
+        assertEquals("나:listening", front.id)
+        assertEquals("s-other", front.prompt.sentenceId) // the sentence that was playing
+        assertEquals(2, s.state.queue.size)
+    }
+
+    @Test
+    fun cardPlayingOnOpenIsReplacedWhenAnsweredElsewhereGoneOrNotDue() {
+        val shown = listening("나")
+        assertEquals(false, session(listening("가")).keepOnScreen(shown, now)) // not in the fresh queue
+        assertEquals(false, session(listening("가"), listening("나").copy(reps = shown.reps + 1)).keepOnScreen(shown, now)) // answered elsewhere
+        assertEquals(false, session(listening("가"), listening("나").copy(localDue = now + 60_000)).keepOnScreen(shown, now)) // not due yet
+        val s = session(listening("가"), listening("나"))
+        s.keepOnScreen(listening("가"), now)
+        assertEquals("가:listening", s.nextCard(now)!!.id)
+    }
 }

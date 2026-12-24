@@ -189,6 +189,18 @@ class Session(
         state = state.copy(meta = BatchMeta(b.now, b.day, b.settings, b.counts), queue = b.cards)
     }
 
+    /**
+     * After the first refill on opening the app: the card already on screen (and playing) stays, if the fresh queue still
+     * has it due now and unchanged (same reps: not answered elsewhere meanwhile). It goes first, keeping the sentence on
+     * screen, so the app doesn't start one card and switch to another a moment later. Returns whether it was kept.
+     */
+    fun keepOnScreen(shown: Card, now: Long): Boolean {
+        val fresh = state.queue.firstOrNull { it.id == shown.id } ?: return false
+        if (fresh.reps != shown.reps || (fresh.localDue ?: 0L) > now || !inMode(fresh)) return false
+        keepFront(fresh.copy(prompt = shown.prompt))
+        return true
+    }
+
     /** Puts [card] (the one on screen) first in the queue, replacing the queue's copy of it. */
     fun keepFront(card: Card) {
         state = state.copy(queue = listOf(card) + state.queue.filter { it.id != card.id })

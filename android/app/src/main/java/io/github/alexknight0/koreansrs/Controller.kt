@@ -323,6 +323,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (r.ok) {
             // A card already on screen stays there (and keeps its sentence and audio); the fresh queue follows it.
             if (keepScreen) rev.card?.let { session.keepFront(it); changed() }
+            // Opening the app: the card that started playing from the saved queue stays if the server still has it due,
+            // instead of being replaced by the fresh queue's first card a moment later (two cards playing in a row).
+            else if (initial && !interacted) rev.card?.let { if (session.keepOnScreen(it, System.currentTimeMillis())) changed() }
             if (!initial || !interacted) showCurrent(keepIfSame = true) else rev = rev.copy(loading = false)
             prefetch()
             fillAltWords()

@@ -6,10 +6,11 @@ import { workerToken } from './env.mjs';
 
 const BASE_DEFAULT = 'https://korean-srs.alexknight0.workers.dev';
 export const FLUSH_MS = 3000;
+const RETRIES = 2; // (so 3 tries in all)
 const trim = (s) => String(s ?? '').slice(0, 120);
 
 /** createReporter({ base, token, env, fetchFn, now }) -> { startRun, stage, finishRun, runId }. Everything is injectable for tests. */
-export function createReporter({ base, token, env = process.env, fetchFn = fetch } = {}) {
+export function createReporter({ base, token, env = process.env, fetchFn = fetch, retryMs = 1000 } = {}) {
   const off = env.MALMUN_PROGRESS === 'off';
   let runId = env.MALMUN_RUN_ID || null;
   let ownsRun = false;
@@ -21,22 +22,28 @@ export function createReporter({ base, token, env = process.env, fetchFn = fetch
   const pending = new Map();
   const warn = (what) => { if (!warned) { warned = true; console.error(`progress: ${what}`); } };
 
+  // A dropped connection (EPIPE, ECONNRESET: a kept-alive socket the far end closed during a long quiet stretch) is
+  // tried again: on 2026-12-24 the run's last report failed that way, so the Worker never heard it finished and marked
+  // a successful run failed 20 minutes later. HTTP errors are not retried.
   async function post(route, body) {
     if (disabled) return null;
-    try {
-      const tok = token ?? workerToken(env);
-      const res = await fetchFn((base ?? env.KOREAN_SRS_URL ?? BASE_DEFAULT) + route, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.status === 404) { disabled = true; warn('404 (Worker has no sync routes)'); return null; }
-      if (!res.ok) { warn(String(res.status)); return null; }
-      return await res.json();
-    } catch (err) {
-      warn(err?.name === 'TimeoutError' ? 'timeout' : (err?.cause?.code || err?.name || 'error'));
-      return null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const tok = token ?? workerToken(env);
+        const res = await fetchFn((base ?? env.KOREAN_SRS_URL ?? BASE_DEFAULT) + route, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.status === 404) { disabled = true; warn('404 (Worker has no sync routes)'); return null; }
+        if (!res.ok) { warn(String(res.status)); return null; }
+        return await res.json();
+      } catch (err) {
+        if (attempt < RETRIES) { await new Promise((r) => setTimeout(r, retryMs * (attempt + 1))); continue; }
+        warn(err?.name === 'TimeoutError' ? 'timeout' : (err?.cause?.code || err?.code || err?.name || 'error'));
+        return null;
+      }
     }
   }
 
@@ -79,6 +86,11 @@ export function createReporter({ base, token, env = process.env, fetchFn = fetch
         if (stage === 'done' || stage === 'failed' || Date.now() - lastFlush >= FLUSH_MS) flush(); else schedule();
       } catch { /* never throws */ }
     },
+    /** Sets the number of words the run will work on, once it is known (a child process that sees the --max-words
+     *  limit knows it better than the parent that made the run). */
+    async setPlanned(planned) {
+      try { if (runId && !disabled && Number.isInteger(planned)) await post(`/admin/sync/runs/${encodeURIComponent(runId)}`, { planned }); } catch { /* never throws */ }
+    },
     /** Sends what is buffered and, for the process that created the run, closes it. */
     async finishRun(state, { done, error } = {}) {
       try {
@@ -94,4 +106,5 @@ const def = createReporter();
 export const startRun = (o) => def.startRun(o);
 export const stage = (...a) => def.stage(...a);
 export const finishRun = (...a) => def.finishRun(...a);
+export const setPlanned = (n) => def.setPlanned(n);
 export const currentRunId = () => def.runId();
