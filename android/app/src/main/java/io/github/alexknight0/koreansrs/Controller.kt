@@ -386,7 +386,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         }
         // No sound behind the home screen, and none from the review screen while hands-free listening plays the audio itself.
         if (card?.isListening == true && screen == Screen.REVIEW) startListening(card, token, autoplay && !hfActive)
-        hfEngine?.onCardsChanged()
+        hfEngine?.onCardsChanged() // a tap moved the queue: voice control follows it
     }
 
     /** Spelling: grade the typed text and show the diff; Good/Again are chosen afterwards. */
@@ -399,6 +399,13 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     fun showAnswer() {
+        if (rev.phase != Phase.ASK) return
+        reveal()
+        // With voice control on, the button is the same as saying "english": the English sentence is spoken too.
+        if (rev.card?.isListening == true) hfEngine?.command(io.github.alexknight0.koreansrs.handsfree.Command.ENGLISH)
+    }
+
+    private fun reveal() {
         if (rev.phase != Phase.ASK) return
         rev = rev.copy(phase = Phase.ANSWERED) // audio keeps playing and Play still works
     }
@@ -744,7 +751,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (rev.audioLoading) return // the autoplay is about to start: a tap now would only restart it
         val mp = player
         if (mp == null) { say(rev.audioErr.ifEmpty { "Audio isn't ready yet." }); return }
-        if (startPlayer(mp, slow)) rev = rev.copy(played = true) else say("Couldn't play the audio.")
+        if (startPlayer(mp, slow)) { rev = rev.copy(played = true); hfManualPlay() } else say("Couldn't play the audio.")
     }
 
     /** Play is held down: what is playing slows down where it is; if nothing is playing it starts, slowly. It plays
@@ -754,7 +761,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val mp = player ?: return
         holding = true
         if (playing) setSpeed(mp, slowSpeed)
-        else if (startPlayer(mp, slow = true)) rev = rev.copy(played = true)
+        else if (startPlayer(mp, slow = true)) { rev = rev.copy(played = true); hfManualPlay() }
     }
 
     /** The hold ends: back to normal speed for whatever is left. */
@@ -770,7 +777,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun startMode(m: String) {
         val d = device ?: return
         if (m !in listOf("all", "spelling", "listening")) return
-        if (hfActive && m != "listening") { say("Turn off hands-free listening first."); return }
+        if (hfActive && m == "spelling") { say("Turn off voice control first."); return }
         screen = Screen.REVIEW
         if (m == d.mode) { showCurrent(); return }
         val old = d.mode
@@ -879,24 +886,46 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private val _hfFlow = MutableStateFlow(HfState())
     /** The engine's state, for the service's notification. */
     val hfFlow: StateFlow<HfState> = _hfFlow
-    /** The engine's state for Compose; `on` dims the review screen. */
+    /** The engine's state for Compose; `on` shows the floating voice-control indicator. */
     var hf by mutableStateOf(HfState())
         private set
-    /** Hands-free listening is on or starting: the engine owns the audio, and only the listening mode may be chosen. */
+    /** Voice control is on or starting: the engine plays the sentence; spelling-only mode can't be chosen. */
     private val hfActive get() = hfPending || hfEngine?.state?.value?.on == true
 
     /** Local settings (pause between repeats, minutes without a command), edited in Options. */
     val handsFreePrefs get() = hfPrefs
 
-    /** Turns it on from the home row or the toggle: opens the listening queue, then starts the service (needs RECORD_AUDIO; the UI asks first). */
+    /** Turns voice control on from the review menu (Mixed or Listening mode; needs RECORD_AUDIO, the UI asks first). The mode and the card stay. */
     fun enterHandsFree() {
-        if (device == null || hfActive) { if (hfActive) screen = Screen.REVIEW; return }
+        if (device == null || hfActive || mode == "spelling") { if (hfActive) screen = Screen.REVIEW; return }
         hfPending = true
-        startMode("listening")
-        stopAudio()
+        screen = Screen.REVIEW
+        // The review screen's own player stays ready for the Play button; only what it is playing right now stops.
+        player?.let { runCatching { it.pause() } }
+        playing = false; progressJob?.cancel()
         try {
             androidx.core.content.ContextCompat.startForegroundService(app, android.content.Intent(app, HandsFreeService::class.java).setAction(HandsFreeService.ACTION_START))
-        } catch (e: Exception) { handsFreeFailed("Couldn't start hands-free listening: ${e.message}") }
+        } catch (e: Exception) { handsFreeFailed("Couldn't start voice control: ${e.message}") }
+    }
+
+    /** True while voice control runs (or is starting): the menu toggle shows it on. */
+    val voiceControlOn get() = hfActive
+
+    /** The menu toggle. [start] is the permission-asking starter from the UI. */
+    fun toggleVoiceControl(start: () -> Unit) { if (hfActive) stopHandsFree() else start() }
+
+    /** The Play button played the sentence by hand: the voice loop steps aside until it has ended, then goes on after a pause. */
+    private var manualWatch: kotlinx.coroutines.Job? = null
+    private fun hfManualPlay() {
+        val e = hfEngine ?: return
+        if (!e.manualPlayStarted()) return
+        manualWatch?.cancel()
+        manualWatch = scope.launch {
+            delay(150)
+            var n = 0
+            while (playing && n++ < 600) delay(100)
+            e.manualPlayEnded()
+        }
     }
 
     /** The service is up: build the engine on its adapters and start. */
@@ -920,27 +949,28 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Turn it off (button, notification, voice "exit"). The same card stays, with the normal controls and no sound. */
     fun stopHandsFree() {
         val e = hfEngine
-        if (e != null) e.stop() else if (hfPending) { hfPending = false; showCurrent(autoplay = false) }
+        if (e != null) e.stop() else if (hfPending) hfPending = false
     }
 
     fun handsFreeFailed(msg: String) {
         hfPending = false
         say(msg)
-        showCurrent(autoplay = false)
     }
 
+    // The card on screen, its answer page and its audio stay exactly as they are when voice control ends.
     private fun hfEnded(e: HandsFreeEngine) {
         if (hfEngine === e) hfEngine = null
         hfPending = false
+        manualWatch?.cancel()
         hf = HfState(); _hfFlow.value = HfState()
-        showCurrent(autoplay = false)
     }
 
     /** Debug builds: pretend the recognizer heard [text]. */
     fun hear(text: String) { hfEngine?.hear(text) }
 
     private val hfHost = object : CardHost {
-        override fun currentCard(): Card? = session.nextCard(System.currentTimeMillis())?.takeIf { it.isListening }
+        override fun currentCard(): Card? = session.nextCard(System.currentTimeMillis())
+        override fun reveal() = this@Controller.reveal()
         override suspend fun audio(card: Card): AudioRef = try {
             AudioRef.File(audioFile(card).path)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e

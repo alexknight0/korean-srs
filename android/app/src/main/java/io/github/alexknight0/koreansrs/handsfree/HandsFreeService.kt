@@ -97,7 +97,7 @@ class HandsFreeService : Service() {
         // by default, and the Turn off button must be there with the phone locked in a pocket.
         nm.deleteNotificationChannel("handsfree") // the first (low importance) channel, emulator builds only
         if (nm.getNotificationChannel(CHANNEL) == null)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Hands-free listening", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Voice control", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 setSound(null, null); enableVibration(false); setShowBadge(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             })
     }
@@ -107,7 +107,7 @@ class HandsFreeService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Malmun hands-free listening")
+            .setContentTitle("Malmun voice control")
             .setContentText(notificationText(s))
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -138,6 +138,7 @@ fun notificationText(s: HfState): String {
         HfPhase.ENGLISH -> "Speaking the English"
         HfPhase.FOCUS_PAUSED -> "Paused: another app is playing"
         HfPhase.DONE -> s.message ?: "No more cards"
+        HfPhase.SPELLING -> "Waiting: a spelling card is on screen"
         HfPhase.OFF -> "Off"
     }
     return s.micProblem?.let { "$core · $it" } ?: core

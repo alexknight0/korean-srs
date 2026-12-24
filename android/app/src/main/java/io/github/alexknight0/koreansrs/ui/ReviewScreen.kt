@@ -172,27 +172,22 @@ fun ReviewScreen(c: Controller) {
     val r = c.rev
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
-    val hfOn = c.hf.on
-    val startHandsFree = rememberHandsFreeStarter(c)
-    Column(Modifier.fillMaxSize()) {
-        if (hfOn) HandsFreeBanner(c) // never dimmed: it says what is going on and turns the mode off
-        // While hands-free listening is on, everything else is dimmed and swallows touches; turning it off gives the same card back.
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.fillMaxSize().then(if (hfOn) Modifier.alpha(0.35f) else Modifier)) {
-                TopRow(c, card, onConfirm = { confirm = it })
-                UndoBanner(c)
-                if (card?.isListening == true && !hfOn) HandsFreeToggle(startHandsFree)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when {
-                        r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
-                        card == null -> DoneView(c)
-                        card.kind == "spelling" -> SpellingView(c, card)
-                        else -> ListeningView(c, card)
-                    }
+    val startVoice = rememberHandsFreeStarter(c)
+    // The layout is always the normal one: the voice-control indicator floats over it (top right, under the header).
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            TopRow(c, card, onConfirm = { confirm = it }, onVoice = { c.toggleVoiceControl(startVoice) })
+            UndoBanner(c)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
+                    card == null -> DoneView(c)
+                    card.kind == "spelling" -> SpellingView(c, card)
+                    else -> ListeningView(c, card)
                 }
             }
-            if (hfOn) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }.testTag("hf-dim"))
         }
+        if (c.hf.on) VoiceControlChip(c, Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 20.dp))
     }
     confirm?.let { which ->
         val lemma = card?.lemma ?: ""
@@ -212,7 +207,7 @@ fun ReviewScreen(c: Controller) {
 /** Everything above the card in one line: back, the counts in Anki's colours (the kind of the card on screen underlined
  *  and named, as in the extension's review panel), then a quiet sync symbol, undo and the menu. */
 @Composable
-private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
+private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit, onVoice: () -> Unit) {
     val counts = remember(c.ss, c.mode) { io.github.alexknight0.koreansrs.session.Session(c.ss).also { it.mode = c.mode }.counts() }
     val pending = c.ss.events.size + c.ss.ops.size
     val dark = isSystemInDarkTheme()
@@ -252,6 +247,8 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit) {
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Undo") }, { menu = false; c.undo() }, enabled = c.ss.history.isNotEmpty())
                 if (card?.isListening == true) DropdownMenuItem({ Text("Bad sentence") }, { menu = false; c.badSentence() }, Modifier.testTag("bad"))
+                // Voice control: in Mixed and Listening modes (it works on the listening cards); stays on until turned off here.
+                if (c.mode != "spelling") DropdownMenuItem({ Text(if (c.hf.on) "Voice control: on ✓" else "Voice control") }, { menu = false; onVoice() }, Modifier.testTag("voice-toggle"))
                 DropdownMenuItem({ Text("Suspend word") }, { menu = false; onConfirm(Confirm.SUSPEND) }, enabled = card != null)
                 DropdownMenuItem({ Text("I know this word") }, { menu = false; onConfirm(Confirm.KNOWN) }, enabled = card != null)
             }

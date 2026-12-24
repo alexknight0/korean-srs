@@ -60,8 +60,10 @@ interface FocusGate {
 
 /** The study queue, as the engine needs it (implemented by the Controller, which answers through the Session). */
 interface CardHost {
-    /** The listening card the Session would show now; null when the queue has none. */
+    /** The card the Session shows now (listening or, in Mixed mode, spelling); null when the queue is empty. */
     fun currentCard(): Card?
+    /** Shows the answer page of the card on screen (what the Show answer button does); nothing when it is already shown. */
+    fun reveal()
     /** The sentence audio: from the cache, else downloaded. */
     suspend fun audio(card: Card): AudioRef
     /** Good (3) or Again (1), exactly like tapping the button. */
@@ -82,7 +84,8 @@ data class HfSettings(val pauseMs: Long = 4_000, val idleTimeoutMs: Long = 180_0
     }
 }
 
-enum class HfPhase { OFF, LOADING, PLAYING, GAP, STOPPED, ENGLISH, FOCUS_PAUSED, DONE }
+/** SPELLING: the card on screen is a spelling card (Mixed mode); voice control waits, silent, until a listening card comes. */
+enum class HfPhase { OFF, LOADING, PLAYING, GAP, STOPPED, ENGLISH, FOCUS_PAUSED, DONE, SPELLING }
 enum class StoppedBy { STOP, TIMEOUT }
 
 data class HfState(
@@ -120,6 +123,12 @@ class HandsFreeEngine(
     private var resumeAfterFocus = false
     private var before: HfState? = null // the state to go back to after focus returns / English / nothing-to-undo
     private var doneSpoken = false
+    /** The engine itself is changing the queue (answer, undo, skip, reveal): the Controller's change notice is not a tap. */
+    private var inHost = false
+    /** The user played the sentence with the Play button: the loop waits for it to end ([manualPlayEnded]). */
+    private var yielded = false
+
+    private inline fun <T> hostCall(f: () -> T): T { inHost = true; try { return f() } finally { inHost = false } }
 
     private fun set(f: HfState.() -> HfState) { _state.value = _state.value.f() }
     private val on get() = _state.value.on
@@ -150,11 +159,44 @@ class HandsFreeEngine(
         _state.value = HfState()
     }
 
-    /** The Controller calls this whenever the queue may have changed: an idle mode (no cards, none with audio) tries again. */
+    /**
+     * The Controller calls this whenever the card on screen may have changed. Taps (Good, Again, Undo, Redo...) move the
+     * queue just like voice commands do, so the loop follows: a different card (or the same one answered again) starts the
+     * loop on it, and whatever the engine was saying about the old one is dropped. An idle mode (no cards) tries again.
+     */
     fun onCardsChanged() {
-        if (!on || deaf || focusPaused || _state.value.phase != HfPhase.DONE) return
-        host.currentCard()?.let { startLoop(it) }
+        if (!on || inHost || focusPaused) return
+        val next = host.currentCard()
+        val cur = _state.value.card
+        if (_state.value.phase == HfPhase.DONE) { if (!deaf && next != null) startLoop(next); return }
+        if (next != null && cur != null && next.id == cur.id && next.reps == cur.reps) return
+        halt()
+        startLoop(next)
     }
+
+    /**
+     * The Play button was tapped (or held): the loop steps aside so the two sounds don't overlap, keeping its place.
+     * Returns true when it did; the caller then calls [manualPlayEnded] once the sentence has finished.
+     */
+    fun manualPlayStarted(): Boolean {
+        if (!on || deaf || focusPaused || !repeating) return false
+        if (_state.value.phase !in listOf(HfPhase.PLAYING, HfPhase.GAP, HfPhase.LOADING)) return false
+        job?.cancel(); job = null
+        idleJob?.cancel(); idleJob = null
+        player.cancel()
+        yielded = true
+        set { copy(phase = HfPhase.GAP) }
+        return true
+    }
+
+    /** The sentence played by hand has ended: the loop goes on from a pause. */
+    fun manualPlayEnded() {
+        if (!on || !yielded) return
+        startLoop(host.currentCard(), gapFirst = true)
+    }
+
+    /** A tap that means the same as a spoken command (Show answer = "english"). */
+    fun command(cmd: Command) { if (on) act(cmd) }
 
     /** Debug / tests: as if the recognizer heard [text]. */
     fun hear(text: String) = onHeard(Heard.Text(listOf(text), false))
@@ -169,7 +211,8 @@ class HandsFreeEngine(
     }
 
     private fun startLoop(first: Card?, gapFirst: Boolean = false) {
-        job?.cancel(); player.cancel()
+        job?.cancel(); job = null; player.cancel()
+        yielded = false
         deaf = false
         repeating = true
         doneSpoken = false
@@ -178,9 +221,17 @@ class HandsFreeEngine(
             focusLostForGood = false; focusPaused = false
             listener.resume()
         }
+        if (first != null && !first.isListening) { waitForListening(first); return }
         startIdle()
         set { copy(phase = HfPhase.LOADING, stoppedBy = null, message = null) }
         job = scope.launch { loop(first, gapFirst) }
+    }
+
+    /** A spelling card is on screen: nothing to repeat and no commands (except exit) until a listening card comes. */
+    private fun waitForListening(card: Card) {
+        repeating = false
+        idleJob?.cancel(); idleJob = null
+        set { copy(card = card, phase = HfPhase.SPELLING, stoppedBy = null, message = null) }
     }
 
     private fun startIdle() {
@@ -203,11 +254,12 @@ class HandsFreeEngine(
             set { copy(card = card, phase = HfPhase.LOADING) }
             val audio = host.audio(card)
             if (audio is AudioRef.Offline || audio is AudioRef.Failed) {
-                host.skip(card)
+                hostCall { host.skip(card) }
                 if (++skips >= host.listeningCount().coerceAtLeast(1)) return done("No listening audio is available offline")
                 set { copy(message = "Skipped a card: its audio isn't saved offline") }
                 say("Skipping, audio isn't saved offline")
                 cur = host.currentCard()
+                if (cur != null && !cur.isListening) return waitForListening(cur)
                 continue
             }
             while (true) {
@@ -215,10 +267,11 @@ class HandsFreeEngine(
                 if (gap) { set { copy(phase = HfPhase.GAP) }; delay(pauseMs); gap = false; continue }
                 set { copy(phase = HfPhase.PLAYING) }
                 if (player.play(audio) == PlayResult.Failed) {
-                    host.skip(card)
+                    hostCall { host.skip(card) }
                     if (++skips >= host.listeningCount().coerceAtLeast(1)) return done("No listening audio is available offline")
                     say("Skipping, audio failed")
                     cur = host.currentCard()
+                    if (cur != null && !cur.isListening) return waitForListening(cur)
                     break
                 }
                 skips = 0
@@ -249,8 +302,11 @@ class HandsFreeEngine(
         try {
             speaker.speak(text)
             delay(SETTLE_MS)
-        } finally { deaf = false }
-        if (!focusPaused || focusLostForGood) listener.resume()
+        } finally {
+            deaf = false
+            // Also when cancelled (a tap moved to another card meanwhile): the recognizer must not stay muted.
+            if (!focusPaused || focusLostForGood) listener.resume()
+        }
     }
 
     // ---------------------------------------------------------------- commands
@@ -270,6 +326,8 @@ class HandsFreeEngine(
         val s = _state.value
         val card = s.card
         if ((cmd == Command.GOOD || cmd == Command.AGAIN) && card == null) return
+        // A spelling card is answered by typing: only "exit" means anything there.
+        if (s.phase == HfPhase.SPELLING && cmd != Command.EXIT) return
         val wasRepeating = repeating
         deaf = true // until the confirmation is over, nothing heard counts (the final result of this very command, for one)
         halt()
@@ -288,6 +346,7 @@ class HandsFreeEngine(
                     startLoop(card ?: host.currentCard())
                 }
                 Command.ENGLISH -> {
+                    hostCall { host.reveal() } // the answer page appears, as with the Show answer button
                     set { copy(phase = HfPhase.ENGLISH) }
                     val en = card?.prompt?.en
                     say(if (en.isNullOrBlank()) "No English for this card" else en)
@@ -295,11 +354,11 @@ class HandsFreeEngine(
                 }
                 Command.GOOD, Command.AGAIN -> {
                     say(if (cmd == Command.GOOD) "Good" else "Again")
-                    host.answer(card!!, if (cmd == Command.GOOD) 3 else 1)
+                    hostCall { host.answer(card!!, if (cmd == Command.GOOD) 3 else 1) }
                     startLoop(host.currentCard())
                 }
                 Command.UNDO -> {
-                    if (host.undo()) {
+                    if (hostCall { host.undo() }) {
                         say("Undone")
                         startLoop(host.currentCard())
                     } else {
@@ -338,7 +397,7 @@ class HandsFreeEngine(
                 if (!focusPaused) return
                 focusPaused = false; focusLostForGood = false
                 listener.resume()
-                if (resumeAfterFocus) startLoop(_state.value.card ?: host.currentCard())
+                if (resumeAfterFocus) startLoop(host.currentCard())
                 else set { (before ?: this).copy(lastHeard = lastHeard, micProblem = micProblem) }
             }
         }

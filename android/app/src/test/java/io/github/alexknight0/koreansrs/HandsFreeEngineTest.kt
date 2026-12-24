@@ -2,6 +2,7 @@ package io.github.alexknight0.koreansrs
 
 import io.github.alexknight0.koreansrs.handsfree.AudioRef
 import io.github.alexknight0.koreansrs.handsfree.CardHost
+import io.github.alexknight0.koreansrs.handsfree.Command
 import io.github.alexknight0.koreansrs.handsfree.CommandListener
 import io.github.alexknight0.koreansrs.handsfree.EnglishSpeaker
 import io.github.alexknight0.koreansrs.handsfree.FocusEvent
@@ -47,9 +48,13 @@ class HandsFreeEngineTest {
         val skipped = mutableListOf<String>()
         val offline = mutableSetOf<String>()
         var current: String = ""
+        var reveals = 0
+        /** A tap on Good/Again/...: the queue moves by itself and the Controller tells the engine. */
+        fun tapAnswer(e: HandsFreeEngine) { answered += cards.removeAt(0); e.onCardsChanged() }
 
         val host = object : CardHost {
             override fun currentCard() = cards.firstOrNull()
+            override fun reveal() { reveals++ }
             override suspend fun audio(card: Card) = if (card.id in offline) AudioRef.Offline else AudioRef.File("/x/${card.id}")
             override fun answer(card: Card, rating: Int) { answers += card.id to rating; cards.removeAll { it.id == card.id }; answered += card }
             override fun undo(): Boolean { val c = answered.removeLastOrNull() ?: return false; cards.add(0, c); answers.removeLast(); log += "undo"; return true }
@@ -405,6 +410,163 @@ class HandsFreeEngineTest {
         assertEquals("The English speech pack isn't installed", e.state.value.micProblem)
         at(11_000)
         assertEquals(3, f.plays.size)
+        e.stop()
+    }
+
+    // ---------------------------------------------------------------- voice control inside the review screen: taps and voice share the card
+
+    @Test fun tappingGoodMovesTheLoopToTheNextCard() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(2_000)
+        f.tapAnswer(e); runCurrent()
+        assertEquals("w1:listening", e.state.value.card?.id)
+        assertEquals("w1:listening", f.plays.last().second)
+        assertEquals(2_000L, f.plays.last().first)
+        assertTrue(f.answers.isEmpty()) // the engine answered nothing: the tap did
+        at(7_000)
+        assertEquals("w1:listening", f.plays.last().second)
+        e.stop()
+    }
+
+    @Test fun tapWhileStoppedRestartsTheLoopOnTheNewCard() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(100)
+        f.say("stop"); at(2_000)
+        f.tapAnswer(e); at(2_500)
+        assertEquals(HfPhase.PLAYING, e.state.value.phase)
+        assertEquals("w1:listening", f.plays.last().second)
+        assertFalse(f.muted)
+        e.stop()
+    }
+
+    @Test fun tapDuringTheSpokenConfirmationDoesNotAnswerTwice() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(500)
+        f.say("good"); at(700)        // "Good" is being spoken
+        f.tapAnswer(e); runCurrent()  // the user tapped Good meanwhile
+        at(5_000)
+        assertTrue(f.answers.isEmpty())
+        assertEquals(1, f.answered.size)
+        assertEquals("w1:listening", f.plays.last().second)
+        assertFalse(f.muted)
+        e.stop()
+    }
+
+    @Test fun aChangeNoticeForTheSameCardChangesNothing() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(2_000)
+        e.onCardsChanged(); runCurrent()
+        at(5_000)
+        assertEquals(listOf(0L, 5_000L), f.plays.map { it.first })
+        e.stop()
+    }
+
+    @Test fun tappingTheLastCardEndsInDone() = runTest {
+        val f = fakes(1); val e = f.engine()
+        e.start(); runCurrent(); at(2_000)
+        f.tapAnswer(e); at(4_000)
+        assertEquals(HfPhase.DONE, e.state.value.phase)
+        e.stop()
+    }
+
+    @Test fun englishRevealsTheAnswerAndSpeaksIt() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(500)
+        f.say("english"); runCurrent()
+        assertEquals(1, f.reveals)
+        assertEquals(listOf("sentence w0"), f.spoken)
+        e.stop()
+    }
+
+    @Test fun tappingShowAnswerIsTheSameAsSayingEnglish() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(500)
+        e.command(Command.ENGLISH); runCurrent()   // what Controller.showAnswer() does after revealing
+        assertEquals(listOf("sentence w0"), f.spoken)
+        assertEquals(HfPhase.ENGLISH, e.state.value.phase)
+        at(6_000)
+        assertTrue(f.plays.size >= 2) // the repeating goes on afterwards
+        e.stop()
+    }
+
+    @Test fun goodAndAgainWorkWithoutRevealingTheAnswer() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(500)
+        f.say("good"); at(2_000)
+        f.say("again"); at(4_000)
+        assertEquals(listOf("w0:listening" to 3, "w1:listening" to 1), f.answers)
+        assertEquals(0, f.reveals)
+        e.stop()
+    }
+
+    @Test fun spellingCardKeepsVoiceControlIdleAndSilent() = runTest {
+        val f = Fakes(this); f.cards += spelling("sp"); f.cards += listening("w1")
+        val e = f.engine()
+        e.start(); runCurrent(); at(20_000)
+        assertEquals(HfPhase.SPELLING, e.state.value.phase)
+        assertEquals("sp", e.state.value.card?.lemma)
+        assertTrue(f.plays.isEmpty())
+        f.say("good"); f.say("again"); f.say("english"); f.say("repeat"); f.say("undo"); runCurrent()
+        assertTrue(f.answers.isEmpty() && f.spoken.isEmpty() && f.skipped.isEmpty() && f.reveals == 0)
+        assertTrue(e.state.value.on)
+        // the spelling card is answered by hand: the loop starts on the listening card behind it
+        f.tapAnswer(e); runCurrent()
+        assertEquals("w1:listening", f.plays.last().second)
+        e.stop()
+    }
+
+    @Test fun exitStillWorksOnASpellingCard() = runTest {
+        val f = Fakes(this); f.cards += spelling("sp")
+        val e = f.engine()
+        e.start(); runCurrent()
+        f.say("exit"); at(2_000)
+        assertFalse(e.state.value.on)
+        assertTrue(f.answers.isEmpty())
+    }
+
+    @Test fun aListeningAnswerFollowedBySpellingGoesIdle() = runTest {
+        val f = Fakes(this); f.cards += listening("w0"); f.cards += spelling("sp")
+        val e = f.engine()
+        e.start(); runCurrent(); at(500)
+        f.say("good"); at(3_000)
+        assertEquals(HfPhase.SPELLING, e.state.value.phase)
+        assertEquals(1, f.plays.size)
+        f.tapAnswer(e); at(4_000)
+        assertEquals(HfPhase.DONE, e.state.value.phase)
+        e.stop()
+    }
+
+    @Test fun playingByHandPausesTheLoopThenItGoesOnAfterAPause() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(2_000)
+        assertTrue(e.manualPlayStarted())
+        at(9_000)
+        assertEquals(1, f.plays.size) // nothing of its own while the user plays by hand
+        e.manualPlayEnded(); at(12_000)
+        assertEquals(1, f.plays.size)
+        at(13_100)
+        assertEquals(2, f.plays.size)
+        e.stop()
+    }
+
+    @Test fun playingByHandWhileStoppedDoesNotRestartTheLoop() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(100)
+        f.say("stop"); at(2_000)
+        assertFalse(e.manualPlayStarted())
+        e.manualPlayEnded(); at(20_000)
+        assertEquals(1, f.plays.size)
+        e.stop()
+    }
+
+    @Test fun anAnswerTapAfterManualPlayIgnoresTheOldWait() = runTest {
+        val f = fakes(); val e = f.engine()
+        e.start(); runCurrent(); at(2_000)
+        assertTrue(e.manualPlayStarted())
+        f.tapAnswer(e); at(3_000)
+        assertEquals("w1:listening", f.plays.last().second)
+        e.manualPlayEnded(); at(3_100) // late notice for the old card: no second loop
+        assertEquals(2, f.plays.size)
         e.stop()
     }
 
