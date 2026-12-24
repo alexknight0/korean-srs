@@ -206,6 +206,11 @@ class Session(
         state = state.copy(queue = listOf(card) + state.queue.filter { it.id != card.id })
     }
 
+    /** Moves [card] to the back of the queue without answering it (hands-free mode skips cards whose audio is not saved). No event. */
+    fun deferToBack(card: Card) {
+        state = state.copy(queue = state.queue.filter { it.id != card.id } + card)
+    }
+
     fun updateSettings(s: Settings) {
         state.meta?.let { state = state.copy(meta = it.copy(settings = s)) }
     }

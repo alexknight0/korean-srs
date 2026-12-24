@@ -53,6 +53,7 @@ private val MODES = listOf(
     ModeRow("all", "Mixed", "Spelling and listening", "✦", Color(0xFF4D6D8F), Color(0xFF3F8A8C)),
     ModeRow("spelling", "Spelling", "See the English, type the Korean", "가", Color(0xFFB9825A), Color(0xFFB3666C)),
     ModeRow("listening", "Listening", "Hear it, check you understood", "♪", Color(0xFF4F8A6C), Color(0xFF4B8AA0)),
+    ModeRow("handsfree", "Hands-free", "Listening, controlled by your voice", "◉", Color(0xFF5A7F5E), Color(0xFF3F8A8C)),
 )
 
 /** The start screen, like Anki's deck list: today's progress, one card per way of studying with its counts, a few numbers, Words, Stats and Options. */
@@ -62,6 +63,7 @@ fun HomeScreen(c: Controller) {
     val ov = c.overview
     val p = Pal
     val dark = p.dark
+    val startHandsFree = rememberHandsFreeStarter(c)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -89,13 +91,14 @@ fun HomeScreen(c: Controller) {
                 }
             }
         }
+        if (c.hf.on) HandsFreeHomeBanner(c)
         for (m in MODES) {
-            val counts = when (m.key) { "spelling" -> ov?.modes?.spelling; "listening" -> ov?.modes?.listening; else -> ov?.modes?.all }
+            val counts = when (m.key) { "spelling" -> ov?.modes?.spelling; "listening", "handsfree" -> ov?.modes?.listening; else -> ov?.modes?.all }
             val last = c.mode == m.key
             val shape = RoundedCornerShape(20.dp)
             val bg = if (last) Modifier.background(Brush.linearGradient(listOf(Color(0x294D6D8F), Color(0x1A3F8A8C))), shape).border(1.dp, Color(0x734D7896), shape)
             else Modifier.cardLook(p, shape)
-            Row(Modifier.fillMaxWidth().clip(shape).then(bg).clickable { c.startMode(m.key) }.padding(horizontal = 16.dp, vertical = 18.dp).testTag("home-${m.key}"),
+            Row(Modifier.fillMaxWidth().clip(shape).then(bg).clickable { if (m.key == "handsfree") startHandsFree() else c.startMode(m.key) }.padding(horizontal = 16.dp, vertical = 18.dp).testTag("home-${m.key}"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(m.from, m.to)), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                     Text(m.icon, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)

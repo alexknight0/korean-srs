@@ -1,6 +1,7 @@
 package io.github.alexknight0.koreansrs.ui
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -171,16 +172,26 @@ fun ReviewScreen(c: Controller) {
     val r = c.rev
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
+    val hfOn = c.hf.on
+    val startHandsFree = rememberHandsFreeStarter(c)
     Column(Modifier.fillMaxSize()) {
-        TopRow(c, card, onConfirm = { confirm = it })
-        UndoBanner(c)
+        if (hfOn) HandsFreeBanner(c) // never dimmed: it says what is going on and turns the mode off
+        // While hands-free listening is on, everything else is dimmed and swallows touches; turning it off gives the same card back.
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
-                card == null -> DoneView(c)
-                card.kind == "spelling" -> SpellingView(c, card)
-                else -> ListeningView(c, card)
+            Column(Modifier.fillMaxSize().then(if (hfOn) Modifier.alpha(0.35f) else Modifier)) {
+                TopRow(c, card, onConfirm = { confirm = it })
+                UndoBanner(c)
+                if (card?.isListening == true && !hfOn) HandsFreeToggle(startHandsFree)
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
+                        card == null -> DoneView(c)
+                        card.kind == "spelling" -> SpellingView(c, card)
+                        else -> ListeningView(c, card)
+                    }
+                }
             }
+            if (hfOn) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }.testTag("hf-dim"))
         }
     }
     confirm?.let { which ->

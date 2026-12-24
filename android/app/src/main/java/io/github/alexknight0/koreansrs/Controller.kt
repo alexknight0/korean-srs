@@ -9,6 +9,13 @@ import android.net.Network
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.alexknight0.koreansrs.handsfree.AudioRef
+import io.github.alexknight0.koreansrs.handsfree.CardHost
+import io.github.alexknight0.koreansrs.handsfree.HandsFreeEngine
+import io.github.alexknight0.koreansrs.handsfree.HandsFreePrefs
+import io.github.alexknight0.koreansrs.handsfree.HandsFreeService
+import io.github.alexknight0.koreansrs.handsfree.HfAdapters
+import io.github.alexknight0.koreansrs.handsfree.HfState
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.DeleteInfo
 import io.github.alexknight0.koreansrs.model.WordRow
@@ -50,6 +57,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -255,6 +264,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** Forgets the token and everything queued on this phone. */
     fun unpair() {
+        stopHandsFree()
         stopAudio()
         store.clear()
         session.state = SessionState()
@@ -358,7 +368,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     // ---------------------------------------------------------------- review
-    fun showCurrent(keepIfSame: Boolean = false) {
+    /** [autoplay] false: the card is shown with its audio ready but not started (turning hands-free off must be silent). */
+    fun showCurrent(keepIfSame: Boolean = false, autoplay: Boolean = true) {
         val next = session.nextCard(System.currentTimeMillis())
         // A refill or a reconnect that brings back the card already on screen leaves it (and its audio) alone.
         val cur = rev.card
@@ -373,7 +384,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             manualRefresh() // queue ran dry: ask the server once for what is due now
             return
         }
-        if (card?.isListening == true && screen == Screen.REVIEW) startListening(card, token) // no sound behind the home screen
+        // No sound behind the home screen, and none from the review screen while hands-free listening plays the audio itself.
+        if (card?.isListening == true && screen == Screen.REVIEW) startListening(card, token, autoplay && !hfActive)
+        hfEngine?.onCardsChanged()
     }
 
     /** Spelling: grade the typed text and show the diff; Good/Again are chosen afterwards. */
@@ -402,11 +415,15 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun rate(rating: Int) {
         val c = rev.card ?: return
         if (rev.phase != Phase.ANSWERED) return
+        answerCard(c, rating, (System.currentTimeMillis() - shownAt).coerceIn(0, MAX_ANSWER_MS), rev.typed)
+    }
+
+    /** The answer path shared by the buttons and hands-free listening (which has no meaningful answer time: [ms] null). */
+    private fun answerCard(c: Card, rating: Int, ms: Long?, typed: String = "") {
         interacted = true
         redo.clear(); undoBanner = null // a new answer: nothing to redo any more
         val now = System.currentTimeMillis()
-        val ms = (now - shownAt).coerceIn(0, MAX_ANSWER_MS)
-        if (c.kind == "spelling") session.answer(c, rating, now, typed = rev.typed, ms = ms)
+        if (c.kind == "spelling") session.answer(c, rating, now, typed = typed, ms = ms)
         else session.answer(c, rating, now, sentenceId = c.prompt.sentenceId, ms = ms)
         changed()
         showCurrent()
@@ -421,8 +438,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         private set
     val canRedo get() = redo.isNotEmpty()
 
-    fun undo() {
-        if (session.undo(System.currentTimeMillis()) == null) return
+    fun undo(): Boolean {
+        if (session.undo(System.currentTimeMillis()) == null) return false
         interacted = true
         session.lastUndone?.let { h ->
             redo.add(h)
@@ -431,6 +448,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         changed()
         showCurrent()
         sync()
+        return true
     }
 
     /** Gives the last undone answer again (same rating, same typed text / sentence) to the card it was for. */
@@ -620,8 +638,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         (session.state.queue + session.state.history.map { it.card } + prefetched.values.flatMap { it.first.cards })
             .filter { it.isListening }.flatMap { c -> listOfNotNull(c.prompt.sentenceId) + c.prompt.alts.mapNotNull { it.sentenceId } }.toSet()
 
-    /** Autoplays once when a listening card opens. */
-    private fun startListening(card: Card, forToken: Int) {
+    /** Autoplays once when a listening card opens ([autoplay] false: only prepares the audio for the Play button). */
+    private fun startListening(card: Card, forToken: Int, autoplay: Boolean = true) {
         rev = rev.copy(audioLoading = true)
         scope.launch {
             val mp = try {
@@ -643,7 +661,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             if (forToken != token) { mp.release(); return@launch } // moved on to another card
             stopAudio()
             player = mp
-            rev = if (startPlayer(mp)) rev.copy(played = true, audioErr = "", audioLoading = false) else rev.copy(audioLoading = false)
+            rev = if (!autoplay) rev.copy(audioErr = "", audioLoading = false) // ready, not started
+            else if (startPlayer(mp)) rev.copy(played = true, audioErr = "", audioLoading = false) else rev.copy(audioLoading = false)
         }
     }
 
@@ -751,6 +770,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun startMode(m: String) {
         val d = device ?: return
         if (m !in listOf("all", "spelling", "listening")) return
+        if (hfActive && m != "listening") { say("Turn off hands-free listening first."); return }
         screen = Screen.REVIEW
         if (m == d.mode) { showCurrent(); return }
         val old = d.mode
@@ -848,6 +868,88 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun refreshReady() {
         val q = session.state.queue.filter { session.mode == "all" || it.kind == session.mode }
         scope.launch { offlineReady = withContext(Dispatchers.IO) { readyCount(q) { audioCache.has(it) } } }
+    }
+
+    // ---------------------------------------------------------------- hands-free listening
+    // The engine (handsfree/HandsFree.kt) lives here, not in the Activity or the service, so it survives both. The service
+    // supplies the Android pieces (recognizer, voice, player, focus) and keeps the process alive with the screen off.
+    private val hfPrefs = HandsFreePrefs(app)
+    private var hfEngine: HandsFreeEngine? = null
+    private var hfPending = false // the service is starting
+    private val _hfFlow = MutableStateFlow(HfState())
+    /** The engine's state, for the service's notification. */
+    val hfFlow: StateFlow<HfState> = _hfFlow
+    /** The engine's state for Compose; `on` dims the review screen. */
+    var hf by mutableStateOf(HfState())
+        private set
+    /** Hands-free listening is on or starting: the engine owns the audio, and only the listening mode may be chosen. */
+    private val hfActive get() = hfPending || hfEngine?.state?.value?.on == true
+
+    /** Local settings (pause between repeats, minutes without a command), edited in Options. */
+    val handsFreePrefs get() = hfPrefs
+
+    /** Turns it on from the home row or the toggle: opens the listening queue, then starts the service (needs RECORD_AUDIO; the UI asks first). */
+    fun enterHandsFree() {
+        if (device == null || hfActive) { if (hfActive) screen = Screen.REVIEW; return }
+        hfPending = true
+        startMode("listening")
+        stopAudio()
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(app, android.content.Intent(app, HandsFreeService::class.java).setAction(HandsFreeService.ACTION_START))
+        } catch (e: Exception) { handsFreeFailed("Couldn't start hands-free listening: ${e.message}") }
+    }
+
+    /** The service is up: build the engine on its adapters and start. */
+    fun startHandsFree(a: HfAdapters) {
+        if (hfEngine?.state?.value?.on == true) return
+        val e = HandsFreeEngine(scope, hfHost, a.player, a.speaker, a.listener, a.focus) { hfPrefs.settings() }
+        hfEngine = e
+        scope.launch {
+            e.state.collect { s ->
+                val was = hf.on
+                if (s.phase != hf.phase || s.card?.id != hf.card?.id || s.lastCommand != hf.lastCommand || s.micProblem != hf.micProblem)
+                    android.util.Log.d("MalmunHF", "state ${s.phase} card=${s.card?.id} cmd=${s.lastCommand} heard=${s.lastHeard} by=${s.stoppedBy} msg=${s.message} mic=${s.micProblem}")
+                hf = s; _hfFlow.value = s
+                if (s.on) hfPending = false
+                if (was && !s.on) hfEnded(e)
+            }
+        }
+        e.start()
+    }
+
+    /** Turn it off (button, notification, voice "exit"). The same card stays, with the normal controls and no sound. */
+    fun stopHandsFree() {
+        val e = hfEngine
+        if (e != null) e.stop() else if (hfPending) { hfPending = false; showCurrent(autoplay = false) }
+    }
+
+    fun handsFreeFailed(msg: String) {
+        hfPending = false
+        say(msg)
+        showCurrent(autoplay = false)
+    }
+
+    private fun hfEnded(e: HandsFreeEngine) {
+        if (hfEngine === e) hfEngine = null
+        hfPending = false
+        hf = HfState(); _hfFlow.value = HfState()
+        showCurrent(autoplay = false)
+    }
+
+    /** Debug builds: pretend the recognizer heard [text]. */
+    fun hear(text: String) { hfEngine?.hear(text) }
+
+    private val hfHost = object : CardHost {
+        override fun currentCard(): Card? = session.nextCard(System.currentTimeMillis())?.takeIf { it.isListening }
+        override suspend fun audio(card: Card): AudioRef = try {
+            AudioRef.File(audioFile(card).path)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: ApiError) { if (e.kind == ErrorKind.NETWORK) AudioRef.Offline else AudioRef.Failed
+        } catch (e: Exception) { AudioRef.Failed }
+        override fun answer(card: Card, rating: Int) = answerCard(card, rating, null)
+        override fun undo(): Boolean = this@Controller.undo()
+        override fun skip(card: Card) { session.deferToBack(card); changed(); showCurrent() }
+        override fun listeningCount() = session.state.queue.count { it.isListening }
     }
 
     // ---------------------------------------------------------------- stats and settings

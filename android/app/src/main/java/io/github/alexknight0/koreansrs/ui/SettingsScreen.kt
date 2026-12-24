@@ -45,6 +45,7 @@ fun SettingsScreen(c: Controller) {
             is Loaded.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
             is Loaded.Ok -> SettingsForm(c, s.value)
         }
+        HandsFreeSettings(c)
         Text("Phone", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
         Text("Server: ${c.device?.api ?: ""}\nVersion ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
         OutlinedButton({ unpair = true }, Modifier.testTag("unpair")) { Text("Unpair this phone") }

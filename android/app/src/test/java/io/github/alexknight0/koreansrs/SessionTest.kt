@@ -210,4 +210,15 @@ class SessionTest {
         s.keepOnScreen(listening("가"), now)
         assertEquals("가:listening", s.nextCard(now)!!.id)
     }
+
+    @Test
+    fun deferToBackMovesTheCardWithoutAnEvent() {
+        val s = session(listening("가"), listening("나"), listening("다"))
+        val a = s.nextCard(now)!!
+        s.deferToBack(a)
+        assertEquals("나:listening", s.nextCard(now)!!.id)
+        assertEquals(listOf("나:listening", "다:listening", "가:listening"), s.state.queue.map { it.id })
+        assertTrue(s.state.events.isEmpty())
+        assertTrue(s.state.history.isEmpty())
+    }
 }

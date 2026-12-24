@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Hands-free listening tests: adb pretends the recognizer heard something (am broadcast, string extra "text"; see the korean-srs skill) -->
+        <receiver android:name=".handsfree.HandsFreeDebugReceiver" android:exported="true">
+            <intent-filter><action android:name="io.github.alexknight0.koreansrs.DEBUG_HEARD" /></intent-filter>
+        </receiver>
+    </application>
 </manifest>
