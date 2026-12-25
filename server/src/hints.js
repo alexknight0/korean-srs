@@ -64,43 +64,80 @@ function shuffle(arr, rng) {
   return a;
 }
 
-/** True when `other` agrees with `word` at every shown position (so it could still be the answer). */
-const matchesAll = (word, other, idx) => idx.every((i) => i < other.length && other[i] === word[i]);
+const INITIALS = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
 
-/** hintFor(word, confusableWords, rng) -> { pattern, shown } or null when nothing is confusable.
- *  Prefers one random syllable no confusable word shares at that position; else a random pair no
- *  confusable word matches at both; else positions are added greedily until none match all of them. */
-export function hintFor(word, confusableWords, rng = Math.random) {
+/** The initial consonant (jamo) of a Hangul syllable, or null for anything else (Latin letters, digits, bare jamo). */
+export function initialOf(ch) {
+  const c = ch.codePointAt(0) - 0xac00;
+  return c >= 0 && c < 11172 ? INITIALS[Math.floor(c / 588)] : null;
+}
+
+// How much of a syllable a hint shows: nothing, only its initial consonant, or the whole syllable.
+const HIDDEN = 0, INITIAL = 1, FULL = 2;
+
+/** True when `other` could still be the answer given what is shown. The pattern also shows how many syllables the
+ *  word has, so a rival of another length is already ruled out (a longer word that starts with the answer, such as
+ *  도전하다 for 도전, never needs a syllable revealed to be told apart). */
+const matchesAll = (word, other, levels) => other.length === word.length && levels.every((lv, i) => lv === HIDDEN
+  || (lv === FULL ? other[i] === word[i] : initialOf(other[i]) !== null && initialOf(other[i]) === initialOf(word[i])));
+
+/** hintFor(word, confusableWords, rng, { partial }) -> { pattern, shown, initials? } or null when nothing is confusable
+ *  (or nothing can be shown without giving the whole word away).
+ *  `shown` = revealed whole syllables, `initials` (only with `partial`) = syllables of which just the initial consonant is
+ *  shown, written `ㄱ_` in the pattern. Prefers the least revealing hint that no confusable word fits: one initial (only
+ *  with `partial`), one syllable, two initials, two syllables; else positions are added greedily until none fit. The hint
+ *  never shows every syllable in full: when a rival still fits after that, the English prompt has to tell them apart. */
+export function hintFor(word, confusableWords, rng = Math.random, { partial = false } = {}) {
   const w = syllables(word);
   const others = confusableWords.map(syllables).filter((o) => o.join("") !== w.join(""));
   if (!confusableWords.length) return null;
-  const pattern = (shown) => w.map((c, i) => (shown.includes(i) ? c : "_")).join(" ");
+  const canInitial = (i) => partial && initialOf(w[i]) !== null;
   const all = w.map((_, i) => i);
-  const ok = (idx) => !others.some((o) => matchesAll(w, o, idx));
+  const levelsOf = (items) => { const lv = w.map(() => HIDDEN); for (const [i, l] of items) lv[i] = l; return lv; };
+  const ok = (items) => !others.some((o) => matchesAll(w, o, levelsOf(items)));
+  const result = (items) => {
+    const lv = levelsOf(items);
+    if (lv.every((l) => l === HIDDEN)) return null;
+    const pattern = w.map((c, i) => (lv[i] === FULL ? c : lv[i] === INITIAL ? `${initialOf(c)}_` : "_")).join(" ");
+    const initials = all.filter((i) => lv[i] === INITIAL);
+    return { pattern, shown: all.filter((i) => lv[i] === FULL), ...(initials.length ? { initials } : {}) };
+  };
+  // At most this many syllables in full, so the answer is never handed over.
+  const maxFull = w.length - 1;
 
-  for (const i of shuffle(all, rng)) if (ok([i])) return { pattern: pattern([i]), shown: [i] };
-  const pairs = [];
-  for (let i = 0; i < w.length; i++) for (let j = i + 1; j < w.length; j++) pairs.push([i, j]);
-  for (const p of shuffle(pairs, rng)) if (ok(p)) return { pattern: pattern(p), shown: p };
-
-  // Greedy: keep adding the position that removes the most remaining matches.
-  const shown = [];
-  let remaining = others;
-  while (remaining.length && shown.length < w.length) {
-    let best = null, bestLeft = Infinity;
-    for (const i of shuffle(all.filter((x) => !shown.includes(x)), rng)) {
-      const left = remaining.filter((o) => matchesAll(w, o, [i])).length;
-      if (left < bestLeft) { best = i; bestLeft = left; }
-    }
-    shown.push(best);
-    remaining = remaining.filter((o) => matchesAll(w, o, [best]));
+  const kinds = partial ? [[INITIAL, 1], [FULL, 1], [INITIAL, 2], [FULL, 2]] : [[FULL, 1], [FULL, 2]];
+  for (const [level, n] of kinds) {
+    if (n > w.length || (level === FULL && n > maxFull)) continue;
+    const spots = all.filter((i) => level === FULL || canInitial(i));
+    const combos = n === 1 ? spots.map((i) => [i]) : spots.flatMap((i) => spots.filter((j) => j > i).map((j) => [i, j]));
+    for (const c of shuffle(combos, rng)) if (ok(c.map((i) => [i, level]))) return result(c.map((i) => [i, level]));
   }
-  shown.sort((a, b) => a - b);
-  return { pattern: pattern(shown), shown };
+
+  // Greedy: keep adding the position (initial, or an initial upgraded to the whole syllable) that removes the most
+  // remaining matches, until none remain or nothing more can be added.
+  const items = new Map();
+  let remaining = others;
+  while (remaining.length) {
+    let best = null, bestLeft = remaining.length;
+    for (const i of shuffle(all, rng)) {
+      const cur = items.get(i) ?? HIDDEN;
+      const fulls = [...items.values()].filter((l) => l === FULL).length;
+      for (const l of [INITIAL, FULL]) {
+        if (l <= cur || (l === INITIAL && !canInitial(i)) || (l === FULL && fulls >= maxFull)) continue;
+        const left = remaining.filter((o) => matchesAll(w, o, levelsOf([[i, l]]))).length;
+        if (left < bestLeft) { best = [i, l]; bestLeft = left; }
+      }
+    }
+    if (!best) break;
+    items.set(best[0], best[1]);
+    remaining = remaining.filter((o) => matchesAll(w, o, levelsOf([best])));
+  }
+  return result([...items]);
 }
 
-/** True when the hint reveals only syllables no confusable word has (used by the property test). */
-export function isUnambiguous(word, confusableWords, shown) {
+/** True when no confusable word fits what the hint shows (`initials` = syllables of which only the initial is shown). */
+export function isUnambiguous(word, confusableWords, shown, initials = []) {
   const w = syllables(word);
-  return !confusableWords.map(syllables).some((o) => o.join("") !== w.join("") && matchesAll(w, o, shown));
+  const levels = w.map((_, i) => (shown.includes(i) ? FULL : initials.includes(i) ? INITIAL : HIDDEN));
+  return !confusableWords.map(syllables).some((o) => o.join("") !== w.join("") && matchesAll(w, o, levels));
 }

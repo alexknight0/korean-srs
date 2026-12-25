@@ -111,6 +111,7 @@ https://korean-srs.alexknight0.workers.dev.
   Embeddings or a per-request LLM check were rejected: infrastructure, latency and cost for a pool of a few hundred
   words. Compared only within the active pool (introduced words, or learning/known in the vocab cache), so the first
   word of a similar pair gets no hint until the second is introduced.
+* **Hint shape (2026-12-25)**: the pattern already shows the syllable count, so a rival of another length never needs a revealed syllable, and a hint never shows every syllable in full (one-syllable words get at most the first consonant, else no hint). With the setting `partial_hints` (default on) a hint may show only a syllable's first consonant as `ㄱ_`; it is tried before a whole syllable.
 * **Learning steps** 1m, 10m (Anki's default); **new cards per day** 10; **extra** +10 per press; desired
   retention 0.9; day starts at 04:00 Australia/Brisbane; FSRS fuzz off so every device agrees.
 * **Import**: `tools/import_anki.py` reads a *copy* of the Anki collection read-only, decks Friends (text/audio)

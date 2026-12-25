@@ -1492,6 +1492,7 @@ const FIELDS = [
   ["day_start_hour", "Day starts at (hour, 0-12)", "int", ""],
   ["timezone", "Time zone", "text", "e.g. Australia/Brisbane"],
   ["slow_replay_rate", "Slow replay speed", "float", "0.3-1"],
+  ["partial_hints", "Spelling hints may show only the first consonant of a syllable (ㄱ_)", "bool", ""],
 ];
 
 async function renderSettings() {

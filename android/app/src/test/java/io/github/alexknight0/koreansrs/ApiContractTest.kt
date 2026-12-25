@@ -124,7 +124,7 @@ class ApiContractTest {
         val o = Json.parseToJsonElement(MalmunJson.encodeToString(Settings.serializer(), Settings())).jsonObject
         assertEquals(
             setOf("learning_steps", "new_per_day", "extra_new_step", "desired_retention", "known_threshold", "revert_threshold",
-                "day_start_hour", "timezone", "slow_replay_rate"),
+                "day_start_hour", "timezone", "slow_replay_rate", "partial_hints"),
             o.keys,
         )
     }

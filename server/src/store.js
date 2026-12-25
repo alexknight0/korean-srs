@@ -362,7 +362,7 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
       // other's rivals (the English prompt tells them apart); rivals and the hint work on base strings.
       const ko = baseOf(c.lemma);
       const rivals = spellingRivals(c, pool);
-      const hint = hintFor(ko, rivals, seededRng(hashString(`${c.id}#${c.reps}`)));
+      const hint = hintFor(ko, rivals, seededRng(hashString(`${c.id}#${c.reps}`)), { partial: settings.partial_hints });
       out.push({ ...base, prompt: { english: c.english, ko, origin: c.origin, hint } });
     } else {
       const full = texts.get(pickedFor.get(c.id));

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { replay, replayTimeline, preview, sortEvents } from "../src/fsrs.js";
-import { confusable, hintFor, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
+import { confusable, hintFor, initialOf, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
 import { senseShares } from "../src/words.js";
@@ -78,25 +78,53 @@ test("hint example: _ 삽 _", () => {
   assert.equal(h.pattern, "_ 삽 _");
 });
 
-test("hint property: shown syllables never match any confusable word at every shown position", () => {
-  const rng = seededRng(42);
-  const syl = ["가", "나", "다", "라", "마"];
-  const rw = (n) => Array.from({ length: n }, () => syl[Math.floor(rng() * syl.length)]).join("");
-  for (let t = 0; t < 2000; t++) {
-    const word = rw(1 + Math.floor(rng() * 4));
-    const others = Array.from({ length: Math.floor(rng() * 6) }, () => rw(1 + Math.floor(rng() * 4))).filter((o) => o !== word);
-    const h = hintFor(word, others, rng);
-    if (!others.length) { assert.equal(h, null); continue; }
-    const fullyShown = h.shown.length === [...word].length;
-    // An unavoidable ambiguity (a confusable word that is a prefix-compatible superset) can only happen when
-    // every syllable is shown and still some rival matches at all of them.
-    if (!isUnambiguous(word, others, h.shown)) {
-      assert.ok(fullyShown, `${word} vs ${others} shown ${h.shown}`);
-      assert.ok(others.some((o) => [...o].length >= [...word].length && [...word].every((c, i) => o[i] === c)));
+test("hint never gives the whole word away (regression: 도전 with the rival 도전하다 showed 도 전)", () => {
+  // A longer rival that starts with the answer is already told apart by the number of blanks.
+  assert.deepEqual(hintFor("도전", ["도전하다"], seededRng(1)), { pattern: "도 _", shown: [0] });
+  // 대사: 대식가 is longer, 행사 shares the second syllable; one syllable is enough.
+  const h = hintFor("대사", ["대식가", "심지어", "수입하다", "행사"], seededRng(1));
+  assert.deepEqual(h.shown, [0]);
+  // One-syllable words and words every syllable of which is also a rival's: never all syllables in full.
+  assert.equal(hintFor("빚", ["협조", "협조하다"], seededRng(1)), null);
+  assert.equal(hintFor("및", ["알려지다", "소문나다"], seededRng(1)), null);
+  const two = hintFor("가나", ["가다", "라나"], seededRng(1));
+  assert.ok(two === null || two.shown.length < 2, JSON.stringify(two));
+});
+
+test("hint property: shown syllables never match any confusable word, and the word is never shown in full", () => {
+  for (const partial of [false, true]) {
+    const rng = seededRng(42);
+    const syl = ["가", "나", "다", "라", "마", "각", "난"];
+    const rw = (n) => Array.from({ length: n }, () => syl[Math.floor(rng() * syl.length)]).join("");
+    for (let t = 0; t < 3000; t++) {
+      const word = rw(1 + Math.floor(rng() * 4));
+      const others = Array.from({ length: Math.floor(rng() * 6) }, () => rw(1 + Math.floor(rng() * 4))).filter((o) => o !== word);
+      const h = hintFor(word, others, rng, { partial });
+      if (!others.length) { assert.equal(h, null); continue; }
+      if (!h) continue;
+      const n = [...word].length;
+      assert.ok(h.shown.length < n, `${word} vs ${others}: whole word shown`);
+      assert.ok(partial || !h.initials, "initials only with partial");
+      // Ambiguity is only left when the cap on shown syllables was reached.
+      if (!isUnambiguous(word, others, h.shown, h.initials)) assert.ok(h.shown.length === n - 1, `${word} vs ${others} shown ${h.shown} ${h.initials}`);
+      assert.equal(h.pattern.split(" ").length, n);
     }
-    // shorter confusables never conflict at an index they do not have
-    assert.equal(h.pattern.split(" ").length, [...word].length);
   }
+});
+
+test("partial hint: a single initial consonant (ㄱ_) when that alone tells the rivals apart", () => {
+  assert.equal(initialOf("각"), "ㄱ");
+  assert.equal(initialOf("a"), null);
+  // 가나 vs 다나 / 라나: the initials of the first syllable differ, so ㄱ_ is enough; without partial a whole syllable shows.
+  assert.deepEqual(hintFor("가나", ["다나", "라나"], seededRng(1), { partial: true }), { pattern: "ㄱ_ _", shown: [], initials: [0] });
+  assert.deepEqual(hintFor("가나", ["다나", "라나"], seededRng(1), { partial: false }), { pattern: "가 _", shown: [0] });
+  // Rivals that share the initial (가 / 각) force the whole syllable, or another syllable's initial.
+  const h = hintFor("가나", ["각나", "가마"], seededRng(1), { partial: true });
+  assert.ok(isUnambiguous("가나", ["각나", "가마"], h.shown, h.initials ?? []), JSON.stringify(h));
+  assert.ok(h.pattern !== "ㄱ_ _");
+  // A one-syllable word can only get an initial.
+  assert.deepEqual(hintFor("빚", ["협"], seededRng(1), { partial: true }), { pattern: "ㅂ_", shown: [], initials: [0] });
+  assert.equal(hintFor("빚", ["협"], seededRng(1)), null);
 });
 
 test("hint is stable for a seed", () => {

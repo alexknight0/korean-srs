@@ -407,9 +407,14 @@ async function main() {
   check("a spelling card whose gloss overlaps an introduced word carries a hint",
     choose && choose.prompt.hint, JSON.stringify(choose?.prompt));
   if (choose?.prompt.hint) {
-    const sh = choose.prompt.hint.shown[0];
-    check("hint pattern shows only the chosen syllable", choose.prompt.hint.pattern.split(" ").filter((x) => x !== "_").length === choose.prompt.hint.shown.length);
-    check("the shown syllable differs from the confusable word at that position", [..."고르다"][sh] !== [..."선택하다"][sh] || sh >= 4);
+    const hs = choose.prompt.hint;
+    // partial_hints is on by default: the pattern may show just the initial consonant (ㄱ_) of one syllable
+    check("hint pattern shows only one thing: a syllable or an initial consonant", hs.pattern.split(" ").filter((x) => x !== "_").length === hs.shown.length + (hs.initials?.length ?? 0) && hs.shown.length + (hs.initials?.length ?? 0) === 1, JSON.stringify(hs));
+    check("an initial-only hint is written ㄱ_ and is that syllable's first consonant", !hs.initials || hs.pattern.split(" ")[hs.initials[0]] === `${[..."ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"][Math.floor(([..."고르다"][hs.initials[0]].codePointAt(0) - 0xac00) / 588)]}_`, JSON.stringify(hs));
+    const put = await A.call("PUT", "/settings", { body: { partial_hints: false } });
+    const whole = (await A.call("GET", "/sync/batch?limit=200")).data.cards.find((c) => c.id === choose.id).prompt.hint;
+    check("partial_hints off: the hint shows a whole syllable, no initials", put.data.settings.partial_hints === false && whole.shown.length === 1 && !whole.initials && whole.pattern.split(" ").filter((x) => x !== "_").length === 1, JSON.stringify(whole));
+    await A.call("PUT", "/settings", { body: { partial_hints: true } });
   }
   check("previews carry the wait in ms (`in`), measured from the batch time",
     r.data.cards.every((c) => !c.preview || (c.preview.good.in === c.preview.good.due - r.data.now && c.preview.again.in === c.preview.again.due - r.data.now)), JSON.stringify(r.data.cards[0]?.preview));

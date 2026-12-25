@@ -33,6 +33,7 @@ data class Settings(
     @SerialName("day_start_hour") val dayStartHour: Int = 4,
     val timezone: String = "Australia/Brisbane",
     @SerialName("slow_replay_rate") val slowReplayRate: Double = 0.7,
+    @SerialName("partial_hints") val partialHints: Boolean = true,
 )
 
 @Serializable
@@ -58,7 +59,7 @@ data class Step(val due: Long, val state: Int, val stability: Double = 0.0, @Ser
 data class Preview(val good: Step? = null, val again: Step? = null)
 
 @Serializable
-data class Hint(val pattern: String = "", val shown: List<Int> = emptyList())
+data class Hint(val pattern: String = "", val shown: List<Int> = emptyList(), val initials: List<Int> = emptyList())
 
 /** A word inside a listening sentence: [a, b) are UTF-16 offsets into Prompt.ko (particle/ending included). On the wire it is `[a, b, "lemma"]`. */
 @Serializable(with = SegSerializer::class)

@@ -40,7 +40,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
   "day": "2026-12-19",
   "settings": { "learning_steps": ["1m","10m"], "new_per_day": 10, "extra_new_step": 10, "desired_retention": 0.9,
     "known_threshold": 21, "revert_threshold": 14, "day_start_hour": 4, "timezone": "Australia/Brisbane",
-    "slow_replay_rate": 0.7 },
+    "slow_replay_rate": 0.7, "partial_hints": true },
   "counts": { "learning": 2, "review": 7, "new_available": 4, "new_left": 8, "new_limit": 10,
     "introduced_today": 2, "extra_new_today": 0, "needs_sentences": 1 },
   "cards": [
@@ -60,7 +60,7 @@ cards without a servable sentence are skipped (counted in `needs_sentences`). Ne
 * A listening `prompt` also has `alts`: the word's other servable sentences (up to 20, unseen first), each a listening prompt without `alts` and without `segs`/`words` (those come from `POST /sentences/words`, fetched in the background after a batch arrives; the card's own first sentence has them in the batch); a card that comes back in the same session (Again, a learning step) plays the next one, and its review event names that sentence.
 * A listening prompt (and each of its `alts`) has an optional `sense` (English gloss, max 120 chars) when the sentence was written for one sense: always for a variant, and for ordinary words that spread over several senses. Clients show "Meaning here: <sense>" after the answer; absent = nothing to show. `alts` interleave the senses, and a card prefers an unseen sentence of a different sense than the last one served. For a variant, `lemma` is the variant key and `word` its gloss; a variant's card only ever gets sentences written for that variant.
 * A spelling prompt for a variant has `english` = the variant's gloss and `ko` = the **base** lemma (the answer to type; `shared/typein-cases.json` is unchanged). A word and its variants share one spelling, so they are never rivals for the hint (`hint` is computed on base strings; another word's confusability against a variant uses the variant's gloss).
-* `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). The hint is deterministic per card and review count.
+* `prompt.hint` is `null` when no similar word exists. `pattern` joins the syllables with spaces, `_` hides a syllable; `shown` lists the revealed 0-based syllable indexes (spaces in the word are ignored). With the setting `partial_hints` a hint may instead reveal only the initial consonant of a syllable, written `ㄱ_` in the pattern (e.g. `ㄱ_ _`); those syllable indexes are in the optional `initials` list (absent when empty, and `shown` then lacks them). A client just shows `pattern`. The pattern also gives the number of syllables, so a longer or shorter similar word is never a reason to reveal more, and the hint never shows every syllable in full (a one-syllable word gets at most its initial, or `hint: null`). The hint is deterministic per card and review count.
 * `preview.good/again` are what the card becomes after each button, for offline play and the button labels.
 * Spelling answers are checked on the client against `prompt.ko`.
 * `audioUrl` is relative to the base URL and needs the Authorization header.
@@ -220,7 +220,7 @@ Worker configuration: secret `GITHUB_DISPATCH_TOKEN` (fine-grained token, only t
 ### `GET /settings` (device), `PUT /settings`
 `{ "settings": { ...all keys as in the batch example... } }`. PUT takes a partial object, validates every key (400 on unknown keys or bad values), and returns all settings.
 Keys: `learning_steps` (list like `"1m"`, `"10m"`, `"1h"`, `"1d"`), `new_per_day` 0-500, `extra_new_step` 1-200, `desired_retention` 0.7-0.99, `known_threshold` days,
-`revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `slow_replay_rate` 0.3-1.
+`revert_threshold` days, `day_start_hour` 0-12, `timezone` (IANA), `slow_replay_rate` 0.3-1, `partial_hints` boolean (default true).
 
 ### `GET /overview` (device)
 The home screen (like Anki's deck list): what each way of studying has now, with the same rules as `/sync/batch`
