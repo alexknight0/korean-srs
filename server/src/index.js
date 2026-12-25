@@ -219,6 +219,9 @@ async function route(request, env, url, cors, identity) {
     if ((m = pathname.match(/^\/admin\/audio\/([^/]+)$/)) && method === "PUT") {
       return json(await putAudio(request, env, decodeURIComponent(m[1])), 200, cors);
     }
+    if ((m = pathname.match(/^\/admin\/audio-trimmed\/([^/]+)$/)) && method === "PUT") {
+      return json(await replaceAudioKeepingOriginal(request, env, decodeURIComponent(m[1])), 200, cors);
+    }
     if (pathname === "/admin/pool" && method === "GET") {
       await refreshCache(env);
       return json(await poolForGenerator(env, await getSettings(db)), 200, cors);
@@ -294,6 +297,22 @@ async function putAudio(request, env, id) {
   await env.AUDIO.put(key, body, { httpMetadata: { contentType: "audio/mpeg" } });
   await env.DB.prepare("UPDATE sentences SET audio_key = ?2 WHERE id = ?1").bind(id, key).run();
   return { id, key, bytes: body.byteLength };
+}
+
+// Replaces a sentence's stored audio (tools/trim-audio.mjs cutting its silence) after keeping the audio it had as
+// audio-orig/<id>-<first 8 of its etag>.mp3: never overwritten (the name is the content), so the very first original
+// survives any number of replacements, and a retry of the same replacement stores nothing new. Nothing serves audio-orig/.
+async function replaceAudioKeepingOriginal(request, env, id) {
+  const s = await env.DB.prepare("SELECT audio_key FROM sentences WHERE id = ?1").bind(id).first();
+  if (!s?.audio_key) throw new HttpError(404, "no audio to replace");
+  const body = await request.arrayBuffer();
+  if (!body.byteLength || body.byteLength > 5_000_000) throw new HttpError(400, "audio must be 1 byte to 5 MB");
+  const old = await env.AUDIO.get(s.audio_key);
+  if (!old) throw new HttpError(404, "no audio to replace");
+  const backup = `audio-orig/${id}-${old.etag.replace(/[^0-9a-f]/gi, "").slice(0, 8)}.mp3`;
+  if (!(await env.AUDIO.head(backup))) await env.AUDIO.put(backup, old.body, { httpMetadata: { contentType: "audio/mpeg" } });
+  await env.AUDIO.put(s.audio_key, body, { httpMetadata: { contentType: "audio/mpeg" } });
+  return { id, key: s.audio_key, backup, bytes: body.byteLength };
 }
 
 // Audio from R2 with Range support (the phone seeks and replays).

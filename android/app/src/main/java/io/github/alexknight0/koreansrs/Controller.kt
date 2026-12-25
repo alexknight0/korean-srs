@@ -134,9 +134,9 @@ sealed interface Loaded<out T> {
  */
 class Controller(private val app: Context, private val scope: CoroutineScope) {
     private val store = OfflineStore(File(app.filesDir, "malmun"))
-    // "audio-2": the sentence audio was re-uploaded with its silence trimmed (2026-12-22), so files saved before then
-    // are not used (the old folder is deleted below).
-    private val audioCache = AudioCache(File(app.filesDir, "audio-2")).also { runCatching { File(app.filesDir, "audio").deleteRecursively() } }
+    // "audio-3": the sentence audio was cut again on 2026-12-26 (faint hiss before the voice, softer end threshold; see tools/trim.mjs),
+    // so files saved before then are not used (the older folders are deleted below). Clips made from now on are cut when they are made.
+    private val audioCache = AudioCache(File(app.filesDir, "audio-3")).also { runCatching { File(app.filesDir, "audio").deleteRecursively(); File(app.filesDir, "audio-2").deleteRecursively() } }
     private val session = Session(store.loadState())
     private val mutex = Mutex() // one flush/refill at a time
     private var api: MalmunApi? = null

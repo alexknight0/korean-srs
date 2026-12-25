@@ -1,46 +1,110 @@
 #!/usr/bin/env node
-// Cuts the silence off the start and end of every stored sentence's audio (tts.mjs trimSilence) and uploads it again.
+// Cuts the silence off the start and end of every stored sentence clip that still has some (trim.mjs), and uploads it
+// again. Runs by itself: daily in the malmun-sync GitHub workflow, and `malmun-sync` on the Mac runs it after a sync.
 //
-//   node trim-audio.mjs [--dry-run] [--limit N]
+//   node trim-audio.mjs [--dry-run] [--limit N] [--from N] [--minutes M] [--via wrangler]
 //
-// The originals are saved first to out/audio-orig/<id>.mp3 (never overwritten), so this can be undone by uploading
-// them again. Only Malmun's own Worker is touched (GET /audio, PUT /admin/audio); nothing goes to the vocab API.
+// Safe to rerun: a clip is cut only when it measures as having silence beyond the padding (trim.mjs), and a cut clip
+// measures clean, so nothing is ever cut twice. The Worker route PUT /admin/audio-trimmed/<id> stores the audio a clip
+// had as audio-orig/<id>-<etag>.mp3 in R2 before it replaces it (never overwritten; nothing serves that prefix), and an
+// older Worker without the route answers 404, so a clip is never replaced without its original being kept.
+// Restore: download audio-orig/<...> (wrangler r2 object get) and PUT it to /admin/audio/<sentence id>.
+// `--via wrangler` does the same with the Cloudflare login on this Mac (wrangler r2 object put --remote), for the
+// first run before the Worker route is deployed. Only Malmun's own Worker/R2 is touched; nothing goes to the vocab API.
+// Prints counts only (public Actions logs).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { trimSilence } from './tts.mjs';
-import { OUT_DIR } from './usage.mjs';
+import { fileURLToPath } from 'node:url';
+import { trimClip } from './trim.mjs';
+import { workerToken } from './env.mjs';
+import { info, infoErr, errText } from './quiet.mjs';
 
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
-const TOKEN_FILE = process.env.KOREAN_SRS_TOKEN_FILE || path.join(os.homedir(), '.config/korean-srs/api-token');
-const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, limit: { type: 'string' } } });
-const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-const auth = { Authorization: `Bearer ${token}` };
-const ORIG = path.join(OUT_DIR, 'audio-orig');
-fs.mkdirSync(ORIG, { recursive: true });
+const CONCURRENCY = Number(process.env.TRIM_CONCURRENCY) || 4;
 
-const res = await fetch(`${BASE}/admin/sentences?missing=all&limit=500`, { headers: auth });
-if (!res.ok) throw new Error(`list -> ${res.status}`);
-let ids = (await res.json()).sentences.map((s) => s.id);
-if (opt.limit) ids = ids.slice(0, parseInt(opt.limit, 10));
-let done = 0, cut = 0;
-for (const [i, id] of ids.entries()) {
-  const file = path.join(ORIG, `${id}.mp3`);
-  if (!fs.existsSync(file)) {
-    const a = await fetch(`${BASE}/audio/${encodeURIComponent(id)}`, { headers: auth });
-    if (a.status === 404) { console.log(`${i + 1}/${ids.length} ${id}: no audio`); continue; }
-    if (!a.ok) throw new Error(`audio ${id} -> ${a.status}`);
-    fs.writeFileSync(file, Buffer.from(await a.arrayBuffer()));
+const WRANGLER_DIR = fileURLToPath(new URL('../server/', import.meta.url));
+const md5 = (buf) => crypto.createHash('md5').update(buf).digest('hex');
+
+/** fetch that tries again after a dropped connection (a long run meets a few). */
+async function get(url, init) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fetch(url, init); } catch (err) { if (attempt >= 3) throw err; await new Promise((r) => setTimeout(r, 1000 * (attempt + 1))); }
   }
-  const orig = fs.readFileSync(file);
-  const trimmed = trimSilence(orig);
-  cut += orig.length - trimmed.length;
-  if (!opt['dry-run']) {
-    const put = await fetch(`${BASE}/admin/audio/${encodeURIComponent(id)}`, { method: 'PUT', headers: { ...auth, 'Content-Type': 'audio/mpeg' }, body: trimmed });
-    if (!put.ok) throw new Error(`upload ${id} -> ${put.status}`);
-  }
-  done++;
-  console.log(`${i + 1}/${ids.length} ${id}: ${orig.length} -> ${trimmed.length} bytes${opt['dry-run'] ? ' (dry run)' : ''}`);
 }
-console.log(`\n${done} trimmed${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' and uploaded'}; originals in ${ORIG}`);
+
+/** Every active sentence id, paged. */
+async function listIds(auth) {
+  const ids = [];
+  for (let after = ''; ;) {
+    const res = await get(`${BASE}/admin/sentences?missing=all&limit=500&after=${encodeURIComponent(after)}`, { headers: auth });
+    if (!res.ok) throw new Error(`list -> ${res.status}`);
+    const page = (await res.json()).sentences;
+    if (!page.length) return ids;
+    ids.push(...page.map((s) => s.id));
+    after = page.at(-1).id;
+  }
+}
+
+/** Stores `audio` as the clip, keeping `orig` first. */
+async function replace(auth, id, orig, audio, via) {
+  if (via === 'wrangler') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-up-'));
+    try {
+      const put = (key, buf) => {
+        const file = path.join(dir, 'f.mp3');
+        fs.writeFileSync(file, buf);
+        execFileSync('npx', ['wrangler', 'r2', 'object', 'put', `korean-srs-audio/${key}`, '--remote', '--file', file, '--content-type', 'audio/mpeg'], { cwd: WRANGLER_DIR, stdio: 'pipe' });
+      };
+      put(`audio-orig/${id}-${md5(orig).slice(0, 8)}.mp3`, orig); // the original first: if this fails, nothing was replaced
+      put(`audio/${id}.mp3`, audio);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    return;
+  }
+  const res = await get(`${BASE}/admin/audio-trimmed/${encodeURIComponent(id)}`, { method: 'PUT', headers: { ...auth, 'Content-Type': 'audio/mpeg' }, body: audio });
+  if (!res.ok) throw new Error(`replace -> ${res.status}`);
+}
+
+/** Looks at one stored clip and cuts it when needed. Returns 'clean' | 'cut' | 'no audio' | 'would cut' (dry run). */
+export async function trimStored(auth, id, { dryRun = false, via = 'worker' } = {}) {
+  const a = await get(`${BASE}/audio/${encodeURIComponent(id)}`, { headers: auth });
+  if (a.status === 404) return { status: 'no audio' };
+  if (!a.ok) throw new Error(`audio -> ${a.status}`);
+  const orig = Buffer.from(await a.arrayBuffer());
+  const r = trimClip(orig);
+  if (!r.changed) return { status: 'clean', before: r.before };
+  if (dryRun) return { status: 'would cut', before: r.before, after: r.after, bytes: [orig.length, r.audio.length] };
+  await replace(auth, id, orig, r.audio, via);
+  return { status: 'cut', before: r.before, after: r.after, bytes: [orig.length, r.audio.length] };
+}
+
+async function main() {
+  const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, limit: { type: 'string' }, from: { type: 'string' }, minutes: { type: 'string', default: '25' }, via: { type: 'string', default: 'worker' } } });
+  const auth = { Authorization: `Bearer ${workerToken()}` };
+  let ids = await listIds(auth);
+  if (opt.from) ids = ids.slice(parseInt(opt.from, 10)); // (to run a second copy over the back half of a long first run)
+  if (opt.limit) ids = ids.slice(0, parseInt(opt.limit, 10));
+  const deadline = Date.now() + parseFloat(opt.minutes) * 60_000;
+  const n = { clean: 0, cut: 0, 'would cut': 0, 'no audio': 0, failed: 0, left: 0 };
+  let removedMs = 0, next = 0;
+  async function worker() {
+    while (next < ids.length) {
+      if (Date.now() > deadline) return;
+      const id = ids[next++];
+      try {
+        const r = await trimStored(auth, id, { dryRun: opt['dry-run'], via: opt.via });
+        n[r.status]++;
+        if (r.after) removedMs += r.before.durMs - r.after.durMs;
+      } catch (err) { n.failed++; infoErr(`clip ${ids.indexOf(id) + 1}/${ids.length}: ${errText(err)}`); }
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  n.left = ids.length - next;
+  info(`trim-audio${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ''}: ${ids.length} clips; clean ${n.clean}, cut ${n.cut + n['would cut']}${n['would cut'] ? ' (would)' : ''}, no audio ${n['no audio']}, failed ${n.failed}, not reached ${n.left}; ${Math.round(removedMs / 1000)} s of silence removed`);
+  if (n.failed) process.exitCode = 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

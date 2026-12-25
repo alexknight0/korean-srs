@@ -1,7 +1,7 @@
 // Service worker for Malmun (scope ./ only). Caches the app shell so the site opens offline, and the pinned
 // Firebase/update-light modules it imports. Network first, so a deploy shows up at once; the cache is the
 // offline fallback. Review data and audio are not handled here (the app keeps those itself in localStorage
-// and the Cache API 'korean-srs-audio-2'). It never touches caches that are not named korean-srs-shell-*.
+// and the Cache API 'korean-srs-audio-3'). It never touches caches that are not named korean-srs-shell-*.
 const CACHE = "korean-srs-shell-v1";
 const CROSS = [/^https:\/\/www\.gstatic\.com\/firebasejs\//, /^https:\/\/cdn\.jsdelivr\.net\/gh\/alexknight0\/pages-common@/];
 

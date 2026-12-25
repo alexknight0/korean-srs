@@ -328,6 +328,18 @@ async function main() {
   check("open-ended Range", r.status === 206 && r.buf.length === 10);
   check("audio needs sign-in", (await A.call("GET", "/audio/sa1", { token: null })).status === 401);
   check("device token can fetch audio", (await A.call("GET", "/audio/sa1", { token: dev1.token })).status === 200);
+  // replacing audio keeps the original (tools/trim-audio.mjs); the original's name is its content, so it is never overwritten
+  const cut1 = Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 7) % 251)), cut2 = Buffer.from(Array.from({ length: 500 }, (_, i) => (i * 11) % 251));
+  r = await A.call("PUT", "/admin/audio-trimmed/sa1", { raw: cut1, headers: { "Content-Type": "audio/mpeg" } });
+  const bk1 = r.data?.backup;
+  check("replacing audio answers with the backup key", r.status === 200 && /^audio-orig\/sa1-[0-9a-f]{8}\.mp3$/.test(bk1 ?? ""), JSON.stringify(r.data));
+  check("the replacement is what is served", (await A.call("GET", "/audio/sa1")).buf.equals(cut1));
+  r = await A.call("PUT", "/admin/audio-trimmed/sa1", { raw: cut2, headers: { "Content-Type": "audio/mpeg" } });
+  check("a second replacement backs up the first replacement under another name", r.status === 200 && r.data.backup !== bk1, JSON.stringify(r.data));
+  check("replacing audio of a missing sentence is 404", (await A.call("PUT", "/admin/audio-trimmed/nope", { raw: cut1 })).status === 404);
+  check("replacing audio needs the admin token", (await A.call("PUT", "/admin/audio-trimmed/sa1", { raw: cut1, token: dev1.token })).status === 403);
+  check("backups are not served as sentences", (await A.call("GET", "/audio/orig-sa1")).status === 404);
+  await A.call("PUT", "/admin/audio/sa1", { raw: mp3, headers: { "Content-Type": "audio/mpeg" } }); // back to the test audio for the checks below
 
   r = await A.call("POST", "/admin/vocab-refresh");
   check("vocab cache refresh (full) reads the fake", r.data.refreshed && r.data.rows === 8, JSON.stringify(r.data));

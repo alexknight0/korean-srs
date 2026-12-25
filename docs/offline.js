@@ -5,9 +5,9 @@
 import * as api from "./api.js";
 
 const KEY = "korean-srs:state";
-// "-2": the sentence audio was re-uploaded with its silence trimmed (2026-12-22); the old cache is deleted on load.
-const AUDIO_CACHE = "korean-srs-audio-2";
-if (typeof caches !== "undefined") caches.delete("korean-srs-audio").catch(() => {});
+// "-3": the sentence audio was cut again (2026-12-26: faint hiss before the voice, see tools/trim.mjs); older caches are deleted on load.
+const AUDIO_CACHE = "korean-srs-audio-3";
+if (typeof caches !== "undefined") for (const old of ["korean-srs-audio", "korean-srs-audio-2"]) caches.delete(old).catch(() => {});
 const LEARN_AHEAD = 20 * 60_000; // same window as the server's learning cards
 const MAX_HISTORY = 100;
 

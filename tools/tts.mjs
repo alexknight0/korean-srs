@@ -2,7 +2,6 @@
 // Results are cached on disk by sha1(voice + text); characters sent are logged to out/usage.jsonl.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { OUT_DIR, logUsage, noteCacheHit } from './usage.mjs';
@@ -75,22 +74,9 @@ export async function synthesize(text, voice = DEFAULT_VOICE) {
   }
 }
 
-/** The mp3 with the silence at its start and end cut off (keeping 20 ms before and 60 ms after the voice), so the
- *  sound starts the moment playback does and the app's progress bar matches what is heard. Same format as Chirp's
- *  output (24 kHz mono, 32 kbit/s). Needs ffmpeg. */
-export function trimSilence(mp3) {
-  const filter = 'silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02,areverse,' +
-    'silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.06,areverse';
-  // Written to a file, not a pipe: only a seekable output gets the LAME/Xing header that tells players to skip the
-  // encoder's ~50 ms of priming silence.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-'));
-  try {
-    const out = path.join(dir, 'out.mp3');
-    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-af', filter,
-      '-ar', '24000', '-ac', '1', '-c:a', 'libmp3lame', '-b:a', '32k', out], { input: mp3 });
-    return fs.readFileSync(out);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-}
+/** The mp3 with the silence at its start and end cut off (trim.mjs), so the sound starts the moment playback does and
+ *  the app's progress bar matches what is heard. Every new clip goes through it in generate.mjs. */
+export { trimSilence } from './trim.mjs';
 
 // `node tts.mjs "문장" [Voice]` writes out/sample.mp3
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()) && process.argv[2]) {

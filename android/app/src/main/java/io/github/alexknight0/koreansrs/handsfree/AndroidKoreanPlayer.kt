@@ -45,7 +45,12 @@ class AndroidKoreanPlayer : KoreanPlayer {
                     while (true) {
                         delay(16)
                         val now = SystemClock.uptimeMillis()
-                        val target = runCatching { mp.currentPosition }.getOrDefault(0).toFloat()
+                        // Like the review screen's own player: where the sound reaching the speaker is (getTimestamp: output latency
+                        // included), and the player's coarse currentPosition only until it has measured one.
+                        val ts = runCatching { mp.timestamp }.getOrNull()
+                        val target = if (ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0)
+                            ts.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
+                        else runCatching { mp.currentPosition }.getOrDefault(0).toFloat()
                         shown += (now - last) * (1f + ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)); last = now
                         onProgress((shown / dur).coerceIn(0f, 1f))
                     }
