@@ -293,9 +293,9 @@ private fun SpellingView(c: Controller, card: Card) {
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Section("English")
             Text(p.english ?: card.english ?: "", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.testTag("prompt-en"))
-            p.hint?.pattern?.takeIf { it.isNotEmpty() }?.let {
+            p.hint?.takeIf { it.pattern.isNotEmpty() }?.let { hint ->
                 Section("Hint")
-                Text(it, fontSize = 34.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp, textAlign = TextAlign.Center, modifier = Modifier.testTag("hint"))
+                HintRow(hint, MaterialTheme.colorScheme.onBackground, Modifier.testTag("hint"))
             }
             if (r.phase == Phase.ANSWERED) {
                 Section("Korean")

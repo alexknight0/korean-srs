@@ -411,9 +411,10 @@ async function main() {
     // partial_hints is on by default: the pattern may show just the initial consonant (ㄱ_) of one syllable
     check("hint pattern shows only one thing: a syllable or an initial consonant", hs.pattern.split(" ").filter((x) => x !== "_").length === hs.shown.length + (hs.initials?.length ?? 0) && hs.shown.length + (hs.initials?.length ?? 0) === 1, JSON.stringify(hs));
     check("an initial-only hint is written ㄱ_ and is that syllable's first consonant", !hs.initials || hs.pattern.split(" ")[hs.initials[0]] === `${[..."ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"][Math.floor(([..."고르다"][hs.initials[0]].codePointAt(0) - 0xac00) / 588)]}_`, JSON.stringify(hs));
+    check("an initial-only hint carries the whole syllable in glyphs (same order) for drawing; whole-syllable hints have none", !hs.initials || (hs.glyphs?.length === hs.initials.length && hs.glyphs[0] === [..."고르다"][hs.initials[0]]), JSON.stringify(hs));
     const put = await A.call("PUT", "/settings", { body: { partial_hints: false } });
     const whole = (await A.call("GET", "/sync/batch?limit=200")).data.cards.find((c) => c.id === choose.id).prompt.hint;
-    check("partial_hints off: the hint shows a whole syllable, no initials", put.data.settings.partial_hints === false && whole.shown.length === 1 && !whole.initials && whole.pattern.split(" ").filter((x) => x !== "_").length === 1, JSON.stringify(whole));
+    check("partial_hints off: the hint shows a whole syllable, no initials", put.data.settings.partial_hints === false && whole.shown.length === 1 && !whole.initials && !whole.glyphs && whole.pattern.split(" ").filter((x) => x !== "_").length === 1, JSON.stringify(whole));
     await A.call("PUT", "/settings", { body: { partial_hints: true } });
   }
   check("previews carry the wait in ms (`in`), measured from the batch time",

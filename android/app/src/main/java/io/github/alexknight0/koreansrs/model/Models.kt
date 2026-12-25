@@ -59,7 +59,9 @@ data class Step(val due: Long, val state: Int, val stability: Double = 0.0, @Ser
 data class Preview(val good: Step? = null, val again: Step? = null)
 
 @Serializable
-data class Hint(val pattern: String = "", val shown: List<Int> = emptyList(), val initials: List<Int> = emptyList())
+data class Hint(val pattern: String = "", val shown: List<Int> = emptyList(), val initials: List<Int> = emptyList(),
+    /** The whole syllable of each of `initials` (same order), only for drawing the initial in its real position (ui/HintGlyph.kt). */
+    val glyphs: List<String> = emptyList())
 
 /** A word inside a listening sentence: [a, b) are UTF-16 offsets into Prompt.ko (particle/ending included). On the wire it is `[a, b, "lemma"]`. */
 @Serializable(with = SegSerializer::class)

@@ -7,6 +7,7 @@ import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
 import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
+import { hintCanvas } from "./hint-glyph.js";
 import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
@@ -233,10 +234,18 @@ function ratingRow(card, suggested) {
   return el("div", { class: "row" }, btn("again", "Again", 1, "again"), btn("good", "Good", 3, "good"));
 }
 
+/** The hint as a picture (a canvas, so the syllable behind a shown initial is never text in the page); its label is the pattern. */
+function hintView(hint) {
+  const root = getComputedStyle(document.documentElement);
+  const box = el("div", { class: "hint", id: "hint", role: "img", "aria-label": `Hint: ${hint.pattern}`, "data-pattern": hint.pattern });
+  box.append(hintCanvas(hint, 34, root.getPropertyValue("--warn").trim() || "#b7791f", getComputedStyle(document.body).fontFamily));
+  return box;
+}
+
 function renderSpelling(card, area, dock) {
   const p = card.prompt;
   area.append(el("div", { class: "kind", text: "Spelling" }), el("div", { class: "prompt-en", id: "prompt-en", text: p.english }));
-  if (p.hint?.pattern) area.append(el("div", { class: "hint", id: "hint", "aria-label": "Hint", text: p.hint.pattern }));
+  if (p.hint?.pattern) area.append(hintView(p.hint));
   if (R.phase === "ask") {
     const input = el("input", {
       id: "typed", type: "text", lang: "ko", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done", "aria-label": "Type the Korean word",

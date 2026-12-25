@@ -6,7 +6,7 @@ const CACHE = "korean-srs-shell-v1";
 const CROSS = [/^https:\/\/www\.gstatic\.com\/firebasejs\//, /^https:\/\/cdn\.jsdelivr\.net\/gh\/alexknight0\/pages-common@/];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "index.html", "style.css", "app.js", "api.js", "auth.js", "chat.js", "offline.js", "typein.js", "stats.js", "words-view.js", "manifest.webmanifest", "icons/icon-192.png"])));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "index.html", "style.css", "app.js", "api.js", "auth.js", "chat.js", "offline.js", "typein.js", "hint-glyph.js", "stats.js", "words-view.js", "manifest.webmanifest", "icons/icon-192.png"])));
   self.skipWaiting();
 });
 

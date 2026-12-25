@@ -5,7 +5,7 @@ A spaced-repetition app for Korean vocabulary, built around Alex's vocabulary AP
 ignored). Every word has two cards:
 
 * **Spelling**: the English prompt, type the Korean (like the Anki type-in cards of the Friends and Don't Starve
-  decks), with a hint when another word in the pool has a similar English meaning.
+  decks), with a hint when another word in the pool has a similar English meaning (one slot per syllable; a shown initial is drawn exactly where it sits in the real syllable).
 * **Listening**: a Korean sentence plays once on open; replay as often as you like (also after Show answer, normal
   or slow), then Show answer (Korean + English) and Good or Again. Each review uses a different sentence where
   possible, and every other word in the sentence is already known.

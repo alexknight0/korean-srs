@@ -84,7 +84,8 @@ const matchesAll = (word, other, levels) => other.length === word.length && leve
 /** hintFor(word, confusableWords, rng, { partial }) -> { pattern, shown, initials? } or null when nothing is confusable
  *  (or nothing can be shown without giving the whole word away).
  *  `shown` = revealed whole syllables, `initials` (only with `partial`) = syllables of which just the initial consonant is
- *  shown, written `ㄱ_` in the pattern. Prefers the least revealing hint that no confusable word fits: one initial (only
+ *  shown, written `ㄱ_` in the pattern; `glyphs` = those whole syllables in the same order, so a client can draw the initial
+ *  exactly where it sits in the real syllable without the vowel and final (see docs/hint-glyph.js). Prefers the least revealing hint that no confusable word fits: one initial (only
  *  with `partial`), one syllable, two initials, two syllables; else positions are added greedily until none fit. The hint
  *  never shows every syllable in full: when a rival still fits after that, the English prompt has to tell them apart. */
 export function hintFor(word, confusableWords, rng = Math.random, { partial = false } = {}) {
@@ -100,7 +101,7 @@ export function hintFor(word, confusableWords, rng = Math.random, { partial = fa
     if (lv.every((l) => l === HIDDEN)) return null;
     const pattern = w.map((c, i) => (lv[i] === FULL ? c : lv[i] === INITIAL ? `${initialOf(c)}_` : "_")).join(" ");
     const initials = all.filter((i) => lv[i] === INITIAL);
-    return { pattern, shown: all.filter((i) => lv[i] === FULL), ...(initials.length ? { initials } : {}) };
+    return { pattern, shown: all.filter((i) => lv[i] === FULL), ...(initials.length ? { initials, glyphs: initials.map((i) => w[i]) } : {}) };
   };
   // At most this many syllables in full, so the answer is never handed over.
   const maxFull = w.length - 1;
