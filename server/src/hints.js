@@ -72,6 +72,11 @@ export function initialOf(ch) {
   return c >= 0 && c < 11172 ? INITIALS[Math.floor(c / 588)] : null;
 }
 
+// Vowels whose small tick (ㅓ ㅔ ㅕ ㅖ) is drawn into the consonant's own columns in common fonts, so the initial cannot be cut cleanly
+// out of the syllable on a client (docs/hint-glyph.js). Such syllables are never shown as an initial only; the hint shows them whole or hides them.
+const TICK_VOWELS = new Set([4, 5, 6, 7]);
+const canDrawInitial = (ch) => initialOf(ch) !== null && !TICK_VOWELS.has(Math.floor(((ch.codePointAt(0) - 0xac00) % 588) / 28));
+
 // How much of a syllable a hint shows: nothing, only its initial consonant, or the whole syllable.
 const HIDDEN = 0, INITIAL = 1, FULL = 2;
 
@@ -92,7 +97,7 @@ export function hintFor(word, confusableWords, rng = Math.random, { partial = fa
   const w = syllables(word);
   const others = confusableWords.map(syllables).filter((o) => o.join("") !== w.join(""));
   if (!confusableWords.length) return null;
-  const canInitial = (i) => partial && initialOf(w[i]) !== null;
+  const canInitial = (i) => partial && canDrawInitial(w[i]);
   const all = w.map((_, i) => i);
   const levelsOf = (items) => { const lv = w.map(() => HIDDEN); for (const [i, l] of items) lv[i] = l; return lv; };
   const ok = (items) => !others.some((o) => matchesAll(w, o, levelsOf(items)));

@@ -22,3 +22,16 @@ test("only the consonant of a vertical-vowel syllable is kept", () => {
   assert.equal(m[20 * w + 30], 0);
   assert.equal(m[19 * w + 35], 0);
 });
+
+// shared/hint-glyph-fixtures.json is also run by the Android HintGlyphTest, so both copies of the cut agree.
+import { readFileSync } from "node:fs";
+const fixtures = JSON.parse(readFileSync(new URL("../../shared/hint-glyph-fixtures.json", import.meta.url), "utf8"));
+for (const f of fixtures.cases) {
+  test(`shared fixture: ${f.name}`, () => {
+    const a = new Uint8Array(f.w * f.h);
+    for (const [x0, y0, x1, y1] of f.rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) a[y * f.w + x] = 255;
+    const m = initialMask(a, f.w, f.h, f.cls, f.final);
+    for (const [x, y] of f.kept) assert.equal(m[y * f.w + x], 1, `kept ${x},${y}`);
+    for (const [x, y] of f.removed) assert.equal(m[y * f.w + x], 0, `removed ${x},${y}`);
+  });
+}

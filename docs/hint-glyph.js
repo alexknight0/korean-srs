@@ -61,7 +61,10 @@ function widestBarTop(counts, from, to) {
 /** First column of the first vowel stem (a column inked nearly the whole height `zone`) at or after the window, or -1. A stem is where
  *  the vowel starts even when the small stroke beside it (the tick of ㅓ ㅔ) overlaps the consonant's columns so that no column is empty. */
 function stemLeft(counts, from, to, zone, [lo]) {
-  for (let i = Math.floor(from + (to - from) * lo); i < to; i++) if (counts[i] >= zone * 0.9) return i;
+  for (let i = Math.floor(from + (to - from) * lo); i < to; i++) if (counts[i] >= zone * 0.9) {
+    while (i - 1 >= from && counts[i - 1] >= zone * 0.5) i--; // the stem's fainter edge column belongs to it
+    return i;
+  }
   return -1;
 }
 
@@ -124,14 +127,79 @@ export function initialMask(alpha, w, h, cls, final) {
     }
     if (id >= 0 && keepId[id]) mask[i] = 1;
   }
-  // The little tick that ㅓ ㅔ ㅕ ㅖ put against their first stem can touch the consonant's columns. A short run of ink that ends at
-  // the stem is the tick (or the tick plus a wall of the consonant), so the tick's length is taken off the stem's side in every row.
+  const inkAt = (x, y) => alpha[y * w + x] > INK;
+  const bw = cut.box.x1 - cut.box.x0, bh = cut.box.y1 - cut.box.y0;
+  // The vowel's bar is not always level, so a few rows of it can lie above the cut row; they are a short run of ink standing on the
+  // bar with nothing above it (a consonant touching the bar makes a longer run), and the faint edge row above the bar belongs to it too.
+  if (cls !== "v" && cut.y < Infinity && cut.y > 0) {
+    const maxUp = Math.max(3, Math.round(bh * 0.08));
+    for (let x = 0; x < Math.min(w, cut.x); x++) {
+      const i = (cut.y - 1) * w + x;
+      if (mask[i] && alpha[i] <= INK && alpha[i + w] > INK) mask[i] = 0;
+      if (!inkAt(x, cut.y)) continue;
+      let n = 0;
+      while (n < maxUp + 1 && cut.y - 1 - n >= 0 && inkAt(x, cut.y - 1 - n)) n++;
+      if (n > 0 && n <= maxUp) for (let k = 0; k <= n; k++) if (cut.y - 1 - k >= 0) mask[(cut.y - 1 - k) * w + x] = 0;
+    }
+  }
+  // The stub that ㅗ (and ㅘ ㅙ ㅚ ㅛ) pushes up from the middle of its bar can touch the consonant above. It is a narrow run of ink at the
+  // bar's centre, going up from the bar until the run widens (the consonant's own stroke), and it is taken off.
+  if (cls !== "v" && cut.y < Infinity) {
+    const lim = Math.min(w, cut.x);
+    // The bar may be slanted, so its extent is taken from the widest of its first few rows rather than from the top one.
+    let bl = lim, br = -1;
+    for (let y = cut.y; y < Math.min(h, cut.y + 4); y++) {
+      let l = lim, r = -1;
+      for (let x = 0; x < lim; x++) if (inkAt(x, y)) { l = Math.min(l, x); r = Math.max(r, x); }
+      if (r - l > br - bl) { bl = l; br = r; }
+    }
+    const runAt = (y, c) => {
+      if (!inkAt(c, y)) return null;
+      let a = c, b = c;
+      while (a > 0 && inkAt(a - 1, y)) a--;
+      while (b < w - 1 && inkAt(b + 1, y)) b++;
+      return [a, b];
+    };
+    if (br >= 0) {
+      // Rows where a slanted bar still reaches over a stub are skipped to find the stub's own width (and cleared with it). ㅛ ㅠ have
+      // two stubs, so every column of the bar is tried.
+      const maxUp = Math.max(3, Math.round(bh * 0.08)), floor = Math.max(0, cut.y - Math.round(bh * 0.6));
+      for (let c = bl; c <= br; c++) {
+        let top = cut.y - 1, first = runAt(top, c);
+        while (first && first[1] - first[0] + 1 > bw * 0.2 && cut.y - 1 - top < maxUp) first = runAt(--top, c);
+        if (!first || first[1] - first[0] + 1 > bw * 0.2) continue;
+        const sw = first[1] - first[0] + 1, x0 = first[0] - 1, x1 = first[1] + 1;
+        for (let y = cut.y - 1; y > top; y--) for (let x = x0; x <= x1; x++) if (x >= 0 && x < w) mask[y * w + x] = 0;
+        for (let y = top; y >= floor; y--) {
+          const r = runAt(y, c);
+          if (!r || r[1] - r[0] + 1 > sw * 1.6 + 1) break;
+          for (let x = r[0] - 1; x <= r[1] + 1; x++) if (x >= 0 && x < w) mask[y * w + x] = 0;
+        }
+        c = first[1] + 1;
+      }
+    }
+  }
+  // The little tick that ㅓ ㅔ ㅕ ㅖ put against their first stem can touch the consonant. A row whose ink reaches the stem is cut back to
+  // how far the consonant reaches in the nearest rows above and below that do not touch the stem (the larger of the two, so the
+  // consonant is never clipped). With no such row, a short run that ends at the stem is taken to be the tick and its length is removed.
   if (cls !== "h" && cut.x < Infinity) {
-    const bw = cut.box.x1 - cut.box.x0, maxRun = bw * 0.3, tickLen = Math.round(bw * 0.2);
+    const touch1 = (y) => y >= 0 && y < h && inkAt(cut.x, y) && inkAt(cut.x - 1, y);
+    const touch = (y) => touch1(y - 1) || touch1(y) || touch1(y + 1); // the faint rows next to the tick belong to it
+    const edge = (y) => { for (let x = cut.x - 1; x >= 0; x--) if (mask[y * w + x]) return x; return -1; };
+    const reach = Math.round(bh * 0.3), maxRun = bw * 0.3, tickLen = Math.round(bw * 0.2);
     for (let y = 0; y < Math.min(h, cut.y); y++) {
-      if (alpha[y * w + cut.x] <= INK || alpha[y * w + cut.x - 1] <= INK) continue;
+      if (!touch(y)) continue;
+      let ref = -1;
+      for (const d of [-1, 1]) for (let k = 1; k <= reach; k++) {
+        const yy = y + d * k;
+        if (yy < 0 || yy >= h) break;
+        if (touch(yy)) continue;
+        const e = edge(yy);
+        if (e >= 0) { ref = Math.max(ref, e); break; }
+      }
+      if (ref >= 0) { for (let x = ref + 1; x < cut.x; x++) mask[y * w + x] = 0; continue; }
       let x = cut.x - 1;
-      while (x > 0 && alpha[y * w + x - 1] > INK) x--;
+      while (x > 0 && inkAt(x - 1, y)) x--;
       if (cut.x - x <= maxRun) for (let k = Math.max(0, Math.max(x, cut.x - tickLen) - 1); k < cut.x; k++) mask[y * w + k] = 0;
     }
   }
@@ -149,15 +217,16 @@ export function hintSlots(hint) {
   });
 }
 
-/** Draws the initial consonant of syllable `ch` into `ctx` at (x, baseline) with the font and fill already set on `ctx`.
+/** Draws the initial consonant of syllable `ch` into `ctx` centred on x at the baseline with the font and fill already set on `ctx`.
  *  `scratch` is a canvas of the same scale used to draw the whole syllable first. */
 export function drawInitial(ctx, scratch, ch, x, baseline, size, dpr, color) {
   const w = Math.ceil(size * 1.6 * dpr), h = Math.ceil(size * 1.6 * dpr);
   scratch.width = w; scratch.height = h;
   const s = scratch.getContext("2d", { willReadFrequently: true });
   s.scale(dpr, dpr);
-  s.font = ctx.font; s.fillStyle = "#000"; s.textBaseline = "alphabetic";
-  const ox = size * 0.3, oy = size * 1.2;
+  // Centred like a whole syllable in its slot (fillText with textAlign center), so the kept initial lands where that syllable's would.
+  s.font = ctx.font; s.fillStyle = "#000"; s.textBaseline = "alphabetic"; s.textAlign = "center";
+  const ox = size * 0.8, oy = size * 1.2;
   s.fillText(ch, ox, oy);
   const px = s.getImageData(0, 0, w, h).data;
   const alpha = new Uint8Array(w * h);
@@ -189,7 +258,7 @@ export function hintCanvas(hint, size, color, family) {
   slots.forEach((s, i) => {
     const x = i * (cell + gap);
     if (s.blank) ctx.fillRect(x + cell * 0.12, baseline + size * 0.06, cell * 0.76, Math.max(2, size * 0.07));
-    else if (s.glyph) drawInitial(ctx, scratch, s.glyph, x + (cell - size) / 2, baseline, size, dpr, color);
+    else if (s.glyph) drawInitial(ctx, scratch, s.glyph, x + cell / 2, baseline, size, dpr, color);
     else ctx.fillText(s.text, x + cell / 2, baseline);
   });
   return c;

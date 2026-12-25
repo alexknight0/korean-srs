@@ -1,0 +1,19 @@
+{
+  "comment": "Synthetic syllable bitmaps (filled rectangles [x0,y0,x1,y1) on a w x h canvas) and which pixels the initial-only hint must keep or remove. docs/test/ and the Android HintGlyphTest both run these against hint-glyph.js / HintGlyph.kt, so the two copies of the cut algorithm give the same result.",
+  "cases": [
+    {
+      "name": "tick of a vertical vowel merged into the consonant's wall (ㅁ+ㅔ shape): the wall stays, the tick goes",
+      "cls": "v", "final": false, "w": 60, "h": 60,
+      "rects": [[4,12,24,15],[4,33,24,36],[4,12,7,36],[21,12,24,36],[40,6,44,54],[24,28,40,31]],
+      "kept": [[5,20],[22,29],[10,13],[10,34]],
+      "removed": [[30,29],[42,30],[39,29],[26,29]]
+    },
+    {
+      "name": "stub of a horizontal vowel (ㅗ) merged into the consonant above (ㅁ+ㅗ shape): consonant stays, stub and bar go",
+      "cls": "h", "final": false, "w": 60, "h": 60,
+      "rects": [[10,6,40,9],[10,25,40,28],[10,6,13,28],[37,6,40,28],[23,28,27,38],[8,38,42,42]],
+      "kept": [[12,15],[38,15],[25,26],[25,7]],
+      "removed": [[25,32],[25,40],[25,36]]
+    }
+  ]
+}

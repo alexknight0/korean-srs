@@ -116,15 +116,20 @@ test("partial hint: a single initial consonant (ㄱ_) when that alone tells the 
   assert.equal(initialOf("각"), "ㄱ");
   assert.equal(initialOf("a"), null);
   // 가나 vs 다나 / 라나: the initials of the first syllable differ, so ㄱ_ is enough; without partial a whole syllable shows.
-  assert.deepEqual(hintFor("가나", ["다나", "라나"], seededRng(1), { partial: true }), { pattern: "ㄱ_ _", shown: [], initials: [0] });
+  assert.deepEqual(hintFor("가나", ["다나", "라나"], seededRng(1), { partial: true }), { pattern: "ㄱ_ _", shown: [], initials: [0], glyphs: ["가"] });
   assert.deepEqual(hintFor("가나", ["다나", "라나"], seededRng(1), { partial: false }), { pattern: "가 _", shown: [0] });
   // Rivals that share the initial (가 / 각) force the whole syllable, or another syllable's initial.
   const h = hintFor("가나", ["각나", "가마"], seededRng(1), { partial: true });
   assert.ok(isUnambiguous("가나", ["각나", "가마"], h.shown, h.initials ?? []), JSON.stringify(h));
   assert.ok(h.pattern !== "ㄱ_ _");
   // A one-syllable word can only get an initial.
-  assert.deepEqual(hintFor("빚", ["협"], seededRng(1), { partial: true }), { pattern: "ㅂ_", shown: [], initials: [0] });
+  assert.deepEqual(hintFor("빚", ["협"], seededRng(1), { partial: true }), { pattern: "ㅂ_", shown: [], initials: [0], glyphs: ["빚"] });
   assert.equal(hintFor("빚", ["협"], seededRng(1)), null);
+  // A syllable whose vowel tick is drawn into the consonant (ㅓ ㅔ ㅕ ㅖ) is never an initial-only slot, whatever the seed.
+  for (let seed = 1; seed < 20; seed++) {
+    const t = hintFor("너나", ["다나", "라나"], seededRng(seed), { partial: true });
+    assert.ok(!t || !(t.initials ?? []).includes(0), JSON.stringify(t));
+  }
 });
 
 test("hint is stable for a seed", () => {

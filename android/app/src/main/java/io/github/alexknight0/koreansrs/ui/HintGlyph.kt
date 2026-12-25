@@ -87,7 +87,11 @@ private fun widestBarTop(counts: IntArray, from: Int, to: Int): Int {
 /** First column of the first vowel stem (a column inked nearly the whole height `zone`) at or after the window, or -1. A stem is where
  *  the vowel starts even when the small stroke beside it (the tick of ㅓ ㅔ) overlaps the consonant's columns so that no column is empty. */
 private fun stemLeft(counts: IntArray, from: Int, to: Int, zone: Int, win: Pair<Double, Double>): Int {
-    for (i in Math.floor(from + (to - from) * win.first).toInt() until to) if (counts[i] >= zone * 0.9) return i
+    for (i in Math.floor(from + (to - from) * win.first).toInt() until to) if (counts[i] >= zone * 0.9) {
+        var j = i
+        while (j - 1 >= from && counts[j - 1] >= zone * 0.5) j-- // the stem's fainter edge column belongs to it
+        return j
+    }
     return -1
 }
 
@@ -149,15 +153,80 @@ fun initialMask(alpha: IntArray, w: Int, h: Int, cls: Char, final: Boolean): Boo
         while (id < 0 && dy <= 1) { var dx = -1; while (id < 0 && dx <= 1) { val nx = x + dx; val ny = y + dy; if (nx in 0 until w && ny in 0 until h) id = label[ny * w + nx]; dx++ }; dy++ }
         if (id >= 0 && keepId[id]) mask[i] = true
     }
-    // The little tick that ㅓ ㅔ ㅕ ㅖ put against their first stem can touch the consonant's columns. A short run of ink that ends at
-    // the stem is the tick (or the tick plus a wall of the consonant), so the tick's length is taken off the stem's side in every row.
+    fun inkAt(x: Int, y: Int) = alpha[y * w + x] > INK
+    val bw = cut.box[1] - cut.box[0]; val bh = cut.box[3] - cut.box[2]
+    // The vowel's bar is not always level, so a few rows of it can lie above the cut row; they are a short run of ink standing on the
+    // bar with nothing above it (a consonant touching the bar makes a longer run), and the faint edge row above the bar belongs to it too.
+    if (cls != 'v' && cut.y != Int.MAX_VALUE && cut.y > 0) {
+        val maxUp = maxOf(3, Math.round(bh * 0.08).toInt())
+        for (x in 0 until minOf(w, cut.x)) {
+            val i = (cut.y - 1) * w + x
+            if (mask[i] && alpha[i] <= INK && alpha[i + w] > INK) mask[i] = false
+            if (!inkAt(x, cut.y)) continue
+            var n = 0
+            while (n < maxUp + 1 && cut.y - 1 - n >= 0 && inkAt(x, cut.y - 1 - n)) n++
+            if (n in 1..maxUp) for (k in 0..n) if (cut.y - 1 - k >= 0) mask[(cut.y - 1 - k) * w + x] = false
+        }
+    }
+    // The stub that ㅗ (and ㅘ ㅙ ㅚ ㅛ) pushes up from the middle of its bar can touch the consonant above. It is a narrow run of ink at the
+    // bar's centre, going up from the bar until the run widens (the consonant's own stroke), and it is taken off.
+    if (cls != 'v' && cut.y != Int.MAX_VALUE) {
+        val lim = minOf(w, cut.x)
+        // The bar may be slanted, so its extent is taken from the widest of its first few rows rather than from the top one.
+        var bl = lim; var br = -1
+        for (y in cut.y until minOf(h, cut.y + 4)) {
+            var l = lim; var r = -1
+            for (x in 0 until lim) if (inkAt(x, y)) { l = minOf(l, x); r = maxOf(r, x) }
+            if (r - l > br - bl) { bl = l; br = r }
+        }
+        fun runAt(y: Int, c: Int): IntArray? {
+            if (!inkAt(c, y)) return null
+            var a = c; var b = c
+            while (a > 0 && inkAt(a - 1, y)) a--
+            while (b < w - 1 && inkAt(b + 1, y)) b++
+            return intArrayOf(a, b)
+        }
+        if (br >= 0) {
+            // Rows where a slanted bar still reaches over a stub are skipped to find the stub's own width (and cleared with it). ㅛ ㅠ have
+            // two stubs, so every column of the bar is tried.
+            val maxUp = maxOf(3, Math.round(bh * 0.08).toInt()); val floor = maxOf(0, cut.y - Math.round(bh * 0.6).toInt())
+            var c = bl
+            while (c <= br) {
+                var top = cut.y - 1; var first = runAt(top, c)
+                while (first != null && first[1] - first[0] + 1 > bw * 0.2 && cut.y - 1 - top < maxUp) first = runAt(--top, c)
+                if (first == null || first[1] - first[0] + 1 > bw * 0.2) { c++; continue }
+                val sw = first[1] - first[0] + 1; val x0 = first[0] - 1; val x1 = first[1] + 1
+                for (y in cut.y - 1 downTo top + 1) for (x in x0..x1) if (x in 0 until w) mask[y * w + x] = false
+                for (y in top downTo floor) {
+                    val r = runAt(y, c)
+                    if (r == null || r[1] - r[0] + 1 > sw * 1.6 + 1) break
+                    for (x in r[0] - 1..r[1] + 1) if (x in 0 until w) mask[y * w + x] = false
+                }
+                c = first[1] + 2
+            }
+        }
+    }
+    // The little tick that ㅓ ㅔ ㅕ ㅖ put against their first stem can touch the consonant. A row whose ink reaches the stem is cut back to
+    // how far the consonant reaches in the nearest rows above and below that do not touch the stem (the larger of the two, so the
+    // consonant is never clipped). With no such row, a short run that ends at the stem is taken to be the tick and its length is removed.
     if (cls != 'h' && cut.x != Int.MAX_VALUE) {
-        val bw = cut.box[1] - cut.box[0]
-        val maxRun = bw * 0.3; val tickLen = Math.round(bw * 0.2).toInt()
+        fun touch1(y: Int) = y in 0 until h && inkAt(cut.x, y) && inkAt(cut.x - 1, y)
+        fun touch(y: Int) = touch1(y - 1) || touch1(y) || touch1(y + 1) // the faint rows next to the tick belong to it
+        fun edge(y: Int): Int { for (x in cut.x - 1 downTo 0) if (mask[y * w + x]) return x; return -1 }
+        val reach = Math.round(bh * 0.3).toInt(); val maxRun = bw * 0.3; val tickLen = Math.round(bw * 0.2).toInt()
         for (y in 0 until minOf(h, cut.y)) {
-            if (alpha[y * w + cut.x] <= INK || alpha[y * w + cut.x - 1] <= INK) continue
+            if (!touch(y)) continue
+            var ref = -1
+            for (d in intArrayOf(-1, 1)) for (k in 1..reach) {
+                val yy = y + d * k
+                if (yy < 0 || yy >= h) break
+                if (touch(yy)) continue
+                val e = edge(yy)
+                if (e >= 0) { ref = maxOf(ref, e); break }
+            }
+            if (ref >= 0) { for (x in ref + 1 until cut.x) mask[y * w + x] = false; continue }
             var x = cut.x - 1
-            while (x > 0 && alpha[y * w + x - 1] > INK) x--
+            while (x > 0 && inkAt(x - 1, y)) x--
             if (cut.x - x <= maxRun) for (k in maxOf(0, maxOf(x, cut.x - tickLen) - 1) until cut.x) mask[y * w + k] = false
         }
     }
@@ -180,11 +249,12 @@ fun hintSlots(hint: Hint): List<HintSlot> = hint.pattern.split(" ").mapIndexed {
 }
 
 /** The initial consonant of `ch` as drawn in the whole syllable (position and shape kept), as a bitmap of the syllable's slot. `ox`/`oy`
- *  are where the syllable's left edge and baseline sit inside the bitmap. */
+ *  are where the syllable's centre and baseline sit inside the bitmap. */
 private fun initialBitmap(ch: Char, sizePx: Float, ox: Float, oy: Float, side: Int, color: Int): ImageBitmap {
     val bmp = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sizePx; this.color = android.graphics.Color.BLACK; typeface = android.graphics.Typeface.DEFAULT
+        textAlign = android.graphics.Paint.Align.CENTER // centred like a whole syllable in its slot, so the initial lands where that syllable's would
     }
     android.graphics.Canvas(bmp).drawText(ch.toString(), ox, oy, paint)
     val px = IntArray(side * side); bmp.getPixels(px, 0, side, 0, 0, side, side)
@@ -207,16 +277,16 @@ fun HintRow(hint: Hint, color: Color, modifier: Modifier = Modifier, textSize: F
     val cell = sizePx * 1.05f; val gap = sizePx * 0.3f; val height = sizePx * 1.5f; val baseline = sizePx * 1.2f
     val argb = android.graphics.Color.argb(255, (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt())
     val initials = remember(hint, sizePx, argb) {
-        val side = Math.ceil(sizePx * 1.6).toInt(); val ox = sizePx * 0.3f; val oy = sizePx * 1.2f
+        val side = Math.ceil(sizePx * 1.6).toInt(); val ox = sizePx * 0.8f; val oy = sizePx * 1.2f
         slots.mapIndexed { i, s -> if (s is HintSlot.Initial) i to initialBitmap(s.glyph, sizePx, ox, oy, side, argb) else null }.filterNotNull().toMap()
     }
-    val ox = sizePx * 0.3f; val oy = sizePx * 1.2f
+    val ox = sizePx * 0.8f; val oy = sizePx * 1.2f
     Row(modifier.clearAndSetSemantics { contentDescription = "Hint: ${hint.pattern}" }, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(with(density) { gap.toDp() })) {
         slots.forEachIndexed { i, s ->
             Canvas(Modifier.width(with(density) { cell.toDp() }).height(with(density) { height.toDp() })) {
                 when (s) {
                     is HintSlot.Blank -> drawRect(color, Offset(cell * 0.12f, baseline + sizePx * 0.06f), Size(cell * 0.76f, maxOf(2f, sizePx * 0.07f)))
-                    is HintSlot.Initial -> drawImage(initials.getValue(i), Offset(-ox + (cell - sizePx) / 2, baseline - oy))
+                    is HintSlot.Initial -> drawImage(initials.getValue(i), Offset(cell / 2 - ox, baseline - oy))
                     is HintSlot.Text -> drawIntoCanvas {
                         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { setTextSize(sizePx); setColor(argb); setTextAlign(android.graphics.Paint.Align.CENTER) }
                         it.nativeCanvas.drawText(s.text, cell / 2, baseline, p)
