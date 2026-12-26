@@ -138,7 +138,7 @@ jobs:
 
   # Cuts the silence off any stored sentence clip that still has some (tools/trim-audio.mjs). New clips are cut when they are
   # made, so this is the safety net and the one that brought the old clips into line: once a day (the 02:xx UTC run) and on a
-  # manual run. Each clip is measured, cut only when needed, and its original is kept in R2 (audio-orig/) first; counts only in the log.
+  # manual run. Each clip not seen before is measured, cut only when needed, and its original is kept in R2 (audio-orig/) first; counts only in the log.
   trim-audio:
     needs: sync
     if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
@@ -164,7 +164,23 @@ jobs:
         if: steps.when.outputs.go == 'yes'
         run: ffmpeg -version >/dev/null 2>&1 || sudo apt-get install -y ffmpeg
 
+      # The ids already looked at (opaque hashes, never words), so a run downloads only the clips it has not seen.
+      - name: Restore the list of checked clips
+        if: steps.when.outputs.go == 'yes'
+        uses: actions/cache/restore@v4
+        with:
+          path: trim-checked.txt
+          key: trim-checked-${{ github.run_id }}
+          restore-keys: trim-checked-
+
       - name: Cut silence off sentence audio
         if: steps.when.outputs.go == 'yes'
         working-directory: tools
-        run: node trim-audio.mjs --minutes 25
+        run: node trim-audio.mjs --minutes 25 --checked "$GITHUB_WORKSPACE/trim-checked.txt"
+
+      - name: Save the list of checked clips
+        if: always() && steps.when.outputs.go == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: trim-checked.txt
+          key: trim-checked-${{ github.run_id }}

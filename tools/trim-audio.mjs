@@ -2,7 +2,7 @@
 // Cuts the silence off the start and end of every stored sentence clip that still has some (trim.mjs), and uploads it
 // again. Runs by itself: daily in the malmun-sync GitHub workflow, and `malmun-sync` on the Mac runs it after a sync.
 //
-//   node trim-audio.mjs [--dry-run] [--limit N] [--from N] [--minutes M] [--via wrangler]
+//   node trim-audio.mjs [--dry-run] [--limit N] [--from N] [--checked FILE] [--minutes M] [--via wrangler]
 //
 // Safe to rerun: a clip is cut only when it measures as having silence beyond the padding (trim.mjs), and a cut clip
 // measures clean, so nothing is ever cut twice. The Worker route PUT /admin/audio-trimmed/<id> stores the audio a clip
@@ -11,7 +11,9 @@
 // Restore: download audio-orig/<...> (wrangler r2 object get) and PUT it to /admin/audio/<sentence id>.
 // `--via wrangler` does the same with the Cloudflare login on this Mac (wrangler r2 object put --remote), for the
 // first run before the Worker route is deployed. Only Malmun's own Worker/R2 is touched; nothing goes to the vocab API.
-// Prints counts only (public Actions logs).
+// Prints counts only (public Actions logs). `--checked FILE` lists the sentence ids already looked at (clean or cut, one
+// per line): they are skipped and new ones appended, so the daily run downloads only clips it has not seen (the
+// workflow keeps the file in the Actions cache; without it, every clip is looked at again, which is also safe).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -82,9 +84,13 @@ export async function trimStored(auth, id, { dryRun = false, via = 'worker' } = 
 }
 
 async function main() {
-  const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, limit: { type: 'string' }, from: { type: 'string' }, minutes: { type: 'string', default: '25' }, via: { type: 'string', default: 'worker' } } });
+  const { values: opt } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false }, limit: { type: 'string' }, from: { type: 'string' }, checked: { type: 'string' }, minutes: { type: 'string', default: '25' }, via: { type: 'string', default: 'worker' } } });
   const auth = { Authorization: `Bearer ${workerToken()}` };
   let ids = await listIds(auth);
+  const seen = new Set(opt.checked && fs.existsSync(opt.checked) ? fs.readFileSync(opt.checked, 'utf8').split('\n').filter(Boolean) : []);
+  const total = ids.length;
+  ids = ids.filter((id) => !seen.has(id));
+  const already = total - ids.length;
   if (opt.from) ids = ids.slice(parseInt(opt.from, 10)); // (to run a second copy over the back half of a long first run)
   if (opt.limit) ids = ids.slice(0, parseInt(opt.limit, 10));
   const deadline = Date.now() + parseFloat(opt.minutes) * 60_000;
@@ -97,13 +103,14 @@ async function main() {
       try {
         const r = await trimStored(auth, id, { dryRun: opt['dry-run'], via: opt.via });
         n[r.status]++;
+        if (opt.checked && !opt['dry-run'] && (r.status === 'clean' || r.status === 'cut')) fs.appendFileSync(opt.checked, `${id}\n`);
         if (r.after) removedMs += r.before.durMs - r.after.durMs;
       } catch (err) { n.failed++; infoErr(`clip ${ids.indexOf(id) + 1}/${ids.length}: ${errText(err)}`); }
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   n.left = ids.length - next;
-  info(`trim-audio${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ''}: ${ids.length} clips; clean ${n.clean}, cut ${n.cut + n['would cut']}${n['would cut'] ? ' (would)' : ''}, no audio ${n['no audio']}, failed ${n.failed}, not reached ${n.left}; ${Math.round(removedMs / 1000)} s of silence removed`);
+  info(`trim-audio${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ''}: ${ids.length} clips${already ? ` (+${already} checked before)` : ''}; clean ${n.clean}, cut ${n.cut + n['would cut']}${n['would cut'] ? ' (would)' : ''}, no audio ${n['no audio']}, failed ${n.failed}, not reached ${n.left}; ${Math.round(removedMs / 1000)} s of silence removed`);
   if (n.failed) process.exitCode = 1;
 }
 
