@@ -25,6 +25,16 @@ class ChatTest {
         assertEquals(listOf(ChatTurn("model", "answer"), ChatTurn("user", "why?")), chatTurns(msgs))
     }
 
+    /** Regression: stopping before any answer text arrived left the question unanswered; the next question made two user turns in a row and the Worker/Gemini refused ("must take turns"). */
+    @Test fun aStoppedQuestionDoesNotBreakTheTurns() {
+        val afterStop = listOf(ChatMsg("model", "answer"), ChatMsg("user", "first question, stopped at once"))
+        val sent = chatTurns(afterStop + ChatMsg("user", "second question"))
+        assertEquals(listOf(ChatTurn("model", "answer"), ChatTurn("user", "second question")), sent)
+        // a stopped answer with some text stays: the model did say it
+        val partial = listOf(ChatMsg("model", "answer"), ChatMsg("user", "q1"), ChatMsg("model", "half an ans", stopped = true), ChatMsg("user", "q2"))
+        assertEquals(listOf("model", "user", "model", "user"), chatTurns(partial).map { it.role })
+    }
+
     @Test fun markdownStylesWithoutMarkers() {
         val b = chatMarkdown("1. **Meaning here**: *book*\n\n- the object marker `을`\n  - nested\n# Heading")
         assertEquals("1. Meaning here: book\n• the object marker 을\n• nested\nHeading", b.plain())
@@ -63,11 +73,6 @@ class ChatTest {
         assertEquals(chats, io.github.alexknight0.koreansrs.store.OfflineStore(dir).loadChats()) // a new store = the app started again
         java.io.File(dir, "chats.json").writeText("{ not json")
         assertTrue(io.github.alexknight0.koreansrs.store.OfflineStore(dir).loadChats().isEmpty())
-    }
-
-    @Test fun chipsDifferForWordAndSentence() {
-        assertTrue(chatChips(true).size >= 3 && chatChips(false).size >= 3)
-        assertTrue(chatChips(true) != chatChips(false))
     }
 
     @Test fun wholeSentenceRequestHasNoWord() {

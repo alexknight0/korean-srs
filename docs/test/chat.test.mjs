@@ -45,11 +45,15 @@ test("readChatStream: an error event, and a stream cut off", async () => {
   assert.equal(end.code, "FAILED");
 });
 
-import { chatChips, packChats, unpackChats } from "../chat.js";
+import { packChats, unpackChats } from "../chat.js";
 
-test("chips: a fixed list for a word and another for the whole sentence", () => {
-  assert.ok(chatChips(false).length >= 3 && chatChips(true).length >= 3);
-  assert.notDeepEqual(chatChips(false), chatChips(true));
+// Regression: stopping before any answer text arrived left the question unanswered; the next question made two user
+// turns in a row and the Worker/Gemini refused ("messages must take turns").
+test("turns: a question stopped before any answer is not sent with the next one", () => {
+  const sent = chatTurns([{ role: "model", text: "answer" }, { role: "user", text: "stopped at once" }, { role: "user", text: "second question" }]);
+  assert.deepEqual(sent, [{ role: "model", text: "answer" }, { role: "user", text: "second question" }]);
+  const partial = chatTurns([{ role: "model", text: "answer" }, { role: "user", text: "q1" }, { role: "model", text: "half", stopped: true }, { role: "user", text: "q2" }]);
+  assert.deepEqual(partial.map((m) => m.role), ["model", "user", "model", "user"]);
 });
 
 test("saved chats: newest first, capped, no errors or answerless chats, and they load back", () => {

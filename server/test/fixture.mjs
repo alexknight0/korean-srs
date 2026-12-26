@@ -3,7 +3,7 @@
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
 // POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, GET /vocab-delays, GET /gemini-calls,
-// POST /gemini-throttle, /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
+// POST /gemini-throttle, /gemini-slow (the first piece of each answer comes after 4 s), /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as netServer } from "node:net";
@@ -121,7 +121,8 @@ createServer((req, res) => {
 // Fake Gemini for Ask AI (POST /chat): streams a short answer in pieces and records each request. The first model
 // answers 429 when gemini.throttleFirst is set (POST /gemini-throttle on the control server), to check the fallback.
 // With MALMUN_REAL_GEMINI=1 the Worker uses the real Gemini API with ~/Documents/gemini-api-key.txt instead.
-const gemini = { calls: [], throttleFirst: false };
+// Like the real Gemini it refuses a conversation that does not take turns (user, model, user, ...) with a 400.
+const gemini = { calls: [], throttleFirst: false, slow: false };
 const geminiPort = await freePort();
 createServer((req, res) => {
   let body = "";
@@ -130,13 +131,18 @@ createServer((req, res) => {
     const model = (req.url.match(/models\/([^:]+):/) || [])[1];
     gemini.calls.push({ model, key: req.headers["x-goog-api-key"], body: body ? JSON.parse(body) : null });
     if (gemini.throttleFirst && model === "gemini-3.5-flash-lite") { res.statusCode = 429; return res.end("{}"); }
+    const turns = JSON.parse(body).contents;
+    if (turns.some((c, i) => c.role !== (i % 2 === 0 ? "user" : "model"))) {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ error: { code: 400, message: "Please ensure that multiturn requests alternate between user and model.", status: "INVALID_ARGUMENT" } }));
+    }
     res.setHeader("Content-Type", "text/event-stream");
     const piece = (t) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }], role: "model" } }] })}\r\n\r\n`;
-    const n = JSON.parse(body).contents.length;
+    const n = turns.length;
     const pieces = n === 1 ? ["1. **Meaning here**: the word ", "means *this* here.\n\n2. **Its job**:\n- object of the verb"] : ["A follow-up answer (", `${n} messages so far).`];
     let i = 0;
     const next = () => { if (i < pieces.length) { res.write(piece(pieces[i++])); setTimeout(next, 150); } else res.end(); };
-    next();
+    setTimeout(next, gemini.slow ? 4000 : 0);
   });
 }).listen(geminiPort, "127.0.0.1");
 const realGemini = process.env.MALMUN_REAL_GEMINI === "1";
@@ -218,7 +224,8 @@ const ctl = createServer((req, res) => {
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }
   if (req.url === "/gemini-calls") return res.end(JSON.stringify(gemini.calls));
   if (req.url === "/gemini-throttle") { gemini.throttleFirst = true; return res.end("{}"); }
-  if (req.url === "/gemini-reset") { gemini.calls.length = 0; gemini.throttleFirst = false; return res.end("{}"); }
+  if (req.url === "/gemini-slow") { gemini.slow = true; return res.end("{}"); }
+  if (req.url === "/gemini-reset") { gemini.calls.length = 0; gemini.throttleFirst = false; gemini.slow = false; return res.end("{}"); }
   if (req.url === "/token") return res.end(JSON.stringify({ token: firebaseToken() }));
   res.statusCode = 404; res.end("{}");
 });

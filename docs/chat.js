@@ -77,8 +77,15 @@ export function renderMarkdown(text, doc = document) {
   return frag;
 }
 
-/** The messages to send: the conversation without error notes and empty answers. */
-export const chatTurns = (messages) => messages.filter((m) => !m.error && m.text.trim()).map((m) => ({ role: m.role, text: m.text }));
+/**
+ * The messages to send: the conversation without error notes and empty answers. The model must take turns, so a
+ * question that never got an answer (stopped before any text came, or an older saved chat) is left out when another
+ * question follows it.
+ */
+export const chatTurns = (messages) => {
+  const kept = messages.filter((m) => !m.error && m.text.trim());
+  return kept.filter((m, i) => !(m.role === "user" && kept[i + 1]?.role === "user")).map((m) => ({ role: m.role, text: m.text }));
+};
 
 /**
  * Reads the Worker's event stream. Calls onEvent({d}) for text pieces and returns {done: true, model} or
@@ -112,16 +119,6 @@ export async function readChatStream(res, onEvent) {
     if (done) break;
   }
   return buf.trim() ? handle(buf) ?? { error: "The answer was cut off.", code: "FAILED" } : { error: "The answer was cut off.", code: "FAILED" };
-}
-
-/**
- * Suggested follow-up questions: a fixed list (no Gemini call, so they cost no quota and show at once). Word chats
- * and whole-sentence chats have their own lists; Android has the same ones (ChatSheet).
- */
-export function chatChips(whole) {
-  return whole
-    ? ["Break it down word by word", "More examples with this grammar", "Say it more casually", "Say it more formally"]
-    : ["Why this particle / ending?", "More examples", "Similar words?", "Say it more casually"];
 }
 
 /** Chats kept in localStorage: the newest `cap` with an answer, as a list (errors and unfinished answers are not kept). */

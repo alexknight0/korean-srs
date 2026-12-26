@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.FilledIconButton
@@ -69,7 +70,6 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.alexknight0.koreansrs.ChatConv
 import io.github.alexknight0.koreansrs.ChatMsg
 import io.github.alexknight0.koreansrs.Controller
-import io.github.alexknight0.koreansrs.chatChips
 
 // Gemini's colours, for the spark and the "Thinking" shimmer (as in the Smarter Subtitles chat).
 private val GEMINI_BLUE = Color(0xFF4F8BFF)
@@ -137,27 +137,13 @@ private fun ChatMessages(c: Controller, conv: ChatConv, modifier: Modifier) {
     val waiting = conv.streaming && conv.messages.lastOrNull()?.role != "model"
     val count = conv.messages.size + if (waiting) 1 else 0
     // Follow the answer as it grows (the last item's length changes as text streams in).
-    val chips = !conv.streaming && conv.messages.lastOrNull()?.let { it.role == "model" && !it.error } == true
-    LaunchedEffect(count, conv.messages.lastOrNull()?.text?.length, chips) { if (count > 0) list.animateScrollToItem(count - 1 + if (chips) 1 else 0, Int.MAX_VALUE / 2) }
+    LaunchedEffect(count, conv.messages.lastOrNull()?.text?.length) { if (count > 0) list.animateScrollToItem(count - 1, Int.MAX_VALUE / 2) }
     LazyColumn(modifier.fillMaxWidth().testTag("chat-messages"), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         itemsIndexed(conv.messages) { i, m ->
             if (m.role == "user") UserBubble(m) else ModelAnswer(c, m, writing = conv.streaming && i == conv.messages.lastIndex)
         }
         if (waiting) item { Thinking() }
-        // Suggested follow-ups under the last finished answer (a fixed list, see chatChips).
-        val last = conv.messages.lastOrNull()
-        if (!conv.streaming && last?.role == "model" && !last.error && last.text.isNotBlank()) item { ChatChips(c, conv) }
-    }
-}
-
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun ChatChips(c: Controller, conv: ChatConv) {
-    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().testTag("chat-chips"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (q in chatChips(conv.whole)) {
-            androidx.compose.material3.AssistChip({ c.sendChat(q) }, { Text(q) }, Modifier.testTag("chat-chip"))
-        }
     }
 }
 
@@ -233,7 +219,9 @@ private fun Spark(modifier: Modifier, spinning: Boolean = false) {
 private fun ChatInput(c: Controller, conv: ChatConv) {
     var text by rememberSaveable(conv.key) { mutableStateOf("") }
     val blocked = conv.messages.lastOrNull()?.error == true || conv.messages.isEmpty()
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Close from the bottom, in thumb reach (the ✕ at the top is far on a tall phone); it sits left of the box so it is never under the Send/Stop button.
+        IconButton(c::closeChat, Modifier.size(48.dp).testTag("chat-close-bottom")) { Icon(Icons.Filled.KeyboardArrowDown, "Close") }
         OutlinedTextField(text, { text = it }, Modifier.weight(1f).testTag("chat-input"), placeholder = { Text("Ask a follow-up question") },
             maxLines = 4, shape = RoundedCornerShape(24.dp), enabled = !blocked || conv.streaming,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Default))

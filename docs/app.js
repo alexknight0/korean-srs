@@ -8,7 +8,7 @@ import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
 import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
 import { hintCanvas } from "./hint-glyph.js";
-import { renderMarkdown, chatTurns, readChatStream, chatChips, packChats, unpackChats } from "./chat.js";
+import { renderMarkdown, chatTurns, readChatStream, packChats, unpackChats } from "./chat.js";
 
 const $ = (id) => document.getElementById(id);
 /** Tiny DOM builder; null/undefined/false children are skipped (never rendered as the text "null"). */
@@ -551,7 +551,9 @@ function openChat(anchor) {
         el("button", { type: "button", id: "chat-close", class: "chat-icon", title: "Close", "aria-label": "Close", onclick: closeChat, text: "✕" })),
       el("div", { class: "chat-context" }, ko, conv.en ? el("div", { class: "chat-en", text: conv.en }) : null),
       list,
-      el("form", { class: "chat-form", onsubmit: (e) => { e.preventDefault(); if (!conv.streaming) sendChat(); } }, input, send)));
+      el("form", { class: "chat-form", onsubmit: (e) => { e.preventDefault(); if (!conv.streaming) sendChat(); } },
+        // Close from the bottom, where the thumb is (the ✕ at the top is out of reach on a tall phone).
+        el("button", { type: "button", id: "chat-close-bottom", class: "chat-icon", title: "Close", "aria-label": "Close", onclick: closeChat, text: "⌄" }), input, send)));
   list.addEventListener("scroll", () => { if (chat) chat.stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40; });
   node.addEventListener("pointerdown", (e) => { if (e.target === node) closeChat(); }); // the dim area outside the panel
   document.body.append(node);
@@ -593,21 +595,6 @@ function renderChat() {
   chat.send.textContent = conv.streaming ? "Stop" : "Send";
   chat.send.disabled = !conv.streaming && !!blocked;
   chat.again.disabled = conv.streaming || !conv.messages.length;
-  // Suggested follow-ups under the last finished answer (a fixed list, see chat.js chatChips).
-  const lastMsg = conv.messages.at(-1);
-  if (!conv.streaming && lastMsg?.role === "model" && !lastMsg.error && lastMsg.text.trim()) {
-    list.append(el("div", { class: "chat-chips", id: "chat-chips" }, ...chatChips(conv.lemma == null).map((q) =>
-      el("button", { type: "button", class: "chat-chip", onclick: () => askChip(q), text: q }))));
-    if (chat.stick) list.scrollTop = list.scrollHeight;
-  }
-}
-
-/** A suggested question works like typing it into the box. */
-function askChip(q) {
-  const conv = chat?.conv;
-  if (!conv || conv.streaming) return;
-  chat.stick = true;
-  askChat(conv, [...conv.messages.filter((m) => !m.error), { role: "user", text: q }]);
 }
 
 function sendChat() {
@@ -616,7 +603,10 @@ function sendChat() {
   if (!conv || !t || conv.streaming) return;
   chat.input.value = "";
   chat.stick = true;
-  askChat(conv, [...conv.messages.filter((m) => !m.error), { role: "user", text: t }]);
+  // (a saved chat from before may end with an unanswered question: drop it so the questions do not pile up)
+  let msgs = conv.messages.filter((m) => !m.error);
+  while (msgs.at(-1)?.role === "user") msgs = msgs.slice(0, -1);
+  askChat(conv, [...msgs, { role: "user", text: t }]);
 }
 
 /** Asks the first question again from scratch (a new answer; the follow-ups are dropped). */
@@ -644,6 +634,9 @@ function stopChat() {
   const last = conv.messages.at(-1);
   if (last?.role === "model") last.stopped = true;
   conv.messages = conv.messages.filter((m) => m.role !== "model" || m.text.trim());
+  // A partly written answer stays, marked "(stopped)": the model did say it, and it keeps the turns in order. A
+  // question stopped before any text came is dropped, since it has no answer to take turns with.
+  while (conv.messages.at(-1)?.role === "user") conv.messages = conv.messages.slice(0, -1);
   saveChats();
   renderChat();
 }

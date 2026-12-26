@@ -310,9 +310,8 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .chat-form { display: flex; gap: 0.5rem; padding: 0.6rem 0.8rem; border-top: 1px solid var(--line); }
 .chat-input { flex: 1; min-width: 0; }
 .chat-form button { min-width: 4.5rem; }
+.chat-form .chat-icon { flex: none; min-width: 0; width: 2.6rem; height: 2.6rem; font-size: 1.5rem; line-height: 1; }
 .ask-sentence { align-self: center; margin-top: 0.4rem; padding: 0.55rem 1.1rem; font-size: 0.95rem; font-weight: 600; border-radius: 999px; color: var(--fg); border-color: var(--line); background: linear-gradient(90deg, rgba(79,139,255,.10), rgba(155,114,242,.12)); }
-.chat-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.chat-chip { padding: 0.3rem 0.7rem; font-size: 0.85rem; border-radius: 1rem; color: var(--ask); border-color: rgba(79,139,255,.4); background: rgba(79,139,255,.08); }
 
 /* ---- Calm with gradients: cards, home, review, popup ---- */
 header { border-bottom: 0; }

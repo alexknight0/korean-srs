@@ -528,7 +528,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_failure_reasons(browser, base, info, errors)
     test_listening_rotation(browser, base, info, errors)
     test_ask_ai(browser, base, info, admin, errors)
-    test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors)
+    test_ask_ai_saved_sentence(browser, base, info, admin, errors)
     test_design_shots(browser, base, info, admin, errors)
     test_senses(browser, base, info, admin, errors)
     test_word_delete(browser, base, info, admin, errors)
@@ -1434,8 +1434,8 @@ def test_ask_ai(browser, base, info, admin, errors):
     ctx.close()
 
 
-def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
-    """Ask AI: chats survive a reload (localStorage), suggested follow-up chips, and the whole-sentence chat."""
+def test_ask_ai_saved_sentence(browser, base, info, admin, errors):
+    """Ask AI: chats survive a reload (localStorage), the whole-sentence chat, no suggested follow-up chips, the close button at the bottom, and stopping an answer then asking again."""
     ctl = info["ctl"]
     get_json(ctl + "/gemini-reset", method="POST", body={})
     admin("/admin/sentences", "POST", {"sentences": [{"id": "askchat2", "lemma": "고르다", "ko": POPUP_KO, "en": "popup sentence", "lemmas": ["책", "고르다", "달", "별", "의자"], "voice": "Leda"}]})
@@ -1449,32 +1449,53 @@ def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
     check(page.locator("#ask-sentence").count() == 1, "ask ai: the answer has an 'Ask about the whole sentence' button")
     page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-sentence-button.png"))
 
-    # whole sentence: no word in the request, nothing marked, a different list of chips
+    # whole sentence: no word in the request, nothing marked, and no suggested follow-up chips
     page.click("#ask-sentence")
     page.wait_for_selector("#chat")
-    page.wait_for_selector("#chat-chips")
+    page.wait_for_selector("#chat .chat-md")
+    page.wait_for_function("!document.querySelector('#chat-send').textContent.includes('Stop')", timeout=15000)
     check(chat_reqs[0] == {"sentence": "askchat2", "messages": []}, f"ask ai: the whole-sentence request has no word {chat_reqs[:1]}")
     check(page.locator("#chat .chat-ko mark").count() == 0 and page.inner_text("#chat-lemma") == "Whole sentence", "ask ai: the whole sentence is shown with nothing marked")
-    check(page.locator("#chat-chips button").count() >= 3 and "Break it down word by word" in page.locator("#chat-chips").inner_text(), "ask ai: the sentence chat suggests follow-up questions")
-    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/ask-ai-sentence-chips.png"))
+    check(page.locator("#chat-chips, .chat-chip").count() == 0, "ask ai: no suggested follow-up questions")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/askai-web-sentence.png"))
 
-    # a chip asks its question and the chips come back under the new answer
-    page.click("#chat-chips button >> nth=2")
-    page.wait_for_function("document.querySelectorAll('#chat .chat-model').length === 2 && document.querySelector('#chat-chips')", timeout=15000)
-    check(page.locator("#chat .chat-user").inner_text() == "Say it more casually" and chat_reqs[-1]["messages"][-1] == {"role": "user", "text": "Say it more casually"},
-          "ask ai: a chip sends its question as a follow-up")
-    check(page.locator("#chat-chips").count() == 1, "ask ai: the chips are only under the last answer")
-    page.click("#chat-close")
+    # a typed follow-up
+    page.fill("#chat-input", "Say it more casually")
+    page.press("#chat-input", "Enter")
+    page.wait_for_function("document.querySelectorAll('#chat .chat-model').length === 2 && document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    check(chat_reqs[-1]["messages"][-1] == {"role": "user", "text": "Say it more casually"}, "ask ai: a typed question is sent as a follow-up")
 
-    # a word chat has the word chips
+    # the close button at the bottom (next to the box, in thumb reach) closes it
+    box = page.locator("#chat-close-bottom").bounding_box()
+    check(box["y"] > 844 * 0.8, f"ask ai: the bottom close button is in the lower part of the screen {box}")
+    page.click("#chat-close-bottom")
+    check(page.locator("#chat").count() == 0, "ask ai: the bottom close button closes the chat")
+
+    # stop an answer before any text came, then ask another question: both work (the model must take turns)
     b = word_box(page, "책")
     page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
     page.wait_for_selector("#word-card .wc-ask")
     page.click("#word-card .wc-ask")
-    page.wait_for_selector("#chat-chips")
-    check("More examples" in page.locator("#chat-chips").inner_text() and "Break it down" not in page.locator("#chat-chips").inner_text(), "ask ai: the word chat has its own chips")
+    page.wait_for_selector("#chat .chat-md")
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    get_json(ctl + "/gemini-slow", method="POST", body={})
+    page.fill("#chat-input", "first question, stopped at once")
+    page.press("#chat-input", "Enter")
+    page.wait_for_selector("#chat-thinking")
+    page.click("#chat-send")  # Stop
+    page.wait_for_function("document.querySelector('#chat-send').textContent === 'Send'")
+    check(page.locator("#chat .chat-user").count() == 0 and page.locator("#chat .chat-model").count() == 1,
+          "ask ai: a question stopped before any answer text is dropped (nothing dangling)")
+    get_json(ctl + "/gemini-reset", method="POST", body={})
+    page.fill("#chat-input", "second question")
+    page.press("#chat-input", "Enter")
+    page.wait_for_function("document.querySelectorAll('#chat .chat-model').length === 2 && document.querySelector('#chat-send').textContent === 'Send'", timeout=15000)
+    check(page.locator("#chat-error").count() == 0 and page.locator("#chat .chat-user").inner_text() == "second question",
+          "ask ai: after stopping an answer the next question works (no 'must take turns' error)")
+    check([m["role"] for m in chat_reqs[-1]["messages"]] == ["model", "user"], f"ask ai: the next request takes turns {chat_reqs[-1]}")
+    page.screenshot(path=os.path.expanduser("~/.tmp/malmun-shots/askai-web-after-stop.png"))
     n = len(chat_reqs)
-    page.click("#chat-close")
+    page.click("#chat-close-bottom")
 
     # reload the page: both chats are still there, and opening them asks nothing
     stored = page.evaluate("localStorage.getItem('korean-srs:chats')")
@@ -1493,7 +1514,7 @@ def test_ask_ai_saved_chips_sentence(browser, base, info, admin, errors):
     page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
     page.click("#word-card .wc-ask")
     page.wait_for_selector("#chat .chat-md")
-    check(page.locator("#chat .chat-model").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
+    check(page.locator("#chat .chat-model").count() == 2 and page.locator("#chat .chat-user").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
     ctx.close()
 
 

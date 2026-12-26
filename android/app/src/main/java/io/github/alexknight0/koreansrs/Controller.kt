@@ -111,13 +111,15 @@ fun packChats(convs: Collection<ChatConv>, cap: Int = MAX_SAVED_CHATS): List<Cha
         .filter { c -> c.messages.any { it.role == "model" } }
         .sortedByDescending { it.t }.take(cap)
 
-/** Suggested follow-up questions under an answer: a fixed list (no Gemini call, so no quota and no wait). Same as the website's. */
-fun chatChips(whole: Boolean): List<String> =
-    if (whole) listOf("Break it down word by word", "More examples with this grammar", "Say it more casually", "Say it more formally")
-    else listOf("Why this particle / ending?", "More examples", "Similar words?", "Say it more casually")
-
-/** The turns sent to the Worker: answers and questions, without failed answers (and the question they failed on is resent). */
-fun chatTurns(messages: List<ChatMsg>): List<ChatTurn> = messages.filter { !it.error && it.text.isNotBlank() }.map { ChatTurn(it.role, it.text) }
+/**
+ * The turns sent to the Worker: answers and questions, without failed answers (and the question they failed on is resent).
+ * The model must take turns, so a question that never got an answer (stopped before any text came, or an older saved
+ * chat) is left out when another question follows it.
+ */
+fun chatTurns(messages: List<ChatMsg>): List<ChatTurn> {
+    val kept = messages.filter { !it.error && it.text.isNotBlank() }
+    return kept.filterIndexed { i, m -> !(m.role == "user" && kept.getOrNull(i + 1)?.role == "user") }.map { ChatTurn(it.role, it.text) }
+}
 
 /** Result of loading a screen that needs the server (stats, settings). */
 sealed interface Loaded<out T> {
@@ -561,7 +563,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val conv = chat ?: return
         val t = text.trim()
         if (t.isEmpty() || conv.streaming) return
-        askChat(conv.copy(messages = conv.messages.filter { !it.error } + ChatMsg("user", t)))
+        // (a saved chat from before may end with an unanswered question: drop it so the questions do not pile up)
+        askChat(conv.copy(messages = conv.messages.filter { !it.error }.dropLastWhile { it.role == "user" } + ChatMsg("user", t)))
     }
 
     /** Asks the first question again from scratch (a new answer; follow-ups are dropped). */
@@ -581,8 +584,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val conv = chat ?: return
         chatJobs.remove(conv.key)?.cancel()
         val last = conv.messages.lastOrNull()
+        // A partly written answer stays, marked "(stopped)": the model did say it, and it keeps the turns in order. A
+        // question stopped before any text came is dropped, since it has no answer to take turns with.
         val msgs = if (last?.role == "model") conv.messages.dropLast(1) + last.copy(stopped = true) else conv.messages
-        putConv(conv.copy(messages = msgs.filter { it.role != "model" || it.text.isNotBlank() }, streaming = false))
+        putConv(conv.copy(messages = msgs.filter { it.role != "model" || it.text.isNotBlank() }.dropLastWhile { it.role == "user" }, streaming = false))
     }
 
     private fun askChat(conv: ChatConv) {

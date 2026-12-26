@@ -147,6 +147,8 @@ gem.server = createServer((req, res) => {
   req.on("end", () => {
     const model = (req.url.match(/models\/([^:]+):/) || [])[1];
     gem.calls.push({ model, key: req.headers["x-goog-api-key"], body: JSON.parse(body) });
+    // Like the real Gemini: a conversation that does not take turns (user, model, user, ...) is a 400.
+    if (JSON.parse(body).contents.some((c, i) => c.role !== (i % 2 === 0 ? "user" : "model"))) { res.statusCode = 400; return res.end(JSON.stringify({ error: { code: 400, message: "Please ensure that multiturn requests alternate between user and model." } })); }
     if (gem.located > 0) { gem.located--; res.statusCode = 400; return res.end(JSON.stringify({ error: { code: 400, message: "User location is not supported for the API use.", status: "FAILED_PRECONDITION" } })); }
     if (gem.mode === "throttle-all" || (gem.mode === "throttle-first" && model === "gemini-3.5-flash-lite")) { res.statusCode = 429; return res.end("{}"); }
     res.setHeader("Content-Type", "text/event-stream");

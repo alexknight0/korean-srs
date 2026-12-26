@@ -498,10 +498,11 @@ private fun HanjaTable(h: HanjaSpelling) {
     val p = Pal
     Column(Modifier.fillMaxWidth().testTag("origin"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (ch in h.ch.filter { it.size >= 3 }) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(ch[0], fontSize = 22.sp, fontFamily = FontFamily.Serif, color = p.gold, modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("origin-hanja"))
-                Text(ch[1], fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(ch[2], Modifier.weight(1f), fontSize = 15.sp, color = p.sub)
+            // Baselines of the first lines line up: a long English description wraps below, the Korean stays on its first line.
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ch[0], fontSize = 22.sp, fontFamily = FontFamily.Serif, color = p.gold, modifier = Modifier.alignByBaseline().clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("origin-hanja"))
+                Text(ch[1], Modifier.alignByBaseline(), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(ch[2], Modifier.weight(1f).alignByBaseline(), fontSize = 15.sp, color = p.sub)
             }
         }
     }
@@ -723,11 +724,11 @@ private fun HanjaBlock(h: HanjaSpelling) {
     Column(Modifier.fillMaxWidth().testTag("ws-hanja"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(h.sp, fontSize = 26.sp, fontFamily = FontFamily.Serif, letterSpacing = 1.sp)
         for (ch in h.ch.filter { it.size >= 3 }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { // (first-line baselines line up, see HanjaTable)
                 Text(ch[0], fontSize = 20.sp, fontFamily = FontFamily.Serif, color = Pal.gold, textDecoration = TextDecoration.Underline,
-                    modifier = Modifier.clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
-                Text(ch[1], fontWeight = FontWeight.Bold)
-                Text(ch[2], Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    modifier = Modifier.alignByBaseline().clickable { uri.openUri(hanjaLink(ch[0])) }.testTag("ws-hanja-char"))
+                Text(ch[1], Modifier.alignByBaseline(), fontWeight = FontWeight.Bold)
+                Text(ch[2], Modifier.weight(1f).alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -740,10 +741,10 @@ private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
     Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         meanings.forEachIndexed { i, m ->
             Column(Modifier.fillMaxWidth().testTag("ws-meaning"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                    Text("${i + 1}.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(m.g, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
-                    if (m.p.isNotEmpty()) Text(m.p, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { // (first-line baselines line up, see HanjaTable)
+                    Text("${i + 1}.", Modifier.alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(m.g, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false).alignByBaseline())
+                    if (m.p.isNotEmpty()) Text(m.p, Modifier.alignByBaseline(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
                 Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (d in m.d) Text("• $d", Modifier.testTag("ws-def"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
