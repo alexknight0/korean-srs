@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Cuts the silence off the start and end of every stored sentence clip that still has some (trim.mjs), and uploads it
-// again. Runs by itself: daily in the malmun-sync GitHub workflow, and `malmun-sync` on the Mac runs it after a sync.
+// again. Run it by hand, only after changing the cutting rule: generate.mjs already cuts every new clip, so nothing
+// runs this on a schedule.
 //
 //   node trim-audio.mjs [--dry-run] [--limit N] [--from N] [--checked FILE] [--minutes M] [--via wrangler]
 //
@@ -12,8 +13,8 @@
 // `--via wrangler` does the same with the Cloudflare login on this Mac (wrangler r2 object put --remote), for the
 // first run before the Worker route is deployed. Only Malmun's own Worker/R2 is touched; nothing goes to the vocab API.
 // Prints counts only (public Actions logs). `--checked FILE` lists the sentence ids already looked at (clean or cut, one
-// per line): they are skipped and new ones appended, so the daily run downloads only clips it has not seen (the
-// workflow keeps the file in the Actions cache; without it, every clip is looked at again, which is also safe).
+// per line): they are skipped and new ones appended, so a rerun downloads only clips it has not seen (without it,
+// every clip is looked at again, which is also safe).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
