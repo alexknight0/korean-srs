@@ -26,6 +26,11 @@ class MainActivity : ComponentActivity() {
         if (!handleLink(intent)) controller.onOpen()
     }
 
+    override fun onStop() {
+        super.onStop()
+        controller.onBackground()
+    }
+
     /** korean-srs://pair?token=...&api=... pairs the phone. */
     private fun handleLink(i: Intent?): Boolean {
         val data = i?.data ?: return false

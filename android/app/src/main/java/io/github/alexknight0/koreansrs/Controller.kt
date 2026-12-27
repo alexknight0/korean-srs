@@ -630,6 +630,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     // ---------------------------------------------------------------- audio
+    /** Silence that keeps the audio output awake, so Play is heard sooner (see [OutputWarmer]). */
+    private val warmer = OutputWarmer()
+
+    /** The app went to the background: no Play tap can come, so the silence stops. */
+    fun onBackground() = warmer.stop()
+
     private fun stopAudio() {
         player?.let { runCatching { it.stop() }; runCatching { it.release() } }
         player = null
@@ -653,6 +659,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Autoplays once when a listening card opens ([autoplay] false: only prepares the audio for the Play button). */
     private fun startListening(card: Card, forToken: Int, autoplay: Boolean = true) {
         rev = rev.copy(audioLoading = true)
+        warmer.keep() // wake the output (and the earbuds' stream) while the audio is fetched and prepared
         scope.launch {
             val mp = try {
                 val f = audioFile(card)
@@ -661,7 +668,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                         setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
                         setDataSource(f.path)
                         prepare()
-                    }.also { p -> p.setOnCompletionListener { if (player === p) { playing = false; progress = 1f; progressJob?.cancel() } } }
+                    }.also { p -> p.setOnCompletionListener { if (player === p) { playing = false; progress = 1f; progressJob?.cancel() }
+                        // Rewind now, while nothing waits for it: seeking a finished player inside the next start() held it back ~45 ms.
+                        runCatching { p.seekTo(0) } } }
                 }
             } catch (e: Exception) {
                 if (forToken == token) {
@@ -684,8 +693,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun startPlayer(mp: MediaPlayer, slow: Boolean = false): Boolean = try {
         val speed = if (slow) slowSpeed else 1f
         mp.playbackParams = PlaybackParams().setSpeed(speed)
-        mp.seekTo(0)
+        if (runCatching { mp.currentPosition }.getOrDefault(1) > 50) mp.seekTo(0) // (already at the start after a rewind or a fresh prepare)
         mp.start()
+        warmer.keep() // keep the output awake for the replays that follow
         playing = true
         progress = 0f
         anchorSpeed = speed
@@ -907,6 +917,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         screen = Screen.REVIEW
         // The review screen's own player stays ready for the Play button; only what it is playing right now stops.
         player?.let { runCatching { it.pause() } }
+        warmer.stop()
         playing = false; progressJob?.cancel()
         try {
             androidx.core.content.ContextCompat.startForegroundService(app, android.content.Intent(app, HandsFreeService::class.java).setAction(HandsFreeService.ACTION_START))
@@ -1176,7 +1187,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     private fun failText(e: ApiError, offline: String) = if (e.kind == ErrorKind.NETWORK) "Can't reach the server. $offline" else e.message ?: "Failed."
 
     fun open(s: Screen) {
-        if (s != Screen.REVIEW) { stopAudio(); undoBanner = null }
+        if (s != Screen.REVIEW) { stopAudio(); warmer.stop(); undoBanner = null }
         screen = s
         when (s) { Screen.HOME -> loadOverview(); Screen.STATS -> loadStats(); Screen.WORDS -> loadWords(); Screen.SETTINGS -> loadSettings(); else -> {} }
     }
