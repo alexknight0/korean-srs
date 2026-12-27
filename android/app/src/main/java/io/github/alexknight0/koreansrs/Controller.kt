@@ -659,7 +659,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Autoplays once when a listening card opens ([autoplay] false: only prepares the audio for the Play button). */
     private fun startListening(card: Card, forToken: Int, autoplay: Boolean = true) {
         rev = rev.copy(audioLoading = true)
-        warmer.keep() // wake the output (and the earbuds' stream) while the audio is fetched and prepared
+        if (!hfActive) warmer.keep() // wake the output (and the earbuds' stream) while the audio is fetched and prepared
         scope.launch {
             val mp = try {
                 val f = audioFile(card)
@@ -695,7 +695,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         mp.playbackParams = PlaybackParams().setSpeed(speed)
         if (runCatching { mp.currentPosition }.getOrDefault(1) > 50) mp.seekTo(0) // (already at the start after a rewind or a fresh prepare)
         mp.start()
-        warmer.keep() // keep the output awake for the replays that follow
+        if (!hfActive) warmer.keep() // keep the output awake for the replays that follow
         playing = true
         progress = 0f
         anchorSpeed = speed
