@@ -64,7 +64,11 @@ class SyncEngine(
         val f = flush()
         if (!f.ok || session.pendingCount > 0) return SyncResult(false, f.error)
         return try {
-            session.replaceBatch(api.getBatch(limit, session.mode.takeIf { it != "all" }))
+            val b = api.getBatch(limit, session.mode.takeIf { it != "all" })
+            // An answer given while the batch was on its way: the server did not know it, so this batch is stale (it could
+            // bring the answered card back). Keep the queue; the next refill is current.
+            if (session.pendingCount > 0) return SyncResult(false)
+            session.replaceBatch(b)
             onChange()
             SyncResult(true)
         } catch (e: ApiError) {

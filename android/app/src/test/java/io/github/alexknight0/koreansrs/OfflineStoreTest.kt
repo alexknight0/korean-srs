@@ -45,7 +45,8 @@ class FakeApi : MalmunApi {
         }
         return ReviewsResponse(applied = ap, duplicate = dup)
     }
-    override suspend fun getBatch(limit: Int, kind: String?) = batch
+    var duringBatch: (() -> Unit)? = null // runs while the batch is "on its way" (an answer given meanwhile)
+    override suspend fun getBatch(limit: Int, kind: String?) = batch.also { duringBatch?.invoke() }
     override suspend fun getOverview() = io.github.alexknight0.koreansrs.model.Overview()
     override suspend fun extraNew(n: Int?) = ExtraNewResponse()
     override suspend fun wordAction(lemma: String, action: String) {
@@ -175,6 +176,16 @@ class OfflineStoreTest {
         assertTrue(engine.refill().ok)
         assertEquals(listOf("새:spelling"), s.state.queue.map { it.id })
         assertEquals("2026-01-01", s.state.meta!!.day)
+    }
+
+    @Test
+    fun anAnswerGivenWhileTheBatchIsOnItsWayKeepsTheQueue() = runBlocking {
+        val s = Session(newId = { "ev${++n}" })
+        s.replaceBatch(Batch(now = now, cards = listOf(spelling("a"), spelling("b"))))
+        val api = FakeApi().apply { duringBatch = { s.answer(s.nextCard(now)!!, 3, now, typed = "a") } }
+        assertFalse(SyncEngine(s, api).refill().ok, "a stale batch could bring the answered card back")
+        assertEquals(listOf("b:spelling"), s.state.queue.map { it.id })
+        assertEquals(1, s.state.events.size)
     }
 
     @Test

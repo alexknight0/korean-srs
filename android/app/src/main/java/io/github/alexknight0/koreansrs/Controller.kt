@@ -439,7 +439,20 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         else session.answer(c, rating, now, sentenceId = c.prompt.sentenceId, ms = ms)
         changed()
         showCurrent()
-        sync()
+        if (!topUp()) sync()
+    }
+
+    /** When the queue gets low, the next batch is fetched in the background while cards are still left, so the screen
+     *  never shows "no cards" for the second a refill takes. The card on screen stays. At most once a minute, so a server
+     *  with nothing more is not asked after every answer. */
+    private var lastTopUp = 0L
+    private fun topUp(): Boolean {
+        val left = session.remaining()
+        val now = System.currentTimeMillis()
+        if (left == 0 || left > TOP_UP_AT || now - lastTopUp < 60_000 || device == null || engine == null) return false
+        lastTopUp = now
+        scope.launch { refill(keepScreen = true) } // (flushes first, so it also sends this answer)
+        return true
     }
 
     /** Answers taken back by Undo, newest last, so Redo can give them again. */
@@ -1217,6 +1230,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
 /** The same card with the same sentence: re-showing it would only restart its audio. */
 fun sameCard(a: Card, b: Card) = a.id == b.id && a.reps == b.reps && a.prompt.sentenceId == b.prompt.sentenceId
+
+/** Cards left in the queue at which the next batch is fetched in the background (see Controller.topUp). */
+const val TOP_UP_AT = 8
 
 /** A batch fetched ahead is used for at most this long; after that choosing the mode fetches a new one. */
 /** Answer times are capped at a minute (as Anki does), so a card left open does not skew the stats. */

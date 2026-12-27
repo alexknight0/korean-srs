@@ -58,6 +58,9 @@ class Session(
         return q.minByOrNull { it.localDue ?: Long.MAX_VALUE }
     }
 
+    /** Cards left in the queue for the current way of studying (due or not). */
+    fun remaining() = state.queue.count(::inMode)
+
     /** New / learning / review cards left in the queue. */
     fun counts(): QueueCounts {
         var n = 0; var l = 0; var r = 0
