@@ -240,8 +240,9 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit, onV
                 if (pending > 0) Text(pending.toString(), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.offset(x = 6.dp, y = (-6).dp))
             }
         }
-        // A listening card has its Undo next to Show answer; elsewhere it stays up here.
-        if (card?.isListening != true) IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo") }
+        // A card has its Undo down by the thumb (listening: next to Show answer; spelling: left of the input / Again);
+        // only the done screen keeps it up here.
+        if (card == null) IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo") }
         Box {
             IconButton({ menu = true }, Modifier.testTag("menu")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
@@ -305,6 +306,7 @@ private fun SpellingView(c: Controller, card: Card) {
         }
         if (r.phase == Phase.ASK) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SpellingUndo(c, Modifier.height(56.dp).padding(top = 6.dp)) // (top: the field's floating label)
                 OutlinedTextField(
                     text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
                     textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
@@ -313,7 +315,7 @@ private fun SpellingView(c: Controller, card: Card) {
                 )
                 Button({ c.check(text) }, Modifier.testTag("check")) { Text("Check") }
             }
-        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1)
+        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1, leading = { SpellingUndo(c, Modifier.height(BOTTOM_ROW_H)) })
     }
 }
 
@@ -464,6 +466,14 @@ private fun ListeningView(c: Controller, card: Card) {
     }
 }
 
+/** The spelling card's Undo, left of the input row and of Again, where the thumb is (the header one was too high). */
+@Composable
+private fun SpellingUndo(c: Controller, modifier: Modifier) {
+    SoftButton({ c.undo() }, modifier.width(64.dp).testTag("undo-low"), enabled = c.ss.history.isNotEmpty()) {
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo", Modifier.size(22.dp))
+    }
+}
+
 /** A card-coloured button with a thin border (Undo, Rehide). */
 @Composable
 private fun SoftButton(onClick: () -> Unit, modifier: Modifier, enabled: Boolean = true, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
@@ -542,8 +552,8 @@ private fun Modifier.playGestures(c: Controller, enabled: Boolean, pressed: (Boo
     if (!enabled) return@pointerInput
     detectTapGestures(
         onPress = { pressed(true); tryAwaitRelease(); pressed(false); c.holdEnd() },
-        onLongPress = { c.holdStart() },
-        onTap = { c.replay() },
+        onLongPress = { if (!c.starting) c.holdStart() },
+        onTap = { if (!c.starting) c.replay() }, // (no restart while the last tap's sound is still on its way)
     )
 }
 
@@ -563,7 +573,10 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
     val p = Pal
     val look = Brush.linearGradient(listOf(p.a1, p.a2)) // slate to teal
     val glow = Brush.radialGradient(listOf(Color(0x24FFFFFF), Color.Transparent), center = androidx.compose.ui.geometry.Offset(300f, 250f), radius = 900f)
-    Box(modifier.clip(shape).background(look).background(glow).let { if (pressed) it.background(Color(0x26000000)) else it }
+    // Loading or starting: the button is dimmed and ignores taps until the sound is heard.
+    val dim = r.audioLoading || c.starting
+    Box(modifier.clip(shape).background(look).background(glow).let { if (pressed && !dim) it.background(Color(0x26000000)) else it }
+        .let { if (dim) it.background(Color(0x59000000)) else it }
         .playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         if (r.audioLoading) { // the first play is on its way: a spinner, and taps do nothing until it starts
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -572,7 +585,7 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
             }
             return@Box
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.alpha(if (dim) 0.6f else 1f)) {
             // A translucent disc with a faint ring around the symbol.
             Box(Modifier.size(148.dp).background(Color(0x0DFFFFFF), CircleShape), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(116.dp).background(Color(0x26FFFFFF), CircleShape), contentAlignment = Alignment.Center) {
@@ -581,7 +594,7 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
                 // Tapped, sound not heard yet: a spinning ring round the symbol (taps still work).
                 if (c.starting) CircularProgressIndicator(Modifier.size(132.dp).testTag("play-starting"), color = fg, strokeWidth = 4.dp)
             }
-            Text(when { c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
+            Text(when { c.starting -> "Starting…"; c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
             Text("Hold to play slowly", fontSize = 14.sp, color = fg.copy(alpha = 0.75f), modifier = Modifier.padding(top = 6.dp))
             PlaybackBar(c, fg, Modifier.width(200.dp).padding(top = 28.dp))
         }
@@ -594,8 +607,10 @@ private fun PlayStrip(c: Controller, modifier: Modifier) {
     var pressed by remember { mutableStateOf(false) }
     val fg = Color.White
     val bg = Brush.linearGradient(listOf(Pal.a1, Pal.a2))
-    Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).let { if (pressed) it.background(Color(0x26000000)) else it }.playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val dim = c.rev.audioLoading || c.starting
+    Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).let { if (pressed && !dim) it.background(Color(0x26000000)) else it }
+        .let { if (dim) it.background(Color(0x59000000)) else it }.playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.alpha(if (dim) 0.6f else 1f)) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
                 if (c.starting) CircularProgressIndicator(Modifier.size(40.dp).testTag("play-starting"), color = fg, strokeWidth = 2.5.dp)
