@@ -174,6 +174,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         private set
     var progress by mutableStateOf(0f)
         private set
+    /** Play was tapped but the sound has not reached the ear yet (output waking up, Bluetooth delay): Play shows a spinner. */
+    var starting by mutableStateOf(false)
+        private set
 
     var device by mutableStateOf<Device?>(store.loadDevice())
         private set
@@ -714,8 +717,11 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             var shown = 0f // ms of audio the bar shows
             var last = asked
             var lastLog = 0L
+            try {
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
+                // A spinner until the bar starts moving (= the sound is heard); not for the first 120 ms, so a quick start doesn't flash it.
+                starting = shown == 0f && now - asked > 120
                 val ts = runCatching { mp.timestamp }.getOrNull()
                 val measured = ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0
                 val sinceStart = (now - asked).toFloat()
@@ -746,6 +752,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 }
                 delay(16)
             }
+            } finally { starting = false }
         }
         true
     } catch (e: Exception) { false }

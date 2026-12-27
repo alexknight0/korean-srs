@@ -578,6 +578,8 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
                 Box(Modifier.size(116.dp).background(Color(0x26FFFFFF), CircleShape), contentAlignment = Alignment.Center) {
                     Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(84.dp), tint = fg)
                 }
+                // Tapped, sound not heard yet: a spinning ring round the symbol (taps still work).
+                if (c.starting) CircularProgressIndicator(Modifier.size(132.dp).testTag("play-starting"), color = fg, strokeWidth = 4.dp)
             }
             Text(when { c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
             Text("Hold to play slowly", fontSize = 14.sp, color = fg.copy(alpha = 0.75f), modifier = Modifier.padding(top = 6.dp))
@@ -594,7 +596,10 @@ private fun PlayStrip(c: Controller, modifier: Modifier) {
     val bg = Brush.linearGradient(listOf(Pal.a1, Pal.a2))
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).let { if (pressed) it.background(Color(0x26000000)) else it }.playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
+            Box(contentAlignment = Alignment.Center) {
+                Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
+                if (c.starting) CircularProgressIndicator(Modifier.size(40.dp).testTag("play-starting"), color = fg, strokeWidth = 2.5.dp)
+            }
             Spacer(Modifier.size(8.dp))
             Column {
                 Text(if (c.playing) "Restart" else "Replay", fontSize = 18.sp, color = fg)
