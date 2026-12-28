@@ -269,11 +269,15 @@ async function main() {
   check("create a device token (once)", r.status === 200 && dev1.token.startsWith("mlm_") && dev1.token.length > 40, JSON.stringify(r.data));
   check("device token reaches /stats, /settings GET, /sync/batch", (await A.call("GET", "/stats", { token: dev1.token })).status === 200
     && (await A.call("GET", "/settings", { token: dev1.token })).status === 200 && (await A.call("GET", "/sync/batch", { token: dev1.token })).status === 200);
-  check("device token cannot reach /devices, /admin, PUT /settings",
+  check("device token cannot reach /devices, /admin",
     (await A.call("GET", "/devices", { token: dev1.token })).status === 403
     && (await A.call("POST", "/devices", { token: dev1.token })).status === 403
-    && (await A.call("GET", "/admin/pool", { token: dev1.token })).status === 403
-    && (await A.call("PUT", "/settings", { token: dev1.token, body: { new_per_day: 5 } })).status === 403);
+    && (await A.call("GET", "/admin/pool", { token: dev1.token })).status === 403);
+  // the Android "Save settings" button sends PUT /settings with the device token
+  r = await A.call("PUT", "/settings", { token: dev1.token, body: { new_per_day: 5 } });
+  check("a device token can save settings (PUT /settings)", r.status === 200 && r.data.settings.new_per_day === 5, JSON.stringify(r.data));
+  check("a bad setting from a device token is a 400, not a 403", (await A.call("PUT", "/settings", { token: dev1.token, body: { new_per_day: -1 } })).status === 400);
+  await A.call("PUT", "/settings", { body: { new_per_day: 10 } });
   check("admin needs the API token (firebase is 403)", (await A.call("GET", "/admin/pool", { token: fb })).status === 403);
   r = await A.call("GET", "/devices", { token: fb });
   check("devices list never shows the token or its hash", r.status === 200 && r.data.devices.length === 1 && !JSON.stringify(r.data).includes(dev1.token) && !("token_hash" in r.data.devices[0]));
@@ -391,7 +395,11 @@ async function main() {
   const goodNew = await A.call("POST", "/sync/reviews", { body: { events: [rev("별:spelling", now - 3 * MIN, 3)] } });
   check("learning step: Good on a new card -> due in about 10 minutes", Math.abs(goodNew.data.cards[0].due - (now - 3 * MIN) - 10 * MIN) < 5000, JSON.stringify(goodNew.data.cards[0]));
   check("a card response carries previews for good and again", goodNew.data.cards[0].preview.good.due > goodNew.data.cards[0].preview.again.due);
-  check("a bad rating is 400", (await A.call("POST", "/sync/reviews", { body: { events: [{ id: "bad-1", cardId: c1, rating: 2, at: now }] } })).status === 400);
+  r = await A.call("POST", "/sync/reviews", { body: { events: [{ id: "bad-1", cardId: c1, rating: 2, at: now }, { ...rev(c1, now), id: "ok-after-bad", typed: "x".repeat(201) }] } });
+  check("a bad rating or a long `typed` is rejected with its id and reason (200, not a 400)",
+    r.status === 200 && r.data.rejected.length === 2 && r.data.rejected[0].id === "bad-1" && /rating/.test(r.data.rejected[0].reason)
+    && r.data.rejected[1].id === "ok-after-bad" && /typed/.test(r.data.rejected[1].reason) && r.data.applied.length === 0, JSON.stringify(r.data));
+  check("a request that is not a list of 1-200 events is still a 400", (await A.call("POST", "/sync/reviews", { body: { events: [] } })).status === 400);
   check("unknown card is reported as rejected", (await A.call("POST", "/sync/reviews", { body: { events: [rev("nope:spelling", now)] } })).data.rejected.length === 1);
 
   // ---------- multi-step undo ----------

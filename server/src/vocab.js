@@ -261,6 +261,31 @@ export async function enqueueStatus(env, lemma, status, reason, { force = false 
   return true;
 }
 
+/** enqueueStatus (not forced) for many { lemma, status } at once, in two D1 queries however many there are: one read of each
+ *  lemma's newest outbox row, one batch. Returns the decisions that were queued. */
+export async function enqueueStatuses(env, decisions, reason) {
+  const db = env.DB;
+  if (!decisions.length) return [];
+  const dry = env.VOCAB_WRITE === "on" ? 0 : 1;
+  const last = new Map();
+  for (let i = 0; i < decisions.length; i += CHUNK) {
+    const { results } = await db.prepare(`SELECT o.lemma, o.status, o.sent_at, o.dry FROM status_outbox o JOIN
+      (SELECT MAX(id) AS id FROM status_outbox WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma) m ON m.id = o.id`)
+      .bind(JSON.stringify(decisions.slice(i, i + CHUNK).map((d) => d.lemma))).all();
+    for (const r of results) last.set(r.lemma, r);
+  }
+  const queued = [], stmts = [];
+  for (const d of decisions) {
+    const l = last.get(d.lemma);
+    if (l && l.status === d.status && (l.sent_at === null || l.dry === 1)) continue;
+    queued.push(d);
+    stmts.push(db.prepare("DELETE FROM status_outbox WHERE lemma = ?1 AND sent_at IS NULL").bind(d.lemma),
+      db.prepare("INSERT INTO status_outbox (lemma, status, reason, force, created_at, dry) VALUES (?1, ?2, ?3, 0, ?4, ?5)").bind(d.lemma, d.status, reason, Date.now(), dry));
+  }
+  if (stmts.length) await db.batch(stmts);
+  return queued;
+}
+
 /** Where a status write for `lemma` goes: a word is PUT to /words/<lemma>, a variant key '<base>#<sense>' to
  *  /variants/<base>/<sense>, never to /words. */
 const writeUrl = (env, lemma) => (isVariantKey(lemma)
@@ -275,11 +300,12 @@ export async function flushOutbox(env) {
   const db = env.DB;
   const { results } = await db.prepare("SELECT * FROM status_outbox WHERE sent_at IS NULL ORDER BY id LIMIT 25").all();
   const sent = [];
+  if (env.VOCAB_WRITE !== "on") {
+    // dry run: only mark the rows (one batch, whatever their number)
+    if (results.length) await db.batch(results.map((row) => db.prepare("UPDATE status_outbox SET dry = 1, sent_at = ?2 WHERE id = ?1").bind(row.id, Date.now())));
+    return sent;
+  }
   for (const row of results) {
-    if (env.VOCAB_WRITE !== "on") {
-      await db.prepare("UPDATE status_outbox SET dry = 1, sent_at = ?2 WHERE id = ?1").bind(row.id, Date.now()).run();
-      continue;
-    }
     try {
       if (!row.force) {
         // Last look before writing: a word the API holds as ignored is never overwritten.

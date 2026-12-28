@@ -12,7 +12,7 @@ import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
 import { tombstones } from "./delete.js";
 import { loadDeck, loadHistory, loadSentenceCounts, loadSentences } from "./reads.js";
-import { enqueueStatus, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
+import { enqueueStatus, enqueueStatuses, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
@@ -54,17 +54,30 @@ export function cleanEvent(raw, now) {
   return out;
 }
 
+const IN_CHUNK = 200; // ids per json_each lookup: a bulk read costs one D1 query per chunk, not one per id
+
+/** Runs `sql` (one `json_each(?1)` list) over `items` in chunks and joins the rows: a bulk read in a few queries. */
+async function bulk(db, sql, items) {
+  const out = [];
+  for (let i = 0; i < items.length; i += IN_CHUNK) out.push(...await rowsOf(q(db, sql, JSON.stringify(items.slice(i, i + IN_CHUNK)))));
+  return out;
+}
+
 async function eventsOfCards(db, ids) {
   const out = new Map(ids.map((i) => [i, []]));
-  for (const id of ids) {
-    out.set(id, await rowsOf(q(db, "SELECT id, card_id, kind, rating, at, undoes, received_at FROM reviews WHERE card_id = ?1", id)));
+  for (const r of await bulk(db, "SELECT id, card_id, kind, rating, at, undoes, received_at FROM reviews WHERE card_id IN (SELECT value FROM json_each(?1))", ids)) {
+    out.get(r.card_id).push(r);
   }
   return out;
 }
 
-/** Rebuilds the cached state of cards from their logs. */
+/** Rebuilds the cached state of cards from their logs (two queries for up to 200 cards, one of them a batch). */
 export async function recomputeCards(db, ids, settings) {
   const logs = await eventsOfCards(db, ids);
+  await db.batch(recomputeStatements(db, ids, logs, settings));
+}
+
+function recomputeStatements(db, ids, logs, settings) {
   const stmts = [];
   for (const id of ids) {
     const r = replay(logs.get(id), settings);
@@ -72,17 +85,10 @@ export async function recomputeCards(db, ids, settings) {
       last_review = ?8, first_review_at = ?9 WHERE id = ?1`,
     id, r.fsrs_json, r.due, r.stability, r.state, r.reps, r.lapses, r.last_review, r.first_review_at));
   }
-  if (stmts.length) await db.batch(stmts);
+  return stmts;
 }
 
-async function cardRows(db, ids) {
-  const out = [];
-  for (const id of ids) {
-    const r = await q(db, "SELECT * FROM cards WHERE id = ?1", id).first();
-    if (r) out.push(r);
-  }
-  return out;
-}
+const cardRows = (db, ids) => bulk(db, "SELECT * FROM cards WHERE id IN (SELECT value FROM json_each(?1))", ids);
 
 export function cardView(row, now, settings) {
   return {
@@ -91,73 +97,100 @@ export function cardView(row, now, settings) {
   };
 }
 
-/** Applies a batch of review/undo events (idempotent by event id) and everything that follows from them. */
+/** Applies a batch of review/undo events (idempotent by event id) and everything that follows from them.
+ *  The cost in D1 queries does not depend on the number of events (the free plan allows 1,000 per Worker invocation):
+ *  every read is one json_each lookup and every write goes in a db.batch, which counts as one query. An event that
+ *  is not acceptable is returned in `rejected` ({ id, reason }) and does not fail the others. Every card named by an
+ *  accepted or duplicate event is rebuilt from its log, so a sync that failed part-way repairs itself when it is sent again. */
 export async function submitEvents(env, rawEvents, device, settings) {
   const db = env.DB;
   const now = Date.now();
   if (!Array.isArray(rawEvents) || !rawEvents.length || rawEvents.length > MAX_EVENTS) {
     throw new HttpError(400, `events must be a list of 1-${MAX_EVENTS}`);
   }
-  const events = rawEvents.map((e) => cleanEvent(e, now));
+  const applied = [], duplicate = [], rejected = [];
+  const events = [];
+  for (const raw of rawEvents) {
+    try { events.push(cleanEvent(raw, now)); } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      rejected.push({ id: typeof raw?.id === "string" ? raw.id.slice(0, 80) : null, reason: err.message });
+    }
+  }
   await refreshCache(env);
   const statuses = await loadStatuses(db);
 
-  const applied = [], duplicate = [], rejected = [];
+  const cards = new Map((await bulk(db, "SELECT id, lemma, kind FROM cards WHERE id IN (SELECT value FROM json_each(?1))", [...new Set(events.map((e) => e.cardId))])).map((c) => [c.id, c]));
+  // the stored events these ones may repeat (same id) or undo
+  const known = new Map((await bulk(db, "SELECT id, kind, card_id FROM reviews WHERE id IN (SELECT value FROM json_each(?1))",
+    [...new Set(events.flatMap((e) => (e.undoes ? [e.id, e.undoes] : [e.id])))])).map((r) => [r.id, r]));
+  // the newest cycle of each listening lemma's seen log (the one a new answer is checked against)
+  const lemmasSeen = [...new Set(events.filter((e) => e.kind === "review" && e.sentenceId && cards.get(e.cardId)?.kind === "listening").map((e) => cards.get(e.cardId).lemma))];
+  const cycles = new Map();
+  for (const r of await bulk(db, `SELECT s.lemma, s.cycle, s.sentence_id FROM sentence_seen s JOIN
+    (SELECT lemma, MAX(cycle) AS c FROM sentence_seen WHERE lemma IN (SELECT value FROM json_each(?1)) GROUP BY lemma) m ON m.lemma = s.lemma AND m.c = s.cycle`, lemmasSeen)) {
+    (cycles.get(r.lemma) ?? cycles.set(r.lemma, { cycle: r.cycle, ids: new Set() }).get(r.lemma)).ids.add(r.sentence_id);
+  }
+
+  const writes = [];
   const affected = new Set();
   for (const e of events) {
-    const card = await q(db, "SELECT id, lemma, kind FROM cards WHERE id = ?1", e.cardId).first();
+    const card = cards.get(e.cardId);
     if (!card) { rejected.push({ id: e.id, reason: "unknown card" }); continue; }
     if (e.kind === "undo") {
-      const target = await q(db, "SELECT kind, card_id FROM reviews WHERE id = ?1", e.undoes).first();
+      const target = known.get(e.undoes);
       if (target?.kind === "undo") { rejected.push({ id: e.id, reason: "cannot undo an undo" }); continue; }
       if (target && target.card_id !== e.cardId) { rejected.push({ id: e.id, reason: "undo names another card's event" }); continue; }
     }
-    const res = await q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at, ms)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-    e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now, e.ms).run();
-    if (!res.meta.changes) { duplicate.push(e.id); continue; }
-    applied.push(e.id);
     affected.add(e.cardId);
+    if (known.has(e.id)) { duplicate.push(e.id); continue; }
+    known.set(e.id, { id: e.id, kind: e.kind, card_id: e.cardId }); // later events of this request see it
+    writes.push(q(db, `INSERT OR IGNORE INTO reviews (id, card_id, kind, rating, at, undoes, device, sentence_id, typed, received_at, ms)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+    e.id, e.cardId, e.kind, e.rating, e.at, e.undoes, device ?? null, e.sentenceId, e.typed, now, e.ms));
+    applied.push(e.id);
 
     if (e.kind === "undo") continue;
 
     if (card.kind === "listening" && e.sentenceId) {
-      await recordSeen(db, card.lemma, e.sentenceId, e.at);
+      // First use of a sentence in the current cycle, or the start of a new cycle when it was already used.
+      const cur = cycles.get(card.lemma) ?? cycles.set(card.lemma, { cycle: 1, ids: new Set() }).get(card.lemma);
+      if (cur.ids.has(e.sentenceId)) { cur.cycle++; cur.ids = new Set(); }
+      cur.ids.add(e.sentenceId);
+      writes.push(q(db, "INSERT INTO sentence_seen (lemma, sentence_id, cycle, at) VALUES (?1, ?2, ?3, ?4)", card.lemma, e.sentenceId, cur.cycle, e.at));
     }
   }
+  if (writes.length) await db.batch(writes);
 
   const ids = [...affected];
-  await recomputeCards(db, ids, settings);
+  if (ids.length) await recomputeCards(db, ids, settings);
   const changes = await evaluateWords(env, [...new Set(ids.map((i) => parseCardId(i).lemma))], settings, statuses);
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
-  const cards = (await cardRows(db, ids)).map((r) => cardView(r, now, settings));
-  return { applied, duplicate, rejected, cards, statusChanges: changes, now };
+  return { applied, duplicate, rejected, cards: (await cardRows(db, ids)).map((r) => cardView(r, now, settings)), statusChanges: changes, now };
 }
 
-/** First use of a sentence in the current cycle, or the start of a new cycle when it was already used. */
-async function recordSeen(db, lemma, sentenceId, at) {
-  const cur = (await q(db, "SELECT MAX(cycle) AS c FROM sentence_seen WHERE lemma = ?1", lemma).first())?.c ?? 1;
-  const dup = await q(db, "SELECT 1 AS x FROM sentence_seen WHERE lemma = ?1 AND cycle = ?2 AND sentence_id = ?3", lemma, cur, sentenceId).first();
-  await q(db, "INSERT INTO sentence_seen (lemma, sentence_id, cycle, at) VALUES (?1, ?2, ?3, ?4)", lemma, sentenceId, dup ? cur + 1 : cur, at).run();
-}
-
-/** Marks words active, runs the known/learning decision for each, queues status writes. */
+/** Marks words active, runs the known/learning decision for each, queues status writes (a few queries for any number of words). */
 async function evaluateWords(env, lemmas, settings, statuses) {
   const db = env.DB;
-  const changes = [];
+  if (!lemmas.length) return [];
+  const words = new Map((await bulk(db, "SELECT lemma, state FROM words WHERE lemma IN (SELECT value FROM json_each(?1))", lemmas)).map((w) => [w.lemma, w]));
+  const cardsOf = new Map();
+  for (const c of await bulk(db, "SELECT lemma, kind, stability, fsrs_json, first_review_at FROM cards WHERE lemma IN (SELECT value FROM json_each(?1))", lemmas)) {
+    (cardsOf.get(c.lemma) ?? cardsOf.set(c.lemma, []).get(c.lemma)).push(c);
+  }
+  const activate = [], decisions = [];
   for (const lemma of lemmas) {
-    const w = await q(db, "SELECT state FROM words WHERE lemma = ?1", lemma).first();
+    const w = words.get(lemma);
     if (!w || w.state === "suspended") continue;
-    const cs = await rowsOf(q(db, "SELECT kind, stability, fsrs_json, first_review_at FROM cards WHERE lemma = ?1", lemma));
+    const cs = cardsOf.get(lemma) ?? [];
     const by = Object.fromEntries(cs.map((c) => [c.kind, { introduced: c.fsrs_json !== null, stability: c.stability }]));
     if (cs.some((c) => c.first_review_at !== null) && w.state === "new") {
-      await q(db, "UPDATE words SET state = 'active', introduced_at = COALESCE(introduced_at, ?2) WHERE lemma = ?1", lemma, Date.now()).run();
+      activate.push(q(db, "UPDATE words SET state = 'active', introduced_at = COALESCE(introduced_at, ?2) WHERE lemma = ?1", lemma, Date.now()));
     }
-    const status = statuses.get(lemma) ?? "unknown";
-    const d = decide(by, status, settings);
-    if (d && (await enqueueStatus(env, lemma, d, "review"))) changes.push({ lemma, status: d });
+    const d = decide(by, statuses.get(lemma) ?? "unknown", settings);
+    if (d) decisions.push({ lemma, status: d });
   }
-  return changes;
+  if (activate.length) await db.batch(activate);
+  return await enqueueStatuses(env, decisions, "review");
 }
 
 // ---------- study batch ----------
