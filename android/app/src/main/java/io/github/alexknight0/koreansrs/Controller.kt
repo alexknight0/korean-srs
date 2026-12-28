@@ -783,15 +783,6 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     private var speedChanged = false
 
-    /** Changes the speed of what is playing without starting again (setting params on a paused player would start it). */
-    private fun setSpeed(mp: MediaPlayer, speed: Float) {
-        if (playing && !hfPlaying) runCatching { // (voice control's own sound is not this player)
-            speedChanged = true
-            reanchor(estimatedPos(android.os.SystemClock.uptimeMillis()), speed) // (before start: just the new speed)
-            mp.playbackParams = mp.playbackParams.setSpeed(speed)
-        }
-    }
-
     /** A tap on Play: from the start at normal speed. */
     fun replay(slow: Boolean = false) {
         if (rev.audioLoading) return // the autoplay is about to start: a tap now would only restart it
@@ -800,21 +791,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (startPlayer(mp, slow)) { rev = rev.copy(played = true); hfManualPlay() } else say("Couldn't play the audio.")
     }
 
-    /** Play is held down: what is playing slows down where it is; if nothing is playing it starts, slowly. It plays
-     *  once per hold (nothing restarts while the finger stays down). */
+    /** A long press on Play: the sentence plays from the start at the slow rate, all the way through; letting go does not
+     *  change it (Alex: no need to keep holding). Once per press (nothing restarts while the finger stays down). */
     fun holdStart() {
         if (rev.audioLoading || holding) return
         val mp = player ?: return
         holding = true
-        if (playing && !hfPlaying) setSpeed(mp, slowSpeed)
-        else if (startPlayer(mp, slow = true)) { rev = rev.copy(played = true); hfManualPlay() }
+        if (startPlayer(mp, slow = true)) { rev = rev.copy(played = true); hfManualPlay() }
     }
 
-    /** The hold ends: back to normal speed for whatever is left. */
+    /** The finger is lifted after a long press: the slow play goes on. */
     fun holdEnd() {
-        if (!holding) return
         holding = false
-        player?.let { setSpeed(it, 1f) }
     }
 
     /** Choose what to study: all, spelling only or listening only. Refetches the queue for that kind (offline: filters what is saved). */

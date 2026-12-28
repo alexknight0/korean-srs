@@ -579,24 +579,17 @@ private fun BigPlay(c: Controller, modifier: Modifier, shape: Shape = RoundedCor
     Box(modifier.clip(shape).background(look).background(glow).let { if (pressed && !dim) it.background(Color(0x26000000)) else it }
         .let { if (dim) it.background(Color(0x59000000)) else it }
         .playGestures(c, !r.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
-        if (r.audioLoading) { // the first play is on its way: a spinner, and taps do nothing until it starts
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                CircularProgressIndicator(Modifier.size(96.dp).testTag("play-loading"), color = fg, strokeWidth = 6.dp)
-                Text("Loading audio…", style = MaterialTheme.typography.titleMedium, color = fg)
-            }
-            return@Box
-        }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.alpha(if (dim) 0.6f else 1f)) {
             // A translucent disc with a faint ring around the symbol.
             Box(Modifier.size(148.dp).background(Color(0x0DFFFFFF), CircleShape), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(116.dp).background(Color(0x26FFFFFF), CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(84.dp), tint = fg)
+                    // Loading (the clip is downloading) or starting (tapped, not heard yet): a spinner where the symbol is.
+                    if (dim) CircularProgressIndicator(Modifier.size(64.dp).testTag(if (r.audioLoading) "play-loading" else "play-starting"), color = fg, strokeWidth = 5.dp)
+                    else Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, if (c.playing) "Restart" else "Play", Modifier.size(84.dp), tint = fg)
                 }
-                // Tapped, sound not heard yet: a spinning ring round the symbol (taps still work).
-                if (c.starting) CircularProgressIndicator(Modifier.size(132.dp).testTag("play-starting"), color = fg, strokeWidth = 4.dp)
             }
-            Text(when { c.starting -> "Starting…"; c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
-            Text("Hold to play slowly", fontSize = 14.sp, color = fg.copy(alpha = 0.75f), modifier = Modifier.padding(top = 6.dp))
+            Text(when { r.audioLoading -> "Loading audio…"; c.starting -> "Starting…"; c.playing -> "Tap to restart"; r.played -> "Tap to replay"; else -> "Tap to play" }, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = fg, modifier = Modifier.padding(top = 24.dp))
+            Text(if (dim) "Wait a moment" else "Hold to play slowly", fontSize = 14.sp, color = fg.copy(alpha = 0.75f), modifier = Modifier.padding(top = 6.dp))
             PlaybackBar(c, fg, Modifier.width(200.dp).padding(top = 28.dp))
         }
     }
@@ -612,14 +605,14 @@ private fun PlayStrip(c: Controller, modifier: Modifier) {
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(bg).let { if (pressed && !dim) it.background(Color(0x26000000)) else it }
         .let { if (dim) it.background(Color(0x59000000)) else it }.playGestures(c, !c.rev.audioLoading) { pressed = it }.testTag("play"), contentAlignment = Alignment.Center) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.alpha(if (dim) 0.6f else 1f)) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
-                if (c.starting) CircularProgressIndicator(Modifier.size(40.dp).testTag("play-starting"), color = fg, strokeWidth = 2.5.dp)
+            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                if (dim) CircularProgressIndicator(Modifier.size(24.dp).testTag("play-starting"), color = fg, strokeWidth = 2.5.dp)
+                else Icon(if (c.playing) Icons.Filled.Replay else Icons.Filled.PlayArrow, null, Modifier.size(30.dp), tint = fg)
             }
             Spacer(Modifier.size(8.dp))
             Column {
-                Text(if (c.playing) "Restart" else "Replay", fontSize = 18.sp, color = fg)
-                Text("hold: slow", style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.7f))
+                Text(when { c.rev.audioLoading -> "Loading…"; c.starting -> "Starting…"; c.playing -> "Restart"; else -> "Replay" }, fontSize = 18.sp, color = fg)
+                Text(if (dim) "wait a moment" else "hold: slow", style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.7f))
             }
         }
         PlaybackBar(c, fg, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
