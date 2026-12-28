@@ -280,6 +280,34 @@ test('generate.mjs: Gemini out of daily quota -> the word and the run say so, th
   } finally { gem.close(); wk.close(); }
 });
 
+test('generate.mjs: Gemini\'s per-minute limit is waited out once per word, then the run stops with that reason', async () => {
+  const gem = await fakeGemini(429, PER_MINUTE);
+  const wk = await fakeWorker({ pool: poolOf(null), snapshot });
+  const file = tmpFile(null);
+  try {
+    const r = await runTool('generate.mjs', ['--all-learning', '--per-word', '5'], { KOREAN_SRS_URL: wk.url, GEMINI_API_KEY: 'k', GOOGLE_GEMINI_BASE_URL: gem.url, MALMUN_FAILURE_FILE: file, MALMUN_BUSY_WAIT_MS: '1' });
+    assert.equal((r.out.match(/trying it again in a minute/g) || []).length, 1, 'one wait per word');
+    assert.notEqual(r.code, 0);
+    assert.equal(readFailure(file).code, 'gemini_busy');
+  } finally { gem.close(); wk.close(); }
+});
+
+test('generate.mjs: an unexpected failure in one word fails that word only; the run goes on and ends well', async () => {
+  const gem = await fakeGemini(200, {}); // (an answer with no output: the sentence JSON cannot be read, which is not a Gemini/TTS/Worker error)
+  const two = { words: [...poolOf(null).words, { lemma: '도토리', english: 'acorn', status: 'learning', unseen: 0, valid: 0, senses: null, sense_counts: {}, failed: false }] };
+  const wk = await fakeWorker({ pool: two, snapshot: { ...snapshot, learning: ['삽날', '도토리'] } });
+  const file = tmpFile(null);
+  try {
+    const r = await runTool('generate.mjs', ['--all-learning', '--per-word', '5'], { KOREAN_SRS_URL: wk.url, GEMINI_API_KEY: 'k', GOOGLE_GEMINI_BASE_URL: gem.url, MALMUN_FAILURE_FILE: file });
+    assert.equal(r.code, 0, r.out);
+    const failed = wk.hits.filter((h) => h.route === '/admin/sync/words').flatMap((h) => h.body.words).filter((s) => s.stage === 'failed');
+    assert.deepEqual(failed.map((s) => s.reason), ['Failed unexpectedly: see log (sentences)', 'Failed unexpectedly: see log (sentences)']);
+    assert.match(r.out, /2 failed \(shown on the Words page\)/);
+    assert.ok(!r.out.includes('삽날') && !r.out.includes('도토리'));
+    assert.equal(readFailure(file)?.code, undefined, 'the run did not fail');
+  } finally { gem.close(); wk.close(); }
+});
+
 test('generate.mjs: Gemini refused (location) is reported as refused, not as a quota', async () => {
   const gem = await fakeGemini(400, LOCATION);
   const wk = await fakeWorker({ pool: poolOf(null), snapshot });

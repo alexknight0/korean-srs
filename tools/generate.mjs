@@ -146,11 +146,19 @@ const failReason = (err) => classify(err).text;
 const summary = [];
 let wordNo = 0;
 let uploadedTotal = 0;
+// A failure that only concerns one word (Kiwi, or something unexpected while making its data) fails that word and the run
+// goes on with the others; limits and outages that would fail every word stop the run as before. Gemini's per-minute
+// limit is waited out once (the word goes again a minute later). `where` names the step, for the (public) log.
+const WORD_ONLY = new Set(['unknown', 'kiwi']);
+const retried = new Set();
+let wordsFailed = 0;
+let where = 'sentences';
 for (const w of todo) {
   const need = needOf(w);
   say(`\n=== ${w.lemma} (${w.english}) status=${w.status} unseen=${w.unseen} valid=${w.valid} -> need ${Math.max(need, 0)}`);
   if (need <= 0) { summary.push({ lemma: w.lemma, added: 0, skipped: true }); continue; }
   wordNo++;
+  where = 'sentences';
   try {
   stage(w.lemma, 'sentences', 0, need);
 
@@ -242,6 +250,7 @@ for (const w of todo) {
 
   // Word spans, glosses and hanja for the popup on the listening card.
   if (accepted.length) {
+    where = 'word data';
     dict ??= openDict();
     const segLists = await segmentsOfMany(accepted.map((a) => a.ko));
     for (const [i, a] of accepted.entries()) {
@@ -255,12 +264,14 @@ for (const w of todo) {
 
   if (!opt['dry-run'] && accepted.length) {
     const rows = [];
+    where = 'audio';
     for (const [i, a] of accepted.entries()) {
       const voice = voices[i % voices.length];
       stage(w.lemma, 'audio', i, accepted.length);
       rows.push({ id: sentenceId(w.lemma, a.ko), lemma: w.lemma, ko: a.ko, en: a.en, lemmas: a.lemmas, ...(a.sense ? { sense: a.sense } : {}), ...(a.extra ? { extras: [a.extra] } : {}), voice, words: a.words, audio: trimSilence(await synthesize(a.ko, voice)) });
     }
     stage(w.lemma, 'uploading');
+    where = 'upload';
     const posted = await postJson('/admin/sentences', { sentences: rows.map(({ audio, ...s }) => s) });
     // A word deleted since the run began has its sentences skipped (posted.ids lists the stored ones); one deleted
     // between the two calls answers 404 to its audio. Neither is a failure of the run.
@@ -277,8 +288,26 @@ for (const w of todo) {
   }
   summary.push({ lemma: w.lemma, added: accepted.length, wanted: need });
   } catch (err) {
+    const c = classify(err);
+    if (c.code === 'gemini_busy' && !retried.has(w.lemma)) {
+      retried.add(w.lemma);
+      info(`word ${wordNo}: Gemini's per-minute limit, trying it again in a minute`);
+      stage(w.lemma, 'queued');
+      await new Promise((r) => setTimeout(r, Number(process.env.MALMUN_BUSY_WAIT_MS ?? 60_000)));
+      todo.push(w); // (for...of over an array also visits what is pushed during the loop)
+      wordNo--;
+      continue;
+    }
+    if (WORD_ONLY.has(c.code)) {
+      wordsFailed++;
+      info(`word ${wordNo}: failed at ${where} (${errText(err)}), going on with the next word`);
+      if (!isQuiet()) console.error(err);
+      stage(w.lemma, 'failed', null, null, `${c.text} (${where})`);
+      summary.push({ lemma: w.lemma, added: 0, wanted: need, failed: true });
+      continue;
+    }
     stage(w.lemma, 'failed', null, null, failReason(err));
-    noteFailure(FAILURE_FILE, classify(err));
+    noteFailure(FAILURE_FILE, c);
     await finishRun('failed', { error: failReason(err) });
     const out = isQuiet() ? new Error(errText(err)) : err; // (an SDK error message may quote the prompt: public log)
     out.classified = classify(err);
@@ -293,8 +322,8 @@ if (sharesFailure) { // some words could not get usage shares: the run did not d
   process.exit(1);
 }
 info('\n=== summary');
-if (isQuiet()) info(`${summary.filter((s) => !s.skipped).length} words worked on, ${summary.filter((s) => s.skipped).length} already full, ${uploadedTotal} sentences uploaded`);
-else for (const s of summary) console.log(`${s.lemma}\t${s.skipped ? 'already full' : `${s.added}/${s.wanted}${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' uploaded'}`}`);
+if (isQuiet()) info(`${summary.filter((s) => !s.skipped).length} words worked on, ${summary.filter((s) => s.skipped).length} already full, ${uploadedTotal} sentences uploaded${wordsFailed ? `, ${wordsFailed} failed (shown on the Words page)` : ''}`);
+else for (const s of summary) console.log(`${s.lemma}\t${s.skipped ? 'already full' : s.failed ? 'failed' : `${s.added}/${s.wanted}${opt['dry-run'] ? ' (dry run, nothing uploaded)' : ' uploaded'}`}`);
 info('this run :', JSON.stringify(runTotals()));
 info('all runs :', JSON.stringify(allTimeTotals()));
 await finishRun('done');
