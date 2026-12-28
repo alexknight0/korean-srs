@@ -27,7 +27,17 @@ class SyncEngine(
             while (true) {
                 val sent = session.pendingEvents(chunk)
                 if (sent.isEmpty()) break
-                val r = api.postReviews(sent)
+                val r = try { api.postReviews(sent) } catch (e: ApiError) {
+                    if (e.kind != ErrorKind.BAD) throw e
+                    // The server refused the request itself: find the event that cannot be sent, drop it, keep the rest.
+                    if (sent.size == 1) session.dropEvents(sent) else for (ev in sent) {
+                        try { session.acknowledge(api.postReviews(listOf(ev)), listOf(ev)) }
+                        catch (e1: ApiError) { if (e1.kind != ErrorKind.BAD) throw e1; session.dropEvents(listOf(ev)) }
+                        onChange()
+                    }
+                    onChange()
+                    continue
+                }
                 session.acknowledge(r, sent)
                 onChange()
             }
@@ -38,7 +48,7 @@ class SyncEngine(
                         "bad" -> api.markBad(op.sentenceId!!)
                         "state" -> {
                             val r = api.setWordState(op.lemma!!, op.status!!, op.at)
-                            session.dropOp()
+                            session.dropOp(op)
                             onWordState(r)
                             onChange()
                             continue
@@ -46,9 +56,10 @@ class SyncEngine(
                         else -> api.wordAction(op.lemma!!, if (op.type == "known") "known" else "suspend")
                     }
                 } catch (e: ApiError) {
-                    if (e.kind != ErrorKind.NOTFOUND) throw e // a word or sentence the server does not know is dropped
+                    // a word or sentence the server does not know, or refuses on its own (400), is dropped
+                    if (e.kind != ErrorKind.NOTFOUND && e.kind != ErrorKind.BAD) throw e
                 }
-                session.dropOp()
+                session.dropOp(op)
                 onChange()
             }
             return SyncResult(true)
@@ -61,19 +72,24 @@ class SyncEngine(
 
     /** Flushes, then replaces the queue with a fresh batch (only if nothing is pending). */
     suspend fun refill(limit: Int = 30): SyncResult {
-        val f = flush()
-        if (!f.ok || session.pendingCount > 0) return SyncResult(false, f.error)
-        return try {
-            val b = api.getBatch(limit, session.mode.takeIf { it != "all" })
-            // An answer given while the batch was on its way: the server did not know it, so this batch is stale (it could
-            // bring the answered card back). Keep the queue; the next refill is current.
-            if (session.pendingCount > 0) return SyncResult(false)
-            session.replaceBatch(b)
-            onChange()
-            SyncResult(true)
-        } catch (e: ApiError) {
-            if (e.isAuth) throw e
-            SyncResult(false, e)
+        // An answer given while the batch was on its way: the server did not know it, so that batch is stale (it could bring
+        // the answered card back). It is thrown away and the batch fetched once more after sending the answer; ok=false with no
+        // error is returned when that happens twice.
+        repeat(2) {
+            val f = flush()
+            if (!f.ok || session.pendingCount > 0) return SyncResult(false, f.error)
+            try {
+                val b = api.getBatch(limit, session.mode.takeIf { it != "all" })
+                if (session.pendingCount == 0) {
+                    session.replaceBatch(b)
+                    onChange()
+                    return SyncResult(true)
+                }
+            } catch (e: ApiError) {
+                if (e.isAuth) throw e
+                return SyncResult(false, e)
+            }
         }
+        return SyncResult(false)
     }
 }

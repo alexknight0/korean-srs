@@ -32,12 +32,15 @@ class FakeApi : MalmunApi {
     var failAuth = false
     val ops = mutableListOf<String>()
     var notFoundOps = false
+    var badOps = false // every word/sentence action is answered 400
+    var badEventIds = setOf<String>() // a request holding one of these ids is answered 400 as a whole
     var batch = Batch(now = 1, day = "2026-01-01", cards = listOf(spelling("새")))
 
     override suspend fun postReviews(events: List<Event>): ReviewsResponse {
         calls++
         if (failAuth) throw ApiError(ErrorKind.UNAUTHORIZED, 401, "no")
         if (calls == failOnCall) throw ApiError(ErrorKind.NETWORK, 0, "offline")
+        if (events.any { it.id in badEventIds }) throw ApiError(ErrorKind.BAD, 400, "typed is too long")
         val ap = mutableListOf<String>(); val dup = mutableListOf<String>()
         for (e in events) {
             received.merge(e.id, 1, Int::plus)
@@ -59,13 +62,14 @@ class FakeApi : MalmunApi {
     override suspend fun deleteInfo(lemma: String) = deleteInfoResult.copy(lemma = lemma)
     override suspend fun deleteWord(lemma: String) { ops.add("delete:$lemma") }
     override suspend fun setWordState(lemma: String, status: String, at: Long?): io.github.alexknight0.koreansrs.model.StateResult {
+        if (badOps) throw ApiError(ErrorKind.BAD, 400, "lemma too long")
         stateAts.add(at)
         wordStates.add("$status:$lemma")
         return io.github.alexknight0.koreansrs.model.StateResult(lemma, status, true, status)
     }
     var sentenceWords = mapOf<String, io.github.alexknight0.koreansrs.model.SentenceWords>()
     override suspend fun getSentenceWords(ids: List<String>) = sentenceWords.filterKeys { it in ids }
-    override suspend fun markBad(sentenceId: String) { if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown"); ops.add("bad:$sentenceId") }
+    override suspend fun markBad(sentenceId: String) { if (badOps) throw ApiError(ErrorKind.BAD, 400, "bad id"); if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown"); ops.add("bad:$sentenceId") }
     override suspend fun getSettings() = Settings()
     override suspend fun putSettings(s: Settings) = s
     override suspend fun getStats() = Stats()
@@ -182,10 +186,58 @@ class OfflineStoreTest {
     fun anAnswerGivenWhileTheBatchIsOnItsWayKeepsTheQueue() = runBlocking {
         val s = Session(newId = { "ev${++n}" })
         s.replaceBatch(Batch(now = now, cards = listOf(spelling("a"), spelling("b"))))
-        val api = FakeApi().apply { duringBatch = { s.answer(s.nextCard(now)!!, 3, now, typed = "a") } }
-        assertFalse(SyncEngine(s, api).refill().ok, "a stale batch could bring the answered card back")
-        assertEquals(listOf("b:spelling"), s.state.queue.map { it.id })
-        assertEquals(1, s.state.events.size)
+        // an answer lands during every fetch: no batch is trusted
+        val api = FakeApi().apply { duringBatch = { s.nextCard(now)?.let { s.answer(it, 3, now, typed = "a") } } }
+        val r = SyncEngine(s, api).refill()
+        assertFalse(r.ok, "a stale batch could bring the answered card back")
+        assertNull(r.error, "no error: the caller must not use up the top-up minute")
+        assertTrue(s.state.queue.isEmpty())
+    }
+
+    @Test
+    fun aDiscardedStaleBatchIsFetchedAgainAfterSendingTheAnswer() = runBlocking {
+        val s = Session(newId = { "ev${++n}" })
+        s.replaceBatch(Batch(now = now, cards = listOf(spelling("a"), spelling("b"))))
+        var once = true
+        val api = FakeApi().apply { duringBatch = { if (once) { once = false; s.answer(s.nextCard(now)!!, 3, now, typed = "a") } } }
+        assertTrue(SyncEngine(s, api).refill().ok)
+        assertEquals(1, api.applied.size, "the answer was sent before the second fetch")
+        assertEquals(listOf("새:spelling"), s.state.queue.map { it.id })
+    }
+
+    @Test
+    fun anEventTheServerRefusesOnItsOwnIsDroppedAndTheRestIsSent() = runBlocking {
+        val s = answered(4)
+        val bad = s.state.events[1].id
+        val api = FakeApi().apply { badEventIds = setOf(bad) }
+        assertTrue(SyncEngine(s, api).flush().ok)
+        assertEquals(0, s.pendingCount)
+        assertEquals(3, api.applied.size)
+        assertFalse(bad in api.applied)
+        assertEquals(1, s.state.rejected)
+    }
+
+    @Test
+    fun aLoneRefusedEventAndARefusedOpAreDropped() = runBlocking {
+        val s = answered(1)
+        s.wordAction("가", "known"); s.queueWordState("나", "known"); s.badSentence(listening("x"))
+        val api = FakeApi().apply { badEventIds = setOf(s.state.events[0].id); badOps = true }
+        assertTrue(SyncEngine(s, api).flush().ok, "nothing stays stuck behind a 400")
+        assertEquals(0, s.pendingCount)
+    }
+
+    @Test
+    fun aNewerTapOnTheSameWordSurvivesTheOlderOneBeingSent() = runBlocking {
+        val s = Session()
+        s.queueWordState("가", "known", at = 1)
+        val api = object : MalmunApi by FakeApi() {
+            override suspend fun setWordState(lemma: String, status: String, at: Long?): io.github.alexknight0.koreansrs.model.StateResult {
+                if (status == "known") s.queueWordState("가", "learning", at = 2) // tapped again while that one is on its way
+                return io.github.alexknight0.koreansrs.model.StateResult(lemma, status, true, status)
+            }
+        }
+        assertTrue(SyncEngine(s, api).flush().ok)
+        assertEquals(0, s.pendingCount, "the second tap was sent too, not dropped in place of the first")
     }
 
     @Test

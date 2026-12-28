@@ -219,8 +219,9 @@ data class Event(
 @Serializable
 data class ReviewsRequest(val device: String, val events: List<Event>)
 
+/** An event the server would not take. [id] is null when the event had none. */
 @Serializable
-data class Rejected(val id: String, val reason: String = "")
+data class Rejected(val id: String? = null, val reason: String = "")
 
 /** A card whose state changed on the server (answered or undone). */
 @Serializable
@@ -247,7 +248,7 @@ data class ReviewsResponse(
     val now: Long = 0,
 ) {
     /** Ids the server has dealt with one way or another; the client may forget these events. */
-    val acknowledged: Set<String> get() = (applied + duplicate + rejected.map { it.id }).toSet()
+    val acknowledged: Set<String> get() = (applied + duplicate + rejected.mapNotNull { it.id }).toSet()
 }
 
 /** A word or sentence action waiting to be sent: type is "bad" (sentenceId), "suspend" or "known" (lemma). */

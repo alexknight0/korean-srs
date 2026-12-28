@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.alexknight0.koreansrs.Controller
 import io.github.alexknight0.koreansrs.Phase
+import io.github.alexknight0.koreansrs.session.Session
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.baseOf
 import io.github.alexknight0.koreansrs.model.HanjaSpelling
@@ -308,7 +309,7 @@ private fun SpellingView(c: Controller, card: Card) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SpellingUndo(c, Modifier.height(56.dp).padding(top = 6.dp)) // (top: the field's floating label)
                 OutlinedTextField(
-                    text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
+                    text, { text = it.take(Session.MAX_TYPED) }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
                     textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onDone = { c.check(text) }),

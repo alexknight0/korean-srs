@@ -44,6 +44,7 @@ import io.github.alexknight0.koreansrs.net.MalmunApi
 import io.github.alexknight0.koreansrs.session.Session
 import io.github.alexknight0.koreansrs.session.SessionState
 import io.github.alexknight0.koreansrs.session.SyncEngine
+import io.github.alexknight0.koreansrs.session.SyncResult
 import io.github.alexknight0.koreansrs.ui.wordsFailureNote
 import io.github.alexknight0.koreansrs.store.Device
 import io.github.alexknight0.koreansrs.store.OfflineStore
@@ -283,6 +284,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     /** A 401/403 from anywhere: the token is dead. The queue is kept so a fresh token can still send it. */
     private fun authProblem(e: ApiError) {
+        if (e.isRefusedCall) { say(e.message ?: "This token isn't allowed to do that."); return } // the token works; just not for this
         stopAudio()
         pairError = if (e.kind == ErrorKind.FORBIDDEN) "This token isn't allowed to do that." else "This phone's token was revoked or is invalid. Pair it again."
         screen = Screen.PAIR
@@ -331,10 +333,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     }
 
     /** Flush + new batch. [initial] only replaces the card on screen if the user has not started answering. */
-    suspend fun refill(initial: Boolean = false, keepScreen: Boolean = false) {
-        val e = engine ?: return
+    suspend fun refill(initial: Boolean = false, keepScreen: Boolean = false): SyncResult {
+        val e = engine ?: return SyncResult(false)
         rev = rev.copy(loading = rev.card == null)
-        val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return }
+        val r = try { mutex.withLock { e.refill() } } catch (ex: ApiError) { authProblem(ex); return SyncResult(false, ex) }
         online = r.ok || (r.error?.kind != ErrorKind.NETWORK)
         if (r.ok) {
             // A card already on screen stays there (and keeps its sentence and audio); the fresh queue follows it.
@@ -349,6 +351,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             rev = rev.copy(loading = false, offlineEmpty = session.state.queue.isEmpty())
             if (r.error != null && r.error.kind != ErrorKind.NETWORK) say(r.error.message ?: "Sync failed.")
         }
+        return r
     }
 
     /** Manual pull ("Check for more"): one refill per empty queue so a server with nothing for us cannot loop. */
@@ -446,12 +449,18 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
      *  never shows "no cards" for the second a refill takes. The card on screen stays. At most once a minute, so a server
      *  with nothing more is not asked after every answer. */
     private var lastTopUp = 0L
+    private var topUpRunning = false
     private fun topUp(): Boolean {
         val left = session.remaining()
         val now = System.currentTimeMillis()
-        if (left == 0 || left > TOP_UP_AT || now - lastTopUp < 60_000 || device == null || engine == null) return false
-        lastTopUp = now
-        scope.launch { refill(keepScreen = true) } // (flushes first, so it also sends this answer)
+        if (left == 0 || left > TOP_UP_AT || now - lastTopUp < 60_000 || topUpRunning || device == null || engine == null) return false
+        topUpRunning = true
+        scope.launch {
+            // (flushes first, so it also sends this answer.) The minute only starts once a batch was applied or the server answered
+            // with an error: a batch thrown away because of an answer given meanwhile does not use it up, so the next answer tries again.
+            val r = try { refill(keepScreen = true) } finally { topUpRunning = false }
+            if (r.ok || r.error != null) lastTopUp = System.currentTimeMillis()
+        }
         return true
     }
 
@@ -824,11 +833,12 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         // Keep what the old mode had, for when it is chosen again.
         session.state.meta?.let { meta -> prefetched[old] = Batch(meta.now, meta.day, meta.settings, meta.counts, session.state.queue) to System.currentTimeMillis() }
         session.mode = m
-        val cached = prefetched.remove(m)?.takeIf { System.currentTimeMillis() - it.second < PREFETCH_MAX_AGE }?.first
+        val fetched = prefetched.remove(m)?.takeIf { System.currentTimeMillis() - it.second < PREFETCH_MAX_AGE }
+        val cached = fetched?.first
         if (cached != null) {
             // Instant: the batch fetched ahead (minus cards answered since), then the server's fresh one in the background.
             val answered = session.state.history.map { it.card.id }.toSet() + session.state.events.map { it.cardId }
-            session.replaceBatch(cached.copy(cards = cached.cards.filter { it.id !in answered }))
+            session.replaceBatch(cached.copy(cards = cached.cards.filter { it.id !in answered }), now = fetched.second) // (waits count from when it was fetched)
             changed()
             showCurrent()
             scope.launch { refill(keepScreen = true) }
@@ -1199,7 +1209,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 changed()
                 settingsMsg = "Saved."
             } catch (e: ApiError) {
-                if (e.isAuth) authProblem(e) else settingsMsg = failText(e, "Settings need a connection.")
+                if (e.isAuth && !e.isRefusedCall) authProblem(e) else settingsMsg = failText(e, "Settings need a connection.")
             }
         }
     }

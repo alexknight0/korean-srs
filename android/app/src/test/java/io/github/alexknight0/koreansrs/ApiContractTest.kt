@@ -54,6 +54,21 @@ class ApiContractTest {
     }
 
     @Test
+    fun aRejectedEventWithoutAnIdParses() {
+        val r = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.ReviewsResponse>("""{"rejected":[{"id":null,"reason":"bad event"}]}""")
+        assertEquals(null, r.rejected.single().id)
+        assertEquals(emptySet(), r.acknowledged)
+    }
+
+    @Test
+    fun aForbiddenAnswerOutsideSyncIsARefusedCallNotADeadToken() {
+        val body = """{"error":"a device token cannot do this"}"""
+        assertTrue(io.github.alexknight0.koreansrs.net.apiErrorFor(403, body, "/settings").isRefusedCall)
+        assertTrue(!io.github.alexknight0.koreansrs.net.apiErrorFor(403, body, "/sync/batch?limit=30").isRefusedCall)
+        assertTrue(!io.github.alexknight0.koreansrs.net.apiErrorFor(401, body, "/settings").isRefusedCall)
+    }
+
+    @Test
     fun parsesSettingsAndStats() {
         val s = MalmunJson.decodeFromString<SettingsResponse>(resource("settings.json")).settings
         assertEquals(3, s.newPerDay)

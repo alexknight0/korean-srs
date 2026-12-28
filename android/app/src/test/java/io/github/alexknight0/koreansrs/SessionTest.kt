@@ -1,5 +1,6 @@
 package io.github.alexknight0.koreansrs
 
+import io.github.alexknight0.koreansrs.model.Batch
 import io.github.alexknight0.koreansrs.model.Preview
 import io.github.alexknight0.koreansrs.model.Step
 import io.github.alexknight0.koreansrs.session.Session
@@ -220,5 +221,51 @@ class SessionTest {
         assertEquals(listOf("나:listening", "다:listening", "가:listening"), s.state.queue.map { it.id })
         assertTrue(s.state.events.isEmpty())
         assertTrue(s.state.history.isEmpty())
+    }
+
+    @Test
+    fun aBatchLearningCardNotDueYetWaitsForItsTime() {
+        val waiting = spelling("가", isNew = false).copy(state = 1, due = 9_000_000L + 600_000)
+        val ready = spelling("나", isNew = false)
+        val s = Session()
+        // the phone clock (now) is 7 minutes behind the server's (b.now): only the wait counts
+        s.replaceBatch(Batch(now = 9_000_000L, cards = listOf(waiting, ready)), now = 1_000_000L)
+        assertEquals(1_600_000L, s.state.queue[0].localDue)
+        assertNull(s.state.queue[1].localDue)
+        assertEquals("나:spelling", s.nextCard(1_000_000L)!!.id)
+        s.answer(s.nextCard(1_000_000L)!!, 3, 1_000_000L)
+        assertEquals("가:spelling", s.nextCard(1_000_000L)!!.id, "learn-ahead shows it when nothing else is left")
+        assertEquals(1_600_000L, s.nextCard(1_000_000L)!!.localDue)
+        // a learning card already due, and a review card, have no wait
+        s.replaceBatch(Batch(now = 9_000_000L, cards = listOf(waiting.copy(due = 8_999_000L), ready.copy(state = 2, due = 9_500_000L))), now = 1_000_000L)
+        assertTrue(s.state.queue.all { it.localDue == null })
+    }
+
+    @Test
+    fun theRequeueWaitIsTheStepFromNowNotTheTimeBakedIntoTheBatch() {
+        // the batch was built 5 minutes ago: its preview's due is 1 minute after that, but the step is still "in 60 s"
+        val c = spelling("가", now = now, againMs = 60_000).let {
+            it.copy(preview = it.preview!!.copy(again = it.preview!!.again!!.copy(inMs = 60_000)))
+        }
+        val s = Session(SessionState(meta = io.github.alexknight0.koreansrs.model.BatchMeta(now, "d", io.github.alexknight0.koreansrs.model.Settings(), io.github.alexknight0.koreansrs.model.Counts()), queue = listOf(c)))
+        s.answer(c, 1, now + 300_000)
+        assertEquals(now + 360_000, s.state.queue.single().localDue)
+    }
+
+    @Test
+    fun typedTextIsCappedAtWhatTheServerAccepts() {
+        val s = session(spelling("가"))
+        val ev = s.answer(s.nextCard(now)!!, 3, now, typed = "x".repeat(500))
+        assertEquals(200, ev.typed!!.length)
+    }
+
+    @Test
+    fun dropOpRemovesThatOpNotTheFirst() {
+        val s = Session()
+        s.queueWordState("가", "known", at = 1)
+        val first = s.nextOp()!!
+        s.queueWordState("가", "learning", at = 2)
+        s.dropOp(first)
+        assertEquals("learning", s.nextOp()!!.status)
     }
 }

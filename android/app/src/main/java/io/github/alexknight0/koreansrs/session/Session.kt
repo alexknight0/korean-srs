@@ -77,14 +77,16 @@ class Session(
      * time when the server preview says it is learning within 20 minutes. Without a preview an Again retries in a minute.
      */
     fun answer(card: Card, rating: Int, now: Long, typed: String? = null, sentenceId: String? = null, ms: Long? = null): Event {
-        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed, sentenceId = sentenceId, ms = ms)
+        val ev = Event(id = newId(), cardId = card.id, at = now, rating = rating, typed = typed?.take(MAX_TYPED), sentenceId = sentenceId, ms = ms)
         var queue = state.queue.filter { it.id != card.id }
         val p = card.preview?.let { if (rating == 3) it.good else it.again }
         if (p != null) {
-            if ((p.state == 1 || p.state == 3) && p.due - now <= LEARN_AHEAD) {
+            // The wait is the step ("in"), counted from now: p.due was computed when the batch was built (and on the server's clock).
+            val wait = p.inMs ?: (p.due - (state.meta?.now ?: now))
+            if ((p.state == 1 || p.state == 3) && wait <= LEARN_AHEAD) {
                 // The preview of the step after this one is unknown until the server answers, so it is cleared.
                 queue = queue + card.nextSentence().copy(state = p.state, due = p.due, stability = p.stability, isNew = false,
-                    reps = card.reps + 1, preview = null, localDue = p.due)
+                    reps = card.reps + 1, preview = null, localDue = now + wait.coerceAtLeast(0))
             }
         } else if (rating == 1) {
             queue = queue + card.nextSentence().copy(isNew = false, preview = null, localDue = now + 60_000)
@@ -185,11 +187,24 @@ class Session(
     /** The first pending action, or null. */
     fun nextOp(): Op? = state.ops.firstOrNull()
 
-    fun dropOp() { state = state.copy(ops = state.ops.drop(1)) }
+    /** Forgets [op] once it was sent. By identity, not position: a newer tap on the same word may have replaced it while it was in flight. */
+    fun dropOp(op: Op) { state = state.copy(ops = state.ops.filterNot { it === op }) }
+
+    /** Forgets events the server refused with a 400 on their own: they could never be sent, and would block every later one. */
+    fun dropEvents(bad: List<Event>) {
+        val ids = bad.map { it.id }.toSet()
+        state = state.copy(events = state.events.filter { it.id !in ids }, rejected = state.rejected + bad.size)
+    }
 
     /** Replaces the queue with a fresh batch. The caller makes sure nothing is pending, so the server's view is current. */
-    fun replaceBatch(b: Batch) {
-        state = state.copy(meta = BatchMeta(b.now, b.day, b.settings, b.counts), queue = b.cards)
+    fun replaceBatch(b: Batch, now: Long = System.currentTimeMillis()) {
+        // A learning card that is not due yet (the server offers those within 20 minutes) waits for its time. The wait is measured
+        // on the server's clock (due - b.now) and counted from now here, so a phone clock that is off does not matter.
+        val cards = b.cards.map { c ->
+            val due = c.due
+            if ((c.state == 1 || c.state == 3) && due != null && due > b.now) c.copy(localDue = now + (due - b.now)) else c
+        }
+        state = state.copy(meta = BatchMeta(b.now, b.day, b.settings, b.counts), queue = cards)
     }
 
     /**
@@ -228,5 +243,6 @@ class Session(
 
         const val LEARN_AHEAD = 20 * 60_000L // same window as the server's learning cards
         const val MAX_HISTORY = 100
+        const val MAX_TYPED = 200 // the server refuses a longer typed text
     }
 }
