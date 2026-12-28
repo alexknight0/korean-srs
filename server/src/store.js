@@ -4,6 +4,8 @@ import { HttpError } from "./http.js";
 import { replay, preview } from "./fsrs.js";
 import { confusable, hashString, hintFor, seededRng } from "./hints.js";
 import { decide } from "./known.js";
+import { shortGloss } from "./chat.js";
+import { applyFixes, chunkAt, chunksOf, validateFix } from "./split.js";
 import { pick, validateForServe } from "./sentences.js";
 import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
 import { MIN_SHARE, baseOf, groupWords, isVariantKey, senseShares } from "./words.js";
@@ -174,7 +176,7 @@ async function evaluateWords(env, lemmas, settings, statuses) {
   if (!lemmas.length) return [];
   const words = new Map((await bulk(db, "SELECT lemma, state FROM words WHERE lemma IN (SELECT value FROM json_each(?1))", lemmas)).map((w) => [w.lemma, w]));
   const cardsOf = new Map();
-  for (const c of await bulk(db, "SELECT lemma, kind, stability, fsrs_json, first_review_at FROM cards WHERE lemma IN (SELECT value FROM json_each(?1))", lemmas)) {
+  for (const c of await bulk(db, "SELECT lemma, kind, stability, fsrs_json, first_review_at, suspended FROM cards WHERE lemma IN (SELECT value FROM json_each(?1))", lemmas)) {
     (cardsOf.get(c.lemma) ?? cardsOf.set(c.lemma, []).get(c.lemma)).push(c);
   }
   const activate = [], decisions = [];
@@ -182,7 +184,7 @@ async function evaluateWords(env, lemmas, settings, statuses) {
     const w = words.get(lemma);
     if (!w || w.state === "suspended") continue;
     const cs = cardsOf.get(lemma) ?? [];
-    const by = Object.fromEntries(cs.map((c) => [c.kind, { introduced: c.fsrs_json !== null, stability: c.stability }]));
+    const by = Object.fromEntries(cs.filter((c) => !c.suspended).map((c) => [c.kind, { introduced: c.fsrs_json !== null, stability: c.stability }]));
     if (cs.some((c) => c.first_review_at !== null) && w.state === "new") {
       activate.push(q(db, "UPDATE words SET state = 'active', introduced_at = COALESCE(introduced_at, ?2) WHERE lemma = ?1", lemma, Date.now()));
     }
@@ -227,18 +229,29 @@ async function todayState(db, settings, now) {
 
 /** segs + per-word gloss/hanja/state for a listening prompt; nothing for sentences without `words`. State
  *  comes from the vocab cache at serve time, it is never stored with the sentence. */
-export function wordsPrompt(raw, vocab) {
+export function wordsPrompt(raw, vocab, fixes = null, ko = null) {
   if (!raw) return {};
   let w;
   try { w = JSON.parse(raw); } catch { return {}; }
   if (!w || !Array.isArray(w.segs)) return {};
+  const segs = fixes && ko ? applyFixes(ko, w.segs, fixes.segs) : w.segs; // split fixes (POST /split-fixes) are applied at serve time
   const words = {};
-  for (const lemma of new Set(w.segs.map((g) => g[2]))) {
-    const g = w.glosses?.[lemma] ?? {};
+  for (const lemma of new Set(segs.map((g) => g[2]))) {
+    const g = w.glosses?.[lemma] ?? fixes?.glosses[lemma] ?? {};
     const base = g.base ?? (isVariantKey(lemma) ? baseOf(lemma) : null); // a variant's key: clients show the base word with the gloss
     words[lemma] = { en: g.en ?? "", hanja: g.hanja ?? [], ...(base ? { base } : {}), ...(g.meanings?.length ? { meanings: g.meanings } : {}), state: stateOf(vocab.get(lemma)) };
   }
-  return { segs: w.segs, words };
+  return { segs, words };
+}
+
+/** The split fixes as wordsPrompt takes them: { segs: Map(chunk core -> relative segs), glosses: { lemma: {en, hanja?} } }.
+ *  One read of a small table (expected to stay under a few hundred rows; if it grows, hold it in a syncedCopy). */
+export async function loadFixes(db) {
+  const out = { segs: new Map(), glosses: {} };
+  for (const r of await rowsOf(q(db, "SELECT chunk, segs, glosses FROM split_fixes ORDER BY created_at"))) {
+    try { out.segs.set(r.chunk, JSON.parse(r.segs)); Object.assign(out.glosses, JSON.parse(r.glosses)); } catch { /* a damaged row is ignored */ }
+  }
+  return out;
 }
 
 /** Everything the study queue is built from (one read of the cards, sentences and today's reviews). */
@@ -382,6 +395,7 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     altsFor.set(c.id, ordered.slice(0, MAX_ALTS).map((x) => x.id));
   }
   const texts = new Map();
+  const fixes = await loadFixes(db);
   const needed = new Set([...pickedFor.values(), ...[...altsFor.values()].flat()]);
   if (needed.size) {
     const rs = await rowsOf(q(db, "SELECT id, ko, en, words, sense FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify([...needed])));
@@ -400,7 +414,7 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
     } else {
       const full = texts.get(pickedFor.get(c.id));
       if (!full) continue;
-      const sentence = (t, withWords) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...(t.sense ? { sense: t.sense } : {}), ...(withWords ? wordsPrompt(t.words, vocab) : {}) });
+      const sentence = (t, withWords) => ({ sentenceId: t.id, audioUrl: `/audio/${encodeURIComponent(t.id)}`, ko: t.ko, en: t.en, lemma: c.lemma, word: c.english, origin: c.origin, ...(t.sense ? { sense: t.sense } : {}), ...(withWords ? wordsPrompt(t.words, vocab, fixes, t.ko) : {}) });
       // The alts come without segs/words (they made the batch 3x slower); clients fetch those with POST /sentences/words.
       const alts = (altsFor.get(c.id) ?? []).map((id) => texts.get(id)).filter(Boolean).map((t) => sentence(t, false));
       out.push({ ...base, prompt: { ...sentence(full, true), alts } });
@@ -419,12 +433,13 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
 /** `{ [sentenceId]: { segs, words } }` for the given sentences (word data as in a batch prompt; sentences with none are left out). */
 export async function sentenceWords(env, ids) {
   await refreshCache(env);
-  const [vocab, rs] = await Promise.all([
+  const [vocab, rs, fixes] = await Promise.all([
     loadVocab(env.DB),
-    rowsOf(q(env.DB, "SELECT id, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify(ids))),
+    rowsOf(q(env.DB, "SELECT id, ko, words FROM sentences WHERE id IN (SELECT value FROM json_each(?1))", JSON.stringify(ids))),
+    loadFixes(env.DB),
   ]);
   const out = {};
-  for (const r of rs) { const w = wordsPrompt(r.words, vocab); if (w.segs) out[r.id] = w; }
+  for (const r of rs) { const w = wordsPrompt(r.words, vocab, fixes, r.ko); if (w.segs) out[r.id] = w; }
   return out;
 }
 
@@ -468,6 +483,67 @@ export async function unsuspendWord(env, lemma) {
   await enqueueStatus(env, lemma, "learning", "unsuspend", { force: true });
   try { await flushOutbox(env); } catch (err) { console.error("outbox flush failed", err); }
   return { lemma, state: started ? "active" : "new", status: "learning", was: w.state };
+}
+
+/** Switch the spelling card of a word off (practised elsewhere: only listening is studied here) or on again. Idempotent; the
+ *  vocab API is not involved. */
+export async function setSpellingOff(env, lemma, off) {
+  const db = env.DB;
+  await wordOr404(db, lemma);
+  const r = await q(db, "UPDATE cards SET suspended = ?2 WHERE id = ?1", cardId(lemma, "spelling"), off ? 1 : 0).run();
+  if (!r.meta.changes) throw new HttpError(404, "no such card");
+  return { lemma, spelling_off: off };
+}
+
+// ---------- split fixes ----------
+
+const GLOSS_JOIN = " + ";
+
+/** POST /split-fixes: stores (segs = [[a, b, lemma], ...], offsets into the sentence's ko) or removes (segs null or empty) the
+ *  corrected split of one chunk of a sentence. A removal names the chunk with `at` ([a, b] inside it) or `chunk` (its text);
+ *  with neither, every fix whose chunk occurs in the sentence is removed. Returns { chunk, chunks, sentences: { [id]: { segs, words } } }
+ *  for the given sentence (other sentences containing the chunk are refreshed by clients with POST /sentences/words). */
+export async function saveSplitFix(env, { sentenceId, segs, at = null, chunk = null }) {
+  const db = env.DB;
+  if (typeof sentenceId !== "string" || !sentenceId || sentenceId.length > 100) throw new HttpError(400, "sentenceId must be a sentence id");
+  const sentence = await q(db, "SELECT ko, words FROM sentences WHERE id = ?1", sentenceId).first();
+  if (!sentence) throw new HttpError(404, "no such sentence");
+  const ko = sentence.ko;
+  let cores;
+  if (segs === null || (Array.isArray(segs) && !segs.length)) {
+    if (at !== null) {
+      const c = Array.isArray(at) && at.length === 2 ? chunkAt(ko, at[0], at[1]) : null;
+      if (!c) throw new HttpError(400, "at must be [start, end] inside one chunk of the sentence");
+      cores = [c.core];
+    } else if (chunk !== null) {
+      if (typeof chunk !== "string" || !chunk || chunk.length > 200) throw new HttpError(400, "chunk must be a string");
+      cores = [chunk];
+    } else cores = [...new Set(chunksOf(ko).map((c) => c.core))];
+    for (let i = 0; i < cores.length; i += 50) await q(db, "DELETE FROM split_fixes WHERE chunk IN (SELECT value FROM json_each(?1))", JSON.stringify(cores.slice(i, i + 50))).run();
+  } else {
+    const v = validateFix(ko, segs);
+    cores = [v.core];
+    // glosses: the sentence's own for a lemma it has, else (a merged word such as 발밑) one short Gemini gloss, else the glosses of the replaced parts joined
+    let own = {};
+    try { own = JSON.parse(sentence.words ?? "{}")?.glosses ?? {}; } catch { /* no word data */ }
+    let raw = [];
+    try { raw = JSON.parse(sentence.words ?? "{}")?.segs ?? []; } catch { /* no word data */ }
+    const replaced = raw.filter((g) => g[1] > v.start && g[0] < v.end);
+    const kept = new Set(v.rel.map((g) => g[2])); // (parts that stay as they are in the fix, such as the particle, are not part of the new word's gloss)
+    const parts = [...new Set(replaced.filter((g) => !kept.has(g[2])).map((g) => own[g[2]]?.en).filter(Boolean))];
+    const glosses = {};
+    for (const lemma of new Set(v.rel.map((g) => g[2]))) {
+      if (own[lemma]) { glosses[lemma] = { en: own[lemma].en ?? "", hanja: own[lemma].hanja ?? [] }; continue; }
+      const en = (await shortGloss(env, ko, lemma).catch(() => null)) ?? parts.join(GLOSS_JOIN);
+      glosses[lemma] = { en, hanja: [] };
+    }
+    await q(db, `INSERT INTO split_fixes (chunk, segs, glosses, created_at) VALUES (?1, ?2, ?3, ?4)
+      ON CONFLICT (chunk) DO UPDATE SET segs = excluded.segs, glosses = excluded.glosses`, v.core, JSON.stringify(v.rel), JSON.stringify(glosses), Date.now()).run();
+  }
+  await refreshCache(env);
+  const [vocab, fixes] = await Promise.all([loadVocab(db), loadFixes(db)]);
+  const words = wordsPrompt(sentence.words, vocab, fixes, ko);
+  return { chunk: cores.length === 1 ? cores[0] : null, chunks: cores, sentences: { [sentenceId]: words.segs ? words : { segs: [], words: {} } } };
 }
 
 /** Move a word to the front of the new-card queue: a priority above every other word's. */

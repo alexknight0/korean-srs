@@ -6,6 +6,7 @@ import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
 import { senseShares } from "../src/words.js";
 import { stateOf } from "../src/vocab.js";
+import { chunkAt, validateFix, applyFixes } from "../src/split.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
@@ -581,4 +582,113 @@ test("d1ResetAt: the next 00:00 UTC", () => {
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 26, 5, 30)), Date.UTC(2026, 11, 27));
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 31, 23, 59, 59)), Date.UTC(2027, 0, 1));
   assert.equal(d1ResetAt(Date.UTC(2026, 11, 27)), Date.UTC(2026, 11, 28));
+});
+
+// ---------- spelling off (cards.suspended) and split fixes ----------
+
+test("buildQueue: a spelling card switched off is skipped, listening opens first and nothing is buried", () => {
+  const now = Date.UTC(2026, 0, 5, 6, 0, 0);
+  const mk = (lemma, kind, o = {}) => ({ id: `${lemma}:${kind}`, lemma, kind, state: 0, due: null, first_review_at: null, word_state: "new", order: 0, suspended: 0, ...o });
+  const base = { now, settings: S, reviewedToday: new Map(), introducedToday: 0, hasSentence: () => true };
+  const fresh = [mk("n", "spelling", { suspended: 1 }), mk("n", "listening")];
+  assert.deepEqual(buildQueue({ ...base, cards: fresh }).fresh.map((c) => c.id), ["n:listening"], "listening of a new word is served although spelling is new");
+  // without the flag a new word starts with spelling only
+  assert.deepEqual(buildQueue({ ...base, cards: fresh.map((c) => ({ ...c, suspended: 0 })) }).fresh.map((c) => c.id), ["n:spelling"]);
+  // a due spelling card that is off is not served either; the sibling is not buried by its review today
+  const due = [mk("a", "spelling", { state: 2, due: now - 1000, suspended: 1 }), mk("a", "listening", { state: 2, due: now - 1000 })];
+  assert.deepEqual(buildQueue({ ...base, cards: due, reviewedToday: new Map([["a", new Set(["spelling"])]]) }).review.map((c) => c.id), ["a:listening"]);
+  // the order key `started` ignores the card that is off
+  const mixed = [mk("x", "spelling", { suspended: 1, state: 2, due: now + 9e9 }), mk("x", "listening", { order: 1 }), mk("y", "spelling", { order: 0 }), mk("y", "listening", { order: 0 })];
+  assert.deepEqual(buildQueue({ ...base, cards: mixed }).fresh.map((c) => c.id), ["y:spelling", "x:listening"]);
+});
+
+test("decide: the remaining card decides alone when one kind is left out", () => {
+  const one = (stability) => ({ listening: { introduced: true, stability } });
+  assert.equal(decide(one(25), "learning", S), "known");
+  assert.equal(decide(one(10), "learning", S), null);
+  assert.equal(decide(one(10), "unknown", S), "learning");
+  assert.equal(decide(one(5), "known", S), "learning");
+  assert.equal(decide(one(17), "known", S), null);
+  assert.equal(decide({ listening: { introduced: false, stability: 0 } }, "unknown", S), null);
+});
+
+test("groupWords: spelling off shows on the row, the card is not part of the word's cards", () => {
+  const g = gw({
+    learning: new Set(["off", "std"]),
+    words: [wd("off"), wd("std", { state: "active" })],
+    cards: [{ lemma: "off", kind: "spelling", state: 0, due: T0, reps: 0, lapses: 0, suspended: 1 }, { lemma: "off", kind: "listening", state: 0, due: T0, reps: 0, lapses: 0, suspended: 0 }]
+      .concat([{ lemma: "std", kind: "spelling", state: 2, due: T0 + 1, reps: 3, lapses: 0, suspended: 1 }, { lemma: "std", kind: "listening", state: 3, due: T0 + DAY, reps: 3, lapses: 0, suspended: 0 }]),
+    sentences: new Map([["off", sn(5)], ["std", sn(5)]]),
+  });
+  const off = g.next.find((r) => r.lemma === "off");
+  assert.deepEqual([off.spelling_off, off.cards.map((c) => [c.kind, c.suspended])], [true, [["spelling", true], ["listening", false]]]);
+  const std = g.studying.find((r) => r.lemma === "std");
+  assert.equal(std.spelling_off, true);
+  assert.equal(std.segment, "learning");
+  assert.equal(gw({ learning: new Set(["a"]), words: [wd("a")], cards: cd("a", 0, 0), sentences: new Map([["a", sn(5)]]) }).next[0].spelling_off, false);
+  // listening-only word counts one card ahead of the next word
+  const q = gw({ learning: new Set(["off", "b"]), words: [wd("off", { priority: 5 }), wd("b")], newLeft: 1,
+    cards: [{ lemma: "off", kind: "spelling", state: 0, due: T0, reps: 0, lapses: 0, suspended: 1 }, { lemma: "off", kind: "listening", state: 0, due: T0, reps: 0, lapses: 0 }, ...cd("b", 0, 0)],
+    sentences: new Map([["off", sn(5)], ["b", sn(5)]]) });
+  assert.equal(q.next.find((r) => r.lemma === "b").eta_days, 1, "b is behind one card of off and the limit is 1");
+});
+
+test("chunkAt: the space-delimited chunk around a range, edge punctuation stripped", () => {
+  const ko = "그는 발밑에 있는 돌을 봤다.";
+  assert.deepEqual(chunkAt(ko, 3, 5), { start: 3, end: 6, core: "발밑에" });
+  assert.deepEqual(chunkAt(ko, 13, 15), { start: 13, end: 15, core: "봤다" }, "trailing period stripped");
+  assert.equal(chunkAt(ko, 1, 4), null, "a range across a space is not inside one chunk");
+  assert.deepEqual(chunkAt('"어서!" 가', 1, 3), { start: 1, end: 3, core: "어서" });
+  assert.equal(chunkAt("a ... b", 2, 5), null, "only punctuation");
+  assert.equal(chunkAt(ko, 5, 3), null);
+});
+
+test("validateFix: sorted, non-overlapping, inside one chunk, at most 20, plain lemmas", () => {
+  const ko = "그는 발밑에 있다";
+  assert.deepEqual(validateFix(ko, [[3, 5, "발밑"], [5, 6, "에"]]), { start: 3, end: 6, core: "발밑에", rel: [[0, 2, "발밑"], [2, 3, "에"]] });
+  const bad = (segs, re) => assert.throws(() => validateFix(ko, segs), (e) => e.status === 400 && re.test(e.message), JSON.stringify(segs));
+  bad([], /non-empty/);
+  bad("x", /non-empty/);
+  bad([[3, 5]], /entries/);
+  bad([[3, 5, "발밑"], [4, 6, "에"]], /sorted/);
+  bad([[5, 6, "에"], [3, 5, "발밑"]], /sorted/);
+  bad([[3, 99, "발밑"]], /inside the sentence/);
+  bad([[1, 4, "는발"]], /one space/);
+  bad([[3, 5, "발 밑"]], /lemma/);
+  bad([[3, 5, ""]], /lemma/);
+  bad([[3, 5, "가".repeat(41)]], /lemma/);
+  bad(Array.from({ length: 21 }, () => [3, 4, "발"]), /at most 20/);
+});
+
+test("applyFixes: merge, split, punctuation edge, repeated chunk, a fix that does not fit, a sentence without the chunk", () => {
+  const ko = "그는 발밑에 있다";
+  const merge = new Map([["발밑에", [[0, 2, "발밑"], [2, 3, "에"]]]]);
+  assert.deepEqual(applyFixes(ko, [[0, 2, "그"], [3, 4, "발"], [4, 5, "밑"], [5, 6, "에"], [7, 9, "있다"]], merge), [[0, 2, "그"], [3, 5, "발밑"], [5, 6, "에"], [7, 9, "있다"]]);
+  // the same chunk elsewhere in another sentence, with punctuation next to it
+  assert.deepEqual(applyFixes("발밑에, 돌이 있다.", [[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"]], merge), [[0, 2, "발밑"], [2, 3, "에"]]);
+  // twice in one sentence: both places
+  assert.deepEqual(applyFixes("발밑에 발밑에", [[0, 3, "x"], [4, 7, "x"]], merge), [[0, 2, "발밑"], [2, 3, "에"], [4, 6, "발밑"], [6, 7, "에"]]);
+  // split: one seg becomes two
+  assert.deepEqual(applyFixes("발밑에 있다", [[0, 3, "발밑"], [4, 6, "있다"]], new Map([["발밑에", [[0, 1, "발"], [1, 3, "밑에"]]]])), [[0, 1, "발"], [1, 3, "밑에"], [4, 6, "있다"]]);
+  // a fix longer than the chunk is ignored, as is one with overlapping parts
+  const segs = [[0, 3, "발밑"]];
+  assert.equal(applyFixes("발밑에", segs, new Map([["발밑에", [[0, 9, "발밑"]]]])), segs);
+  assert.equal(applyFixes("발밑에", segs, new Map([["발밑에", [[0, 2, "a"], [1, 3, "b"]]]])), segs);
+  // a sentence without the chunk is untouched (same array); so is one with no fixes
+  assert.equal(applyFixes("돌이 있다", [[0, 2, "돌"]], merge).length, 1);
+  assert.equal(applyFixes("돌이 있다", segs, merge), segs);
+  assert.equal(applyFixes("발밑에", segs, new Map()), segs);
+  // a chunk is only matched whole: 발밑에서 is another chunk
+  assert.equal(applyFixes("발밑에서", segs, merge), segs);
+});
+
+test("wordsPrompt applies split fixes and takes the gloss of a fixed lemma from the fix", () => {
+  const raw = JSON.stringify({ segs: [[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"]], glosses: { 발: { en: "foot" }, 밑: { en: "underneath" }, 에: { en: "at" } } });
+  const fixes = { segs: new Map([["발밑에", [[0, 2, "발밑"], [2, 3, "에"]]]]), glosses: { 발밑: { en: "underfoot", hanja: [] } } };
+  const p = wordsPrompt(raw, new Map([["발밑", { status: "known", via: "explicit" }]]), fixes, "발밑에");
+  assert.deepEqual(p.segs, [[0, 2, "발밑"], [2, 3, "에"]]);
+  assert.deepEqual([p.words["발밑"].en, p.words["발밑"].state, p.words["에"].en], ["underfoot", "known", "at"]);
+  assert.equal(wordsPrompt(raw, new Map(), fixes, "발밑에").words["발밑"].state, "unknown", "state comes from the vocab data at serve time");
+  assert.deepEqual(wordsPrompt(raw, new Map()).segs, [[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"]], "no fixes: unchanged");
+  assert.deepEqual(wordsPrompt(null, new Map(), fixes, "x"), {});
 });

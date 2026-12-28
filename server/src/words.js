@@ -55,16 +55,19 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
   const cardsBy = new Map();
   for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
   const sentOf = (lemma) => sentences.get(lemma) ?? NO_SENTENCES;
-  const introduced = (lemma) => (cardsBy.get(lemma) ?? []).some((c) => c.state !== 0);
+  // A card switched off (cards.suspended, "spelling off") is not part of the word's cards for the queue, the groups and the due time.
+  const activeOf = (lemma) => (cardsBy.get(lemma) ?? []).filter((c) => !c.suspended);
+  const introduced = (lemma) => activeOf(lemma).some((c) => c.state !== 0);
+  const spellingOff = (lemma) => (cardsBy.get(lemma) ?? []).some((c) => c.kind === "spelling" && c.suspended);
 
   // Queue order of the words still to start (same order as the study queue: priority, creation time, lemma).
-  const waitingToStart = words.filter((w) => w.state !== "suspended" && (cardsBy.get(w.lemma) ?? []).length && !introduced(w.lemma))
+  const waitingToStart = words.filter((w) => w.state !== "suspended" && activeOf(w.lemma).length && !introduced(w.lemma))
     .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at || (a.lemma < b.lemma ? -1 : 1));
   // Cards of words already half started are served before any new word.
   let cardsAhead = 0;
   for (const w of words) {
     if (w.state === "suspended" || !introduced(w.lemma)) continue;
-    cardsAhead += (cardsBy.get(w.lemma) ?? []).filter((c) => c.state === 0).length;
+    cardsAhead += activeOf(w.lemma).filter((c) => c.state === 0).length;
   }
   const place = new Map();
   waitingToStart.forEach((w, i) => {
@@ -74,7 +77,8 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
       queue_position: i + 1, eta_days,
       eta_day: eta_days === null ? null : dayKey(now + eta_days * DAY, settings),
     });
-    cardsAhead += sentOf(w.lemma).servable > 0 ? 2 : 1; // spelling now, listening opens after (needs a sentence)
+    // spelling now, listening opens after (needs a sentence); with spelling off only the listening card counts
+    cardsAhead += spellingOff(w.lemma) ? (sentOf(w.lemma).servable > 0 ? 1 : 0) : sentOf(w.lemma).servable > 0 ? 2 : 1;
   });
 
   const listed = new Set(learning);
@@ -84,7 +88,7 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
   for (const lemma of listed) {
     const w = wordBy.get(lemma);
     const cs = (cardsBy.get(lemma) ?? []).map((c) => ({
-      kind: c.kind, state: c.state, due: c.state === 0 ? null : c.due, reps: c.reps, lapses: c.lapses,
+      kind: c.kind, state: c.state, due: c.state === 0 ? null : c.due, reps: c.reps, lapses: c.lapses, suspended: !!c.suspended,
     })).sort((a, b) => (a.kind < b.kind ? 1 : -1)); // spelling first
     const s = sentOf(lemma);
     const anyRows = s.with_audio + s.without_audio + s.bad > 0;
@@ -92,7 +96,7 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
       lemma, base: w?.base ?? (isVariantKey(lemma) ? baseOf(lemma) : null), sense_gloss: w?.sense_gloss ?? null,
       english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
       state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
-      cards: cs, sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
+      cards: cs, spelling_off: spellingOff(lemma), sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
       queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),
       senses: senseStats(w, perSense.get(lemma)),
     };
@@ -108,14 +112,14 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
     } else if (s.servable < FEW_SENTENCES) { group = "problems"; row.issue = "few_sentences"; }
     else group = "next";
     // Segment (what the Words page shows): a word not started yet that the running run is working on is "creating".
-    if (group === "studying") row.segment = cs.some((c) => c.state === 1 || c.state === 3) ? "learning" : "review";
+    if (group === "studying") row.segment = cs.some((c) => !c.suspended && (c.state === 1 || c.state === 3)) ? "learning" : "review";
     else if (group === "problems") row.segment = row.issue === "suspended" ? "suspended" : "problems";
     else row.segment = group;
     if (running && row.segment !== "suspended" && w?.state !== "suspended" && group !== "studying" && row.gen && CREATING_STAGES.includes(row.gen.stage)) row.segment = "creating";
     out[group].push(row);
   }
 
-  const dueOf = (r) => Math.min(...r.cards.filter((c) => c.state !== 0).map((c) => c.due));
+  const dueOf = (r) => Math.min(...r.cards.filter((c) => c.state !== 0 && !c.suspended).map((c) => c.due));
   const byLemma = (a, b) => (a.lemma < b.lemma ? -1 : a.lemma > b.lemma ? 1 : 0);
   const byPos = (a, b) => (a.queue_position ?? Infinity) - (b.queue_position ?? Infinity) || byLemma(a, b);
   out.studying.sort((a, b) => dueOf(a) - dueOf(b) || byLemma(a, b));

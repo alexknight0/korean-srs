@@ -1649,6 +1649,106 @@ async function main() {
 
   }
 
+  // ---------- spelling off and split fixes (migration 0011) ----------
+  // Fresh instance SP (own D1, own fake vocab API).
+  {
+    const SP = await startInstance("SP", "on");
+    const e = encodeURIComponent;
+    SP.vocab.set("바람", "learning"); SP.vocab.set("구름", "learning"); SP.vocab.set("바다", "learning"); SP.vocab.set("밑", "known");
+    await SP.call("POST", "/admin/vocab-refresh");
+    await SP.call("PUT", "/settings", { body: { new_per_day: 10 } });
+    await SP.call("POST", "/admin/words", { body: { words: [{ lemma: "바람", english: "wind", deck: "t" }, { lemma: "구름", english: "cloud", deck: "t" }, { lemma: "바다", english: "sea", deck: "t" }] } });
+    const wd = (rest) => ({ segs: [[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"], ...rest.segs], glosses: { 발: { en: "foot" }, 밑: { en: "underneath" }, 에: { en: "at" }, ...rest.glosses } });
+    await SP.call("POST", "/admin/sentences", { body: { sentences: [
+      { id: "p1", lemma: "바람", ko: "발밑에 바람이 분다", en: "wind under the feet", lemmas: ["바람"], voice: "Leda", words: wd({ segs: [[4, 7, "바람"]], glosses: { 바람: { en: "wind" } } }) },
+      { id: "p2", lemma: "구름", ko: "\"발밑에\", 구름이 있다.", en: "a cloud under the feet", lemmas: ["구름"], voice: "Leda", words: { segs: [[1, 2, "발"], [2, 3, "밑"], [3, 4, "에"], [7, 10, "구름"]], glosses: { 발: { en: "foot" }, 밑: { en: "underneath" }, 에: { en: "at" }, 구름: { en: "cloud" } } } },
+      { id: "p3", lemma: "바다", ko: "발밑에 바다가 있다", en: "no word data", lemmas: ["바다"], voice: "Leda" },
+    ] } });
+    for (const id of ["p1", "p2", "p3"]) await SP.call("PUT", `/admin/audio/${id}`, { raw: mp3, headers: { "Content-Type": "audio/mpeg" } });
+    const spDev = (await SP.call("POST", "/devices", { body: { label: "sp" } })).data;
+    const ids = async (path = "/sync/batch?limit=100", o = {}) => (await SP.call("GET", path, o)).data.cards.map((c) => c.id);
+    const spelling = (lemma, off, o = {}) => SP.call("POST", `/words/${e(lemma)}/spelling`, { body: { off }, ...o });
+
+    let b = await ids();
+    check("spelling off: before, both new words start with their spelling card and no listening card", b.includes("바람:spelling") && b.includes("구름:spelling") && !b.includes("바람:listening"), JSON.stringify(b));
+    r = await spelling("바람", true);
+    check("spelling off: the route answers {lemma, spelling_off}", r.status === 200 && r.data.lemma === "바람" && r.data.spelling_off === true, JSON.stringify(r.data));
+    r = await spelling("바람", true);
+    check("spelling off: switching off twice is fine (idempotent)", r.status === 200 && r.data.spelling_off === true);
+    b = await ids();
+    check("spelling off: the batch no longer has the spelling card, the new listening card is served, the other word is unchanged",
+      !b.includes("바람:spelling") && b.includes("바람:listening") && b.includes("구름:spelling") && !b.includes("구름:listening"), JSON.stringify(b));
+    const lc = (await SP.call("GET", "/sync/batch?limit=100")).data.cards.find((c) => c.id === "바람:listening");
+    check("spelling off: the listening card carries its sentence", lc.prompt.sentenceId === "p1" && lc.prompt.segs.length === 4, JSON.stringify(lc.prompt));
+    check("spelling off: kind=spelling serves nothing for that word, kind=listening serves its listening card",
+      !(await ids("/sync/batch?kind=spelling&limit=100")).includes("바람:spelling") && (await ids("/sync/batch?kind=listening&limit=100")).includes("바람:listening"));
+    const allRows = async () => { const d = (await SP.call("GET", "/words")).data; return [...d.studying, ...d.next, ...d.waiting, ...d.problems]; };
+    const row = (await allRows()).find((x) => x.lemma === "바람");
+    check("spelling off: GET /words shows spelling_off and a suspended flag on each card", row?.spelling_off === true
+      && row.cards.find((c) => c.kind === "spelling").suspended === true && row.cards.find((c) => c.kind === "listening").suspended === false, JSON.stringify(row));
+    check("spelling off: another word has spelling_off false", (await allRows()).find((x) => x.lemma === "구름")?.spelling_off === false);
+    const st = (await SP.call("GET", "/stats")).data;
+    check("spelling off: stats count the card as suspended, not new", st.card_counts.spelling.suspended === 1 && st.card_counts.spelling.new === 2, JSON.stringify(st.card_counts));
+    const ov = (await SP.call("GET", "/overview")).data;
+    check("spelling off: overview's new count follows the batch (listening only studies the word's listening card)", ov.modes.all.new === (await ids()).length && ov.modes.spelling.new === 2, JSON.stringify(ov.modes));
+    // answering the listening card alone introduces the word; the vocab API hears 'learning' only (it already says so)
+    r = await SP.call("POST", "/sync/reviews", { body: { events: [rev("바람:listening", Date.now() - 5 * MIN, 3, { sentenceId: "p1" })] } });
+    check("spelling off: the listening card can be answered; the spelling card is still new and off", r.status === 200 && r.data.applied.length === 1
+      && !(await ids()).includes("바람:spelling"));
+    r = await spelling("바람", false);
+    check("spelling off: undoing the off restores the card", r.status === 200 && r.data.spelling_off === false
+      && (await ids("/sync/batch?kind=spelling&limit=100")).includes("바람:spelling") && !(await allRows()).find((x) => x.lemma === "바람").spelling_off, JSON.stringify(r.data));
+    check("spelling off: a missing word is 404, a body without a boolean is 400",
+      (await spelling("없는말", true)).status === 404 && (await SP.call("POST", `/words/${e("바람")}/spelling`, { body: { off: "yes" } })).status === 400
+      && (await SP.call("POST", `/words/${e("바람")}/spelling`, { body: {} })).status === 400);
+    check("spelling off: a device token may use it, no token is 401", (await spelling("구름", true, { token: spDev.token })).status === 200 && (await spelling("구름", false, { token: null })).status === 401);
+    check("spelling off: no write reached the vocab API", !SP.vocab.calls.some((c) => c.method === "PUT" && decodeURIComponent(c.path).includes("바람")));
+
+    // ---- split fixes ----
+    const seg = async (id) => (await SP.call("POST", "/sentences/words", { body: { ids: [id] } })).data.sentences[id];
+    const batchPrompt = async (lemma) => (await SP.call("GET", "/sync/batch?limit=100")).data.cards.find((c) => c.id === `${lemma}:listening`)?.prompt;
+    // p1: 발밑에 = 발 + 밑 + 에; merge 발+밑 -> 발밑
+    gem.calls.length = 0;
+    r = await SP.call("POST", "/split-fixes", { token: spDev.token, body: { sentenceId: "p1", segs: [[0, 2, "발밑"], [2, 3, "에"]] } });
+    check("split fix: saved with a device token; the response has the chunk and the fixed segs/words of that sentence", r.status === 200 && r.data.chunk === "발밑에"
+      && JSON.stringify(r.data.sentences.p1.segs) === JSON.stringify([[0, 2, "발밑"], [2, 3, "에"], [4, 7, "바람"]]) && r.data.sentences.p1.words["발밑"] && !r.data.sentences.p1.words["발"], JSON.stringify(r.data));
+    check("split fix: the merged word got one gloss from Gemini (the Worker's key, one call)", r.data.sentences.p1.words["발밑"].en === "Hello there." && gem.calls.length === 1 && gem.calls[0].key === "fake-gemini-key"
+      && gem.calls[0].body.contents[0].parts[0].text.includes("발밑"), JSON.stringify([r.data.sentences.p1.words["발밑"], gem.calls.length]));
+    check("split fix: a lemma the sentence already has keeps its own gloss", r.data.sentences.p1.words["에"].en === "at");
+    check("split fix: the merged word's state comes from the vocab data (unknown now)", r.data.sentences.p1.words["발밑"].state === "unknown");
+    // the same chunk in p2 ("발밑에", with quotes and a comma around it): fixed too, in /sentences/words and in the batch
+    const p2 = await seg("p2");
+    check("split fix: another sentence with the chunk (punctuation around it) is fixed in POST /sentences/words", JSON.stringify(p2.segs) === JSON.stringify([[1, 3, "발밑"], [3, 4, "에"], [7, 10, "구름"]]) && p2.words["발밑"].en === "Hello there.", JSON.stringify(p2));
+    const bp = await batchPrompt("구름");
+    check("split fix: GET /sync/batch serves the fixed split for the sentence that has the chunk", bp?.sentenceId === "p2" && JSON.stringify(bp.segs) === JSON.stringify(p2.segs), JSON.stringify(bp));
+    check("split fix: a sentence without word data is left alone (nothing returned for it)", (await seg("p3")) === undefined);
+    SP.vocab.set("발밑", "known"); await SP.call("POST", "/admin/vocab-refresh");
+    check("split fix: once the merged word is known it shows as known (state at serve time)", (await seg("p1")).words["발밑"].state === "known");
+    // saving again replaces the fix; a second save of the same lemma does not ask Gemini more than once per new lemma
+    r = await SP.call("POST", "/split-fixes", { body: { sentenceId: "p2", segs: [[1, 2, "발"], [2, 4, "밑에"]] } });
+    check("split fix: saving another split of the chunk replaces the first, for every sentence", r.status === 200 && JSON.stringify((await seg("p1")).segs) === JSON.stringify([[0, 1, "발"], [1, 3, "밑에"], [4, 7, "바람"]]), JSON.stringify(await seg("p1")));
+    // reset
+    r = await SP.call("POST", "/split-fixes", { body: { sentenceId: "p1", segs: null, at: [0, 1] } });
+    check("split fix: segs null resets the chunk to Kiwi's split in every sentence", r.status === 200 && r.data.chunk === "발밑에"
+      && JSON.stringify(r.data.sentences.p1.segs) === JSON.stringify([[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"], [4, 7, "바람"]])
+      && JSON.stringify((await seg("p2")).segs) === JSON.stringify([[1, 2, "발"], [2, 3, "밑"], [3, 4, "에"], [7, 10, "구름"]]), JSON.stringify(r.data));
+    // gloss fallback: Gemini failing is not an error; the glosses of the replaced parts are joined
+    gem.mode = "throttle-all";
+    r = await SP.call("POST", "/split-fixes", { body: { sentenceId: "p1", segs: [[0, 2, "발밑"], [2, 3, "에"]] } });
+    gem.mode = "ok";
+    check("split fix: when Gemini fails the gloss is the replaced parts joined with ' + '", r.status === 200 && r.data.sentences.p1.words["발밑"].en === "foot + underneath", JSON.stringify(r.data));
+    r = await SP.call("POST", "/split-fixes", { body: { sentenceId: "p1", segs: null } });
+    check("split fix: segs null with no chunk named resets every fix in that sentence", r.status === 200 && r.data.chunks.includes("발밑에") && r.data.chunk === null, JSON.stringify(r.data));
+    check("split fix: after the reset the stored fix is gone", JSON.stringify((await seg("p2")).segs) === JSON.stringify([[1, 2, "발"], [2, 3, "밑"], [3, 4, "에"], [7, 10, "구름"]]));
+    const badFix = async (body) => (await SP.call("POST", "/split-fixes", { body })).status;
+    check("split fix: bad bodies are 400, an unknown sentence is 404, a device token is allowed, no token is 401",
+      (await badFix({ sentenceId: "p1", segs: [[0, 3, "발 밑"]] })) === 400 && (await badFix({ sentenceId: "p1", segs: "x" })) === 400
+      && (await badFix({ sentenceId: "p1", segs: [[1, 6, "밑에바람"]] })) === 400 && (await badFix({ sentenceId: "p1", segs: [[2, 3, "에"], [0, 1, "발"]] })) === 400
+      && (await badFix({ sentenceId: 5, segs: null })) === 400 && (await badFix({ sentenceId: "nope", segs: [[0, 1, "x"]] })) === 404
+      && (await SP.call("POST", "/split-fixes", { token: null, body: { sentenceId: "p1", segs: null } })).status === 401);
+    check("split fix: a device token still cannot reach other admin routes", (await SP.call("POST", "/admin/words", { token: spDev.token, body: { words: [] } })).status === 403);
+  }
+
   check(`held copies: every compared read (${freshCompared}) gave the same answer as a fresh read of the tables`, freshCompared > 100 && !freshDiffs.length, freshDiffs.slice(0, 3).join("\n"));
 
   // ---------- real vocab API is never contacted ----------

@@ -114,7 +114,8 @@ const deckCopy = syncedCopy({
     const byQueue = [...words].sort((a, b) => b.priority - a.priority || a.created_at - b.created_at || cmpText(a.lemma, b.lemma));
     const rank = new Map(byQueue.map((w, i) => [w.lemma, i]));
     const joined = [];
-    for (const c of cards) { const w = wordBy.get(c.lemma); if (w) joined.push({ ...c, wstate: w.state }); }
+    // (a card switched off counts like a suspended word's card)
+    for (const c of cards) { const w = wordBy.get(c.lemma); if (w) joined.push({ ...c, wstate: c.suspended ? "suspended" : w.state }); }
     const queueRows = cards.filter((c) => wordBy.get(c.lemma) && wordBy.get(c.lemma).state !== "suspended")
       .map((c, i) => ({ c, i })).sort((a, b) => rank.get(a.c.lemma) - rank.get(b.c.lemma) || a.i - b.i)
       .map(({ c }) => { const w = wordBy.get(c.lemma); return { ...c, word_state: w.state, english: w.english, origin: w.origin, word_created: w.created_at, senses: w.senses }; });

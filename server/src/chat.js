@@ -132,6 +132,30 @@ export function textOf(payload) {
   return (j?.candidates?.[0]?.content?.parts ?? []).map((p) => (p.thought ? "" : p.text ?? "")).join("");
 }
 
+/** One short English gloss (at most 6 words) for `lemma` as used in the sentence `ko`, asked of Gemini and read in full (not
+ *  streamed to a client). Best effort: null when there is no key, no model answers or the answer is empty. */
+export async function shortGloss(env, ko, lemma) {
+  if (!env.GEMINI_API_KEY) return null;
+  const base = env.GEMINI_URL || GEMINI;
+  const contents = [{ role: "user", parts: [{ text: `Give a short English gloss (at most 6 words, no quotes, no explanation) for the Korean word "${lemma}" as it is used in this sentence: ${ko}\nAnswer with the gloss only.` }] }];
+  for (const model of CHAT_MODELS) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const res = await geminiFetch(env, `${base}/models/${model}:streamGenerateContent?alt=sse`, {
+        method: "POST", signal: ctl.signal,
+        headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+        body: JSON.stringify({ contents }),
+      });
+      if (!res.ok) continue;
+      const text = (await res.text()).split("\n").filter((l) => l.startsWith("data:")).map((l) => textOf(l.slice(5).trim())).join("");
+      const gloss = text.replace(/["\n\r]/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 6).join(" ").slice(0, 60);
+      if (gloss) return gloss;
+    } catch { /* next model */ } finally { clearTimeout(timer); }
+  }
+  return null;
+}
+
 /** Streams the answer: tries each model until one starts answering, then copies its text through. */
 export function chatResponse(env, contents, headers) {
   const enc = new TextEncoder();

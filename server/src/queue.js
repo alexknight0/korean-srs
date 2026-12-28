@@ -47,24 +47,28 @@ export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, 
   const endOfDay = nextDayStart(now, settings);
   const learning = [], review = [], fresh = [];
   const needs = new Set();
-  const byLemma = new Map();
-  for (const c of cards) (byLemma.get(c.lemma) ?? byLemma.set(c.lemma, []).get(c.lemma)).push(c);
+  const byLemma = new Map(); // the cards that take part (a card switched off with cards.suspended counts as absent for its sibling)
+  const switchedOff = new Set(); // ids of the cards that are off
+  for (const c of cards) {
+    if (c.suspended) { switchedOff.add(c.id); continue; }
+    (byLemma.get(c.lemma) ?? byLemma.set(c.lemma, []).get(c.lemma)).push(c);
+  }
 
   const reviewedKinds = (lemma) => reviewedToday.get(lemma) ?? new Set();
   for (const c of cards) {
-    if (c.word_state === "suspended") continue;
+    if (c.word_state === "suspended" || c.suspended) continue;
     if (kind && c.kind !== kind) continue;
     const sibKind = c.kind === "spelling" ? "listening" : "spelling";
     const kinds = reviewedKinds(c.lemma);
     // Bury: the other card of this word was reviewed today and this one was not.
-    if (!kind && kinds.has(sibKind) && !kinds.has(c.kind)) continue;
+    if (!kind && kinds.has(sibKind) && !kinds.has(c.kind) && !switchedOff.has(`${c.lemma}:${sibKind}`)) continue;
     const usable = c.kind !== "listening" || hasSentence(c.lemma);
     if (c.state === 0) {
       // A new word starts with its spelling card; listening opens once spelling has been introduced. Studying
       // listening only (on a walk), a new word can start with its listening card.
       if (c.kind === "listening" && kind !== "listening") {
         const sib = (byLemma.get(c.lemma) ?? []).find((x) => x.kind === "spelling");
-        if (!sib || sib.state === 0) continue;
+        if (!sib ? !switchedOff.has(`${c.lemma}:spelling`) : sib.state === 0) continue; // (spelling off: listening may open first)
       }
       if (!usable) { needs.add(c.lemma); continue; }
       fresh.push(c);

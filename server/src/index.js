@@ -7,7 +7,7 @@ import { getSettings, putSettings } from "./settings.js";
 import { checkShape, checkWords } from "./sentences.js";
 import {
   addExtraNew, buildBatch, markBad, moveToFront, wordsPage, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
-  overview, sentenceWords,
+  overview, sentenceWords, setSpellingOff, saveSplitFix,
 } from "./store.js";
 import { WORD_STATUSES, flushOutbox, loadVocab, refreshCache, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
@@ -59,7 +59,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["PUT", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/spelling$/], ["POST", /^\/split-fixes$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
 ];
 
 function requireToken(identity) {
@@ -106,6 +106,12 @@ async function route(request, env, url, cors, identity) {
     return json({ sentences: await sentenceWords(env, ids) }, 200, cors);
   }
 
+  if (pathname === "/split-fixes" && method === "POST") {
+    const body = await readJson(request);
+    if (body.segs !== null && body.segs !== undefined && !Array.isArray(body.segs)) throw new HttpError(400, "segs must be a list or null");
+    return json(await saveSplitFix(env, { sentenceId: body.sentenceId, segs: body.segs ?? null, at: body.at ?? null, chunk: body.chunk ?? null }), 200, cors);
+  }
+
   if (pathname === "/sync/run" && method === "POST") {
     const r = await maybeDispatch(env, { force: true });
     if (r.dispatched) return json({ dispatched: true }, 200, cors);
@@ -133,6 +139,11 @@ async function route(request, env, url, cors, identity) {
     return json(await moveToFront(db, decodeLemma(m[1])), 200, cors);
   }
 
+  if ((m = pathname.match(/^\/words\/([^/]+)\/spelling$/)) && method === "POST") {
+    const body = await readJson(request);
+    if (typeof body.off !== "boolean") throw new HttpError(400, "off must be true or false");
+    return json(await setSpellingOff(env, decodeLemma(m[1]), body.off), 200, cors);
+  }
   if ((m = pathname.match(/^\/words\/([^/]+)\/(suspend|unsuspend|known)$/)) && method === "POST") {
     const lemma = decodeLemma(m[1]);
     return json(m[2] === "unsuspend" ? await unsuspendWord(env, lemma) : await suspendWord(env, lemma, m[2] === "known" ? "known" : "ignored"), 200, cors);

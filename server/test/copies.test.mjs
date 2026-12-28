@@ -77,6 +77,11 @@ test("copies give what the SQL they replaced gives (rows, order, groups)", async
   assert.deepEqual([...(await loadSentences(t.db, lemmas)).values()].flat().map((s) => s.id).sort(), sqlServable.map((s) => s.id).sort());
   assert.deepEqual([...await loadVocab(t.db)].map(([l]) => l), t.all("SELECT lemma, status, via FROM vocab_cache").map((r) => r.lemma));
   assert.deepEqual((await loadDeck(t.db)).cards, t.all("SELECT * FROM cards"));
+  t.sql("UPDATE cards SET suspended = 1 WHERE id = 'w3:spelling'");
+  const off = (await loadDeck(t.db)).joined.filter((c) => c.wstate === "suspended").map((c) => c.id);
+  assert.deepEqual(off, ["w3:spelling"], "a card switched off counts like a suspended word's card");
+  assert.deepEqual((await loadDeck(t.db)).cards, t.all("SELECT * FROM cards"));
+  t.sql("UPDATE cards SET suspended = 0 WHERE id = 'w3:spelling'");
   const h = await loadHistory(t.db);
   const sqlLive = t.all(`SELECT id, (SELECT MAX(p.at) FROM reviews p WHERE p.card_id = r.card_id AND p.kind = 'review' AND p.at < r.at) AS prev FROM reviews r
     WHERE kind = 'review' AND at >= ${now - 10 * 3_600_000} AND NOT EXISTS (SELECT 1 FROM reviews u WHERE u.kind = 'undo' AND u.undoes = r.id) ORDER BY rowid`);
@@ -101,6 +106,8 @@ test("copies follow every kind of change made by SQL, from memory and from the s
     ["sentence word data only (not held)", "UPDATE sentences SET words = '{}' WHERE id = 's4-1'"],
     ["sentence insert and delete", "INSERT INTO sentences (id, lemma, ko, en, lemmas, extras, audio_key, status, created_at) VALUES ('n1', 'w9', 'k', 'e', '[\"w9\"]', '[]', 'a', 'active', 1); DELETE FROM sentences WHERE id = 's0-0'"],
     ["card review", "UPDATE cards SET state = 2, reps = reps + 1, first_review_at = 5 WHERE id = 'w7:listening'"],
+    ["spelling off (cards.suspended)", "UPDATE cards SET suspended = 1 WHERE id = 'w10:spelling'"],
+    ["spelling on again", "UPDATE cards SET suspended = 0 WHERE id = 'w10:spelling'; UPDATE cards SET suspended = 1 WHERE id = 'w11:spelling'"],
     ["word suspend and priority", "UPDATE words SET state = 'suspended' WHERE lemma = 'w8'; UPDATE words SET priority = 9 WHERE lemma = 'w20'"],
     ["word and cards added", "INSERT INTO words (lemma, english, created_at) VALUES ('nw', 'n', 1); INSERT INTO cards (id, lemma, kind) VALUES ('nw:spelling', 'nw', 'spelling')"],
     ["word and cards deleted", "DELETE FROM cards WHERE lemma = 'w9'; DELETE FROM words WHERE lemma = 'w9'"],
