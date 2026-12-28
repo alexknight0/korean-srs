@@ -1,7 +1,7 @@
 // nextSentence (offline.js): a listening card that comes back plays the word's next sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextSentence, fillAltWords, queueWordState, setWordState, hasPendingState, flush, hooks, S } from '../offline.js';
+import { nextSentence, fillAltWords, queueWordState, setWordState, hasPendingState, flush, hooks, S, spellingOff, undoSpellingOff, canUndoSpellingOff, answer, earlyBannerText, aheadLabel, applySentenceWords, promptsWithChunk, refreshChunk } from '../offline.js';
 import { setTokenSource } from '../api.js';
 
 test('a returning listening card rotates through its sentences', () => {
@@ -211,4 +211,75 @@ test('F2 + F6: learning cards due later wait after a refill; a batch fetched acr
   assert.ok(byId['l:spelling'].localDue >= before + 300_000 && byId['l:spelling'].localDue <= Date.now() + 300_000);
   assert.equal(byId['r:spelling'].localDue, undefined);
   assert.equal(byId['o:spelling'].localDue, undefined, 'already due');
+});
+
+test('spellingOff removes only that spelling card, queues an op, and Undo drops the unsent op or sends spelling_on', async () => {
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const sp = { id: '삽:spelling', lemma: '삽', kind: 'spelling', prompt: { english: 'shovel' } };
+  const li = { id: '삽:listening', lemma: '삽', kind: 'listening', prompt: { sentenceId: 's1', ko: '삽' } };
+  const other = { id: '달:spelling', lemma: '달', kind: 'spelling', prompt: { english: 'moon' }, localDue: Date.now() + 5000 };
+  Object.assign(S, { queue: [sp, li, other], history: [], events: [], ops: [] });
+  spellingOff(sp);
+  assert.deepEqual(S.queue.map((c) => c.id), ['삽:listening', '달:spelling'], 'the listening card of the word stays');
+  assert.deepEqual(S.ops, [{ type: 'spelling_off', lemma: '삽' }]);
+  assert.ok(canUndoSpellingOff());
+  // Undo before anything was sent: the op is dropped and the card is back at the front
+  assert.equal(undoSpellingOff().id, '삽:spelling');
+  assert.deepEqual(S.ops, []);
+  assert.equal(S.queue[0].id, '삽:spelling');
+  assert.equal(canUndoSpellingOff(), false);
+  assert.equal(undoSpellingOff(), null);
+  // Sent first, then undone: spelling_on follows; both go to POST /words/:lemma/spelling
+  spellingOff(S.queue[0]);
+  setTokenSource(async () => 't');
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push([decodeURIComponent(url.split('/words/')[1]), JSON.parse(init.body)]); return { ok: true, status: 200, json: async () => ({}) }; };
+  assert.equal((await flush()).ok, true);
+  assert.deepEqual(calls, [['삽/spelling', { off: true }]]);
+  assert.deepEqual(S.ops, []);
+  undoSpellingOff();
+  assert.deepEqual(S.ops, [{ type: 'spelling_on', lemma: '삽' }]);
+  await flush();
+  assert.deepEqual(calls.at(-1), ['삽/spelling', { off: false }]);
+  // another card action clears what Undo could take back
+  spellingOff(S.queue[0]);
+  answer(S.queue[0], 3);
+  assert.equal(canUndoSpellingOff(), false, 'an answer ends the spelling-off undo');
+});
+
+test('earlyBannerText: only for a not-yet-due card with no new card left', () => {
+  const now = 1_000_000;
+  const waiting = { id: 'a:spelling', isNew: false, localDue: now + 8 * 60_000 };
+  assert.equal(earlyBannerText(waiting, 0, 0, 10, now), 'Reviewing ahead: due in 8 min. Click to study 10 more new cards.');
+  assert.equal(earlyBannerText({ ...waiting, localDue: now - 1 }, 0, 0, 10, now), null, 'a due card');
+  assert.equal(earlyBannerText({ ...waiting, localDue: undefined }, 0, 0, 10, now), null, 'a card with no wait');
+  assert.equal(earlyBannerText({ ...waiting, isNew: true }, 0, 0, 10, now), null, 'a new card');
+  assert.equal(earlyBannerText(waiting, 2, 0, 10, now), null, 'new cards still in the queue');
+  assert.equal(earlyBannerText(waiting, 0, 3, 10, now), null, 'the new-card limit is not used up');
+  assert.equal(earlyBannerText(null, 0, 0, 10, now), null);
+  assert.equal(earlyBannerText(waiting, 0, undefined, 5, now).endsWith('study 5 more new cards.'), true);
+  assert.deepEqual([aheadLabel(10_000), aheadLabel(90 * 60_000), aheadLabel(3 * 86_400_000)], ['1 min', '2 h', '3 d']);
+});
+
+test('a split fix refreshes every saved sentence with the chunk (queue, alts and history)', async () => {
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const pr = (id, ko, extra = {}) => ({ sentenceId: id, ko, segs: [[0, 1, '발']], words: {}, ...extra });
+  Object.assign(S, { history: [], events: [], ops: [], queue: [
+    { id: '가:listening', kind: 'listening', prompt: pr('s1', '발밑을 보다', { alts: [pr('s2', '발밑에 있다'), pr('s3', '다른 문장')] }) },
+    { id: '나:spelling', kind: 'spelling', prompt: { ko: '발밑' } }] });
+  S.history.push({ eventId: 'e', card: { id: '다:listening', kind: 'listening', prompt: pr('s4', '발밑') } });
+  assert.deepEqual(promptsWithChunk('발밑').map((p) => p.sentenceId), ['s1', 's2', 's4']);
+  const asked = [];
+  setTokenSource(async () => 't');
+  globalThis.fetch = async (url, init) => {
+    asked.push(JSON.parse(init.body).ids);
+    return { ok: true, status: 200, json: async () => ({ sentences: Object.fromEntries(JSON.parse(init.body).ids.map((id) => [id, { segs: [[0, 2, '발밑']], words: { 발밑: { en: 'underfoot', state: 'unknown' } } }])) }) };
+  };
+  assert.deepEqual(await refreshChunk('발밑', 's1'), ['s2', 's4']);
+  assert.deepEqual(asked, [['s2', 's4']], 'the sentence just saved is not asked again');
+  assert.equal(S.queue[0].prompt.alts[0].words.발밑.state, 'unknown');
+  assert.equal(S.queue[0].prompt.alts[1].segs[0][2], '발', 'a sentence without the chunk is left alone');
+  assert.equal(S.history[0].card.prompt.segs[0][2], '발밑');
+  assert.equal(applySentenceWords({ s1: { segs: [], words: {} } }), 1);
+  assert.deepEqual(S.queue[0].prompt.segs, []);
 });

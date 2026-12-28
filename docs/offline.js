@@ -22,7 +22,7 @@ export const S = {
   meta: null, // {now, day, settings, counts} of the last batch
   queue: [], // cards still to study, in order; learning cards carry localDue (ms) until they are due
   events: [], // review/undo events not yet accepted by the server
-  ops: [], // word/sentence actions not yet accepted: {type: bad|suspend|known|state, sentenceId|lemma, status (state)}
+  ops: [], // word/sentence actions not yet accepted: {type: bad|suspend|known|state|spelling_off|spelling_on, sentenceId|lemma, status (state)}
   history: [], // answered cards, newest last: {eventId, card} (the card as it was before the answer)
   rejected: 0, // events the server refused (shown nowhere but kept for debugging)
 };
@@ -85,6 +85,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now().to
  */
 export function answer(card, rating, extra = {}, now = Date.now()) {
   changes++;
+  lastSpellingOff = null;
   if (typeof extra.typed === "string") extra = { ...extra, typed: extra.typed.slice(0, MAX_TYPED) };
   const ev = { id: uuid(), cardId: card.id, rating, at: now, ...extra };
   S.events.push(ev);
@@ -122,6 +123,7 @@ export function undo(now = Date.now()) {
   const h = S.history.pop();
   if (!h) return null;
   changes++;
+  lastSpellingOff = null;
   S.queue = S.queue.filter((c) => c.id !== h.card.id);
   const card = { ...h.card };
   delete card.localDue;
@@ -135,6 +137,7 @@ export function undo(now = Date.now()) {
 /** Local effect of a bad sentence: the card leaves the queue; the server stops serving that sentence. */
 export function badSentence(card) {
   changes++;
+  lastSpellingOff = null;
   S.queue = S.queue.filter((c) => c.id !== card.id);
   S.ops.push({ type: "bad", sentenceId: card.prompt.sentenceId });
   save();
@@ -143,9 +146,94 @@ export function badSentence(card) {
 /** Local effect of suspend / I know this word: both cards of the lemma leave the queue. */
 export function wordAction(lemma, type) {
   changes++;
+  lastSpellingOff = null;
   S.queue = S.queue.filter((c) => c.lemma !== lemma);
   S.ops.push({ type, lemma });
   save();
+}
+
+// "No spelling for this word" (the spelling card only; listening goes on). The last one can be undone until another
+// card action (an answer, undo, bad sentence, suspend / known) happens; kept in memory only, as on Android.
+let lastSpellingOff = null; // {card, op}
+
+/** Local effect of "No spelling": only that spelling card leaves the queue; the server turns the card off (op spelling_off). */
+export function spellingOff(card) {
+  changes++;
+  S.queue = S.queue.filter((c) => c.id !== card.id);
+  const op = { type: "spelling_off", lemma: card.lemma };
+  S.ops.push(op);
+  lastSpellingOff = { card: structuredClone(card), op };
+  save();
+  return op;
+}
+
+/** There is a "No spelling" that Undo would take back. */
+export const canUndoSpellingOff = () => lastSpellingOff !== null;
+
+/** Takes the last "No spelling" back: the card returns to the front. An op not yet sent is dropped; one already sent is
+ *  answered with spelling_on. Returns the card, or null when there is nothing to undo. */
+export function undoSpellingOff() {
+  const last = lastSpellingOff;
+  if (!last) return null;
+  lastSpellingOff = null;
+  changes++;
+  const card = { ...last.card };
+  delete card.localDue;
+  S.queue = S.queue.filter((c) => c.id !== card.id);
+  S.queue.unshift(card);
+  if (S.ops.includes(last.op) && !last.op.sending) S.ops = S.ops.filter((o) => o !== last.op);
+  else S.ops.push({ type: "spelling_on", lemma: card.lemma });
+  save();
+  return card;
+}
+
+/** "Reviewing ahead" banner text, or null. It shows for a card whose time has not come (`card.localDue` after `now`) when no new
+ *  card is left in the queue and today's new-card limit is used up (`newLeft` 0): the study screen is running ahead of schedule.
+ *  `queueNew` = new cards left in the queue for the chosen mode. */
+export function earlyBannerText(card, queueNew, newLeft, step, now = Date.now()) {
+  if (!card || card.isNew || !card.localDue || card.localDue <= now) return null;
+  if (queueNew > 0 || (newLeft ?? 0) > 0) return null;
+  return `Reviewing ahead: due in ${aheadLabel(card.localDue - now)}. Click to study ${step} more new cards.`;
+}
+
+/** "8 min", "2 h", "3 d" for a wait in ms (at least 1 min). */
+export function aheadLabel(ms) {
+  const m = Math.max(1, Math.round(ms / 60_000));
+  if (m < 60) return `${m} min`;
+  if (m < 60 * 24) return `${Math.round(m / 60)} h`;
+  return `${Math.round(m / 1440)} d`;
+}
+
+/** The prompts (a card's sentence and its alts, in the queue and the undo history) whose Korean text contains `chunk`. */
+export function promptsWithChunk(chunk) {
+  const out = [];
+  for (const c of [...S.queue, ...S.history.map((h) => h.card)]) {
+    if (c.kind !== "listening") continue;
+    for (const p of [c.prompt, ...(c.prompt?.alts ?? [])]) if (p?.sentenceId && typeof p.ko === "string" && p.ko.includes(chunk)) out.push(p);
+  }
+  return out;
+}
+
+/** Gives saved prompts the word data (segs, words) the server answered with, e.g. after a split fix: `got` = {[sentenceId]: {segs, words}}. */
+export function applySentenceWords(got) {
+  let n = 0;
+  for (const c of [...S.queue, ...S.history.map((h) => h.card)]) {
+    for (const p of [c.prompt, ...(c.prompt?.alts ?? [])]) {
+      const w = p?.sentenceId && got[p.sentenceId];
+      if (w) { p.segs = w.segs; p.words = w.words; n++; }
+    }
+  }
+  if (n) save();
+  return n;
+}
+
+/** After a split fix for `chunk`: every other saved sentence with that chunk gets its fixed word data from the Worker. Returns the ids refreshed. */
+export async function refreshChunk(chunk, skipId = null) {
+  const ids = [...new Set(promptsWithChunk(chunk).map((p) => p.sentenceId))].filter((id) => id !== skipId);
+  if (!ids.length) return [];
+  const got = await api.getSentenceWords(ids.slice(0, 300));
+  applySentenceWords(got);
+  return ids;
 }
 
 /** Known / Learning / Unknown from the word popup: applied here at once and sent later with the rest (one pending change
@@ -243,6 +331,9 @@ async function doFlush() {
           save();
           hooks.onWordState?.(r);
           continue;
+        } else if (op.type === "spelling_off" || op.type === "spelling_on") {
+          op.sending = true; // an Undo now answers with spelling_on instead of dropping this op
+          await api.spellingOff(op.lemma, op.type === "spelling_off");
         } else await api.wordAction(op.lemma, op.type === "known" ? "known" : "suspend");
       } catch (e) {
         if (e.kind !== "notfound" && e.kind !== "bad") throw e; // a word or sentence the server does not know, or refuses on its own (400), is dropped

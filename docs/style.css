@@ -431,3 +431,38 @@ button, select, input[type=text], input[type=number] { background: var(--card); 
 .st-table th:first-child, .st-table td:first-child { text-align: left; }
 #tiles { margin-bottom: 0.6rem; }
 .st-sec .tile { padding: 0.5rem 0.6rem; font-size: 0.8rem; }
+
+/* Spelling dock: Undo and "No spelling" above the input; "Hide answer" top-left of the checked answer */
+.dock .tools { display: flex; gap: 8px; }
+.dock .tools button { flex: 1; padding: 0.4rem 0.6rem; font-size: 0.85rem; color: var(--muted); border-radius: 999px; }
+.dock .tools button:disabled { opacity: 0.45; }
+.dock #hide-answer { align-self: flex-start; }
+.word-badge.c-off, .c-off { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+.word-badge.c-off { text-decoration: none; border-style: dashed; }
+
+/* ⋮ menu and the "Reviewing ahead" banner */
+.counts { position: relative; align-items: center; }
+.more { padding: 0 0.55rem; min-height: 1.9rem; font-size: 1.2rem; line-height: 1; color: var(--muted); background: transparent; border: 0; border-radius: 999px; }
+.more:hover, .more[aria-expanded=true] { color: var(--fg); background: var(--tag-bg); }
+.more-menu { position: fixed; z-index: 35; min-width: 11rem; padding: 0.3rem; display: flex; flex-direction: column; background: var(--pop); border: 1px solid var(--line); border-radius: 0.8rem; box-shadow: 0 6px 20px var(--shadow); }
+.more-menu button { text-align: left; border: 0; background: transparent; padding: 0.6rem 0.8rem; border-radius: 0.55rem; font-size: 0.95rem; }
+.more-menu button:hover { background: var(--hover); }
+.early-banner { flex: none; margin: 8px 12px 0; padding: 0.5rem 0.8rem; border: 1px solid var(--warn); border-radius: 999px; color: var(--warn); background: transparent; font-size: 0.85rem; font-weight: 600; text-align: center; cursor: pointer; }
+.early-banner:hover { background: rgba(255,183,77,.12); }
+
+/* Fix word split dialog */
+#split-dialog { width: min(26rem, calc(100vw - 24px)); max-width: none; max-height: calc(100vh - 24px); }
+#split-dialog[open] { display: flex; flex-direction: column; gap: 0.6rem; }
+.split-body { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.split-body p { margin: 0; }
+.split-error { margin: 0; color: var(--danger); font-size: 0.85rem; }
+.sp-chunk { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.sp-chars { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sp-run { display: inline-flex; align-items: center; padding: 0.15rem 0.3rem; border-radius: 0.5rem; background: var(--soft); border: 1px solid var(--line); }
+.sp-run.joined { background: var(--accent-bg); border-color: var(--accent); }
+.sp-ch { font-size: 1.4rem; line-height: 1.2; }
+.sp-toggle { min-width: 1.6rem; padding: 0.1rem 0.25rem; font-size: 0.8rem; line-height: 1.2; color: var(--muted); border-radius: 0.4rem; }
+.sp-run .sp-toggle { border: 0; background: transparent; }
+.sp-lemma { display: flex; align-items: center; gap: 0.4rem; }
+.sp-lemma input { width: 9rem; font-size: 1.05rem; padding: 0.3rem 0.5rem; }
+.sp-reset { padding: 0.15rem 0.6rem; font-size: 0.8rem; color: var(--muted); border-radius: 999px; background: transparent; }

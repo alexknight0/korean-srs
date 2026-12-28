@@ -7,6 +7,7 @@ import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
 import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
+import { editsFor } from "./split-fix.js";
 import { hintCanvas } from "./hint-glyph.js";
 import { renderMarkdown, chatTurns, readChatStream, packChats, unpackChats } from "./chat.js";
 
@@ -124,6 +125,18 @@ function refill() {
 }
 
 // ------------------------------------------------------------------ review screen
+/** Something Undo can take back: the last answer, or a "No spelling" not yet followed by another action. */
+const canUndo = () => off.S.history.length > 0 || off.canUndoSpellingOff();
+
+/** The "Reviewing ahead" banner: shown while the card on screen is not due yet and no new card is left (see offline.earlyBannerText). */
+function updateEarlyBanner() {
+  const b = $("early-banner");
+  const text = R.loading || route() !== "review" ? null
+    : off.earlyBannerText(R.card, off.counts().new, off.S.meta?.counts?.new_left, settings().extra_new_step ?? 10);
+  b.hidden = !text;
+  b.textContent = text ?? "";
+}
+
 function updateCounts() {
   const c = off.counts();
   $("c-new").textContent = c.new;
@@ -131,7 +144,10 @@ function updateCounts() {
   $("c-review").textContent = c.review;
   const n = off.pendingCount();
   $("c-sync").textContent = n ? `${n} to sync` : "Synced";
-  $("undo").disabled = !off.S.history.length;
+  $("undo").disabled = !canUndo();
+  const low = $("undo-low");
+  if (low) low.disabled = !canUndo();
+  updateEarlyBanner();
   $("bad").hidden = R.card?.kind !== "listening";
   const none = !R.card;
   $("suspend").disabled = none;
@@ -186,7 +202,7 @@ function renderDone(area, dock) {
     el("p", { class: "muted", text: lines.join(" ") || "Come back when more cards are due." }),
     el("p", { class: "muted", text: `Due later: ${c.review ?? 0} review, ${c.learning ?? 0} learning.` })));
   dock.append(
-    el("button", { id: "extra", type: "button", class: "primary", onclick: onExtra, text: `Study ${step} more new cards` }),
+    el("button", { id: "extra", type: "button", class: "primary", onclick: () => addNewCards(), text: `Study ${step} more new cards` }),
     el("button", { id: "refresh", type: "button", onclick: onRefresh, text: "Check for more" }),
   );
 }
@@ -211,7 +227,10 @@ async function onRefresh() {
   showCurrent();
 }
 
-async function onExtra() {
+/** Adds today's extra new cards (the step from the settings) and fetches a fresh queue. `keepCard`: from the menu, in the middle
+ *  of a card: the card on screen stays (with what was typed) as long as it is still in the queue. Works any time, online only. */
+async function addNewCards({ keepCard = false } = {}) {
+  const step = settings().extra_new_step ?? 10;
   try {
     if (!(await syncNow())) throw new api.ApiError("network", 0, "Can't reach the server.");
     await api.extraNew();
@@ -219,7 +238,12 @@ async function onExtra() {
     if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
     return toast(e.kind === "network" ? "You need to be online to add new cards." : e.message);
   }
-  await onRefresh();
+  if (keepCard && R.card && !R.loading) {
+    await refill();
+    const same = off.S.queue.find((c) => c.id === R.card?.id);
+    if (same) { R.card = same; updateCounts(); } else showCurrent();
+  } else await onRefresh();
+  toast(`Added ${step} new cards`);
 }
 
 function ratingRow(card, suggested) {
@@ -248,16 +272,37 @@ function renderSpelling(card, area, dock) {
   if (p.hint?.pattern) area.append(hintView(p.hint));
   if (R.phase === "ask") {
     const input = el("input", {
-      id: "typed", type: "text", lang: "ko", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done", "aria-label": "Type the Korean word",
+      id: "typed", type: "text", value: R.typed || null, lang: "ko", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done", "aria-label": "Type the Korean word",
       onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); checkSpelling(); } },
     });
-    dock.append(input, el("button", { id: "check", type: "button", class: "primary", onclick: checkSpelling, onpointerdown: (e) => e.preventDefault(), text: "Check" }));
-    requestAnimationFrame(() => input.focus({ preventScroll: true }));
+    // Above the input: Undo (left) and "No spelling" (right of it) for a word whose spelling does not need practising here.
+    const tools = el("div", { class: "tools" },
+      el("button", { id: "undo-low", type: "button", disabled: canUndo() ? null : true, onclick: onUndo, onpointerdown: (e) => e.preventDefault(), text: "Undo" }),
+      el("button", { id: "spelling-off", type: "button", title: "Stop spelling practice for this word; listening goes on", onclick: onSpellingOff, onpointerdown: (e) => e.preventDefault(), text: "No spelling" }));
+    dock.append(tools, input, el("button", { id: "check", type: "button", class: "primary", onclick: checkSpelling, onpointerdown: (e) => e.preventDefault(), text: "Check" }));
+    requestAnimationFrame(() => { input.focus({ preventScroll: true }); const n = input.value.length; input.setSelectionRange(n, n); });
   } else {
     area.append(answerPanel(R.typed, p.ko, R.correct));
     if (p.origin) area.append(originView(p.origin));
-    dock.append(ratingRow(card, R.correct ? 3 : 1));
+    dock.append(el("button", { id: "hide-answer", type: "button", class: "hide-btn", title: "Hide the answer again (key h)", onclick: hideSpelling, text: "Hide answer" }), ratingRow(card, R.correct ? 3 : 1));
   }
+}
+
+/** Hide answer on a checked spelling card: back to typing, with what was typed still in the box. */
+function hideSpelling() {
+  if (R.phase !== "answered" || R.card?.kind !== "spelling") return;
+  R.phase = "ask";
+  renderReview();
+}
+
+/** "No spelling": this word's spelling card is switched off (listening goes on); Undo brings it back. */
+function onSpellingOff() {
+  const card = R.card;
+  if (card?.kind !== "spelling") return;
+  off.spellingOff(card);
+  showCurrent();
+  toast(`Spelling is off for ${baseOf(card.lemma)}. Undo brings it back.`);
+  syncNow();
 }
 
 /** The checked answer, as in Anki's type-in cards but tidier: right = the word in green with a tick; wrong = what you
@@ -755,6 +800,14 @@ function rate(rating) {
 }
 
 function onUndo() {
+  const back = off.undoSpellingOff();
+  if (back) {
+    R.redoMs = null;
+    showCurrent();
+    toast(`Spelling is back on for ${baseOf(back.lemma)}`);
+    syncNow();
+    return;
+  }
   const last = off.S.history.at(-1);
   if (!off.undo()) return;
   R.redoMs = last?.ms !== undefined ? { cardId: last.card.id, ms: last.ms } : null; // the redo answer keeps this time
@@ -791,12 +844,14 @@ $("know").addEventListener("click", () => onWordAction("known"));
 
 document.addEventListener("keydown", (e) => {
   if (chat && e.key === "Escape") { closeChat(); return; }
-  if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open || chat) return;
+  if (!$("more-menu").hidden && e.key === "Escape") { closeMore(); $("more").focus(); return; }
+  if (e.repeat || e.metaKey || e.altKey || $("app").hidden || route() !== "review" || $("confirm").open || $("split-dialog").open || chat) return;
   const inInput = e.target instanceof HTMLInputElement;
   if ((e.ctrlKey && e.key === "z") || (!inInput && e.key === "z")) { e.preventDefault(); onUndo(); return; }
   if (inInput || e.ctrlKey || !R.card) return;
   if (R.card.kind === "listening" && (e.key === "r" || e.key === "R")) { replay(); return; }
   if (R.card.kind === "listening" && (e.key === "h" || e.key === "H")) { hideAnswer(); return; }
+  if (R.card.kind === "spelling" && (e.key === "h" || e.key === "H")) { hideSpelling(); return; }
   if (e.key === "Enter" || e.key === " ") {
     if (e.target instanceof HTMLButtonElement) return; // let a focused button do its own thing
     e.preventDefault();
@@ -805,6 +860,108 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "1" && canRateNow()) rate(1);
   else if (e.key === "2" && canRateNow()) rate(3);
 });
+
+// ------------------------------------------------------------------ the ⋮ menu (top right of the review screen)
+function closeMore() {
+  $("more-menu").hidden = true;
+  $("more").setAttribute("aria-expanded", "false");
+}
+
+function openMore() {
+  const menu = $("more-menu");
+  const step = settings().extra_new_step ?? 10;
+  const item = (id, text, fn) => el("button", { id, type: "button", role: "menuitem", onclick: () => { closeMore(); fn(); }, text });
+  const splitOk = R.card?.kind === "listening" && R.phase === "answered" && !!R.card.prompt.sentenceId && !!R.card.prompt.segs?.length;
+  menu.replaceChildren(item("menu-extra", `Add ${step} new cards`, () => addNewCards({ keepCard: true })),
+    splitOk ? item("menu-split", "Fix word split", openSplit) : null);
+  const r = $("more").getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+  menu.hidden = false;
+  $("more").setAttribute("aria-expanded", "true");
+}
+
+$("more").addEventListener("click", () => ($("more-menu").hidden ? openMore() : closeMore()));
+$("early-banner").addEventListener("click", () => addNewCards());
+document.addEventListener("pointerdown", (e) => { if (!$("more-menu").hidden && !(e.target instanceof Element && e.target.closest("#more, #more-menu"))) closeMore(); });
+setInterval(() => { if (user && route() === "review") updateEarlyBanner(); }, 15_000);
+
+// ------------------------------------------------------------------ Fix word split (listening answer): join / split characters of a chunk
+// Like Android's SplitFixDialog and the Netflix extension: a toggle between every two characters of a chunk (a run without
+// spaces), a word field for a joined run (발 + 밑 -> 발밑). Saved on the Worker per chunk, so it applies to every sentence with it.
+function openSplit() {
+  const card = R.card;
+  const p = card?.prompt;
+  if (card?.kind !== "listening" || !p?.sentenceId) return;
+  closePopup();
+  const edits = editsFor(p.ko, p.segs ?? []).filter((e) => e.length >= 2);
+  const resets = new Set(); // chunks to go back to Kiwi's split
+  let busy = false, error = null;
+  const d = $("split-dialog");
+  const body = $("split-body");
+  const save = $("split-save");
+  const problem = () => edits.map((e) => (e.dirty && e.problem() ? `${e.chunk.core}: ${e.problem()}` : null)).find(Boolean) ?? null;
+  const refreshState = () => {
+    const msg = error ?? problem();
+    $("split-error").textContent = msg ?? "";
+    $("split-error").hidden = !msg;
+    save.disabled = busy || !!problem();
+    save.textContent = busy ? "Saving…" : "Save";
+    $("split-cancel").disabled = busy;
+  };
+  const draw = () => {
+    body.replaceChildren(el("p", { class: "muted", text: "Click between two characters to join or split them. Joined characters are one word." }),
+      ...(edits.length ? [] : [el("p", { class: "muted", text: "Nothing to fix in this sentence." })]),
+      ...edits.map((e) => {
+        const runs = e.runs();
+        const row = el("div", { class: "sp-chars", "data-core": e.chunk.core });
+        for (const r of runs) {
+          const run = el("span", { class: `sp-run${r.b - r.a > 1 ? " joined" : ""}` });
+          for (let i = r.a; i < r.b; i++) {
+            run.append(el("span", { class: "sp-ch", text: e.chunk.core[i] }));
+            if (i < r.b - 1) run.append(el("button", { type: "button", class: "sp-toggle", "data-i": i, "aria-pressed": "true", title: "Split here", onclick: () => flip(e, i), text: "×" }));
+          }
+          row.append(run);
+          if (r.b < e.length) row.append(el("button", { type: "button", class: "sp-toggle", "data-i": r.b - 1, "aria-pressed": "false", title: "Join here", onclick: () => flip(e, r.b - 1), text: "+" }));
+        }
+        const fields = runs.filter((r) => r.edited).map((r) => el("label", { class: "sp-lemma" },
+          el("span", { class: "muted", text: `${e.text(r)} →` }),
+          el("input", { type: "text", lang: "ko", class: "sp-lemma-input", "data-run": `${r.a}-${r.b}`, value: r.lemma, autocomplete: "off", spellcheck: "false", "aria-label": `Word for ${e.text(r)}`,
+            oninput: (ev) => { e.setLemma(r, ev.target.value); resets.delete(e.chunk.core); error = null; refreshState(); } })));
+        return el("div", { class: "sp-chunk", "data-core": e.chunk.core }, row, ...fields,
+          el("button", { type: "button", class: "sp-reset", onclick: () => { e.reset(); resets.add(e.chunk.core); error = null; draw(); }, text: "Reset to default" }));
+      }));
+    refreshState();
+  };
+  const flip = (e, i) => { e.toggle(i); resets.delete(e.chunk.core); error = null; draw(); };
+  save.onclick = async () => {
+    const reqs = [];
+    for (const e of edits) {
+      if (e.dirty) reqs.push({ core: e.chunk.core, segs: e.toSegs(), extra: {} });
+      else if (resets.has(e.chunk.core)) reqs.push({ core: e.chunk.core, segs: null, extra: { at: [e.chunk.start, e.chunk.end] } });
+    }
+    if (!reqs.length) { d.close(); return; }
+    busy = true; error = null; refreshState();
+    try {
+      let last = null;
+      for (const r of reqs) last = await api.splitFix(p.sentenceId, r.segs, r.extra);
+      if (last?.sentences) { off.applySentenceWords(last.sentences); const w = last.sentences[p.sentenceId]; if (w) { p.segs = w.segs; p.words = w.words; } }
+      for (const r of reqs) await off.refreshChunk(r.core, p.sentenceId).catch(() => {}); // the other sentences with this chunk (best effort)
+      busy = false;
+      d.close();
+      if (R.card === card) { closePopup(); renderReview(); }
+      toast("Word split saved");
+    } catch (err) {
+      busy = false;
+      if (err.kind === "unauthorized" || err.kind === "forbidden") { d.close(); return authProblem(err); }
+      error = err.kind === "network" ? "You need to be online to fix a split." : err.message;
+      refreshState();
+    }
+  };
+  $("split-cancel").onclick = () => { if (!busy) d.close(); };
+  draw();
+  d.showModal();
+}
 
 // ------------------------------------------------------------------ home
 const MODE_ICON = { all: "✦", spelling: "가", listening: "♪" };
@@ -1042,7 +1199,7 @@ async function renderWords() {
           el("i", { class: "word-dot", title: SEGMENTS.find((x) => x.id === e.segment).label }),
           el("span", { class: "word-lemma", text: w.base ?? w.lemma }),
           el("span", { class: "muted word-en", text: w.base ? `(${w.sense_gloss ?? w.english})` : w.english }),
-          w.cards.map((c) => el("span", { class: `word-badge ${CARD_CLASS[c.state]}`, "data-kind": c.kind, title: `${c.kind}: ${CARD_STATES[c.state]}`, text: `${c.kind === "spelling" ? "S" : "L"}${c.state === 0 ? "" : ` ${CARD_SHORT[c.state]}`}` })),
+          w.cards.map((c) => el("span", { class: `word-badge ${c.suspended ? "c-off" : CARD_CLASS[c.state]}`, "data-kind": c.kind, title: `${c.kind}: ${c.suspended ? "off" : CARD_STATES[c.state]}`, text: c.suspended ? `${c.kind === "spelling" ? "S" : "L"} off` : `${c.kind === "spelling" ? "S" : "L"}${c.state === 0 ? "" : ` ${CARD_SHORT[c.state]}`}` })),
           el("span", { class: "word-short muted", text: shortWhere(w, d.now) })),
         searching ? el("span", { class: "word-where muted", text: whereText(e, d.now, { cardStates: CARD_STATES, dueText, genText }) }) : null,
         // A word the newest run failed on says why right in the list (without opening it): "Failed: Gemini's free daily limit reached, resumes tomorrow".
@@ -1053,8 +1210,8 @@ async function renderWords() {
           w.cards.length ? el("span", { class: "word-cards" }, w.cards.map((c) =>
             el("span", { class: "word-card-chip", "data-kind": c.kind },
               el("b", { text: c.kind === "spelling" ? "S" : "L" }), " ",
-              el("span", { class: CARD_CLASS[c.state], text: CARD_STATES[c.state] }),
-              c.due != null ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
+              el("span", { class: c.suspended ? "c-off" : CARD_CLASS[c.state], text: c.suspended ? "spelling off" : CARD_STATES[c.state] }),
+              c.due != null && !c.suspended ? el("span", { class: "muted", text: ` ${dueText(c.due, d.now)}` }) : null))) : null,
           el("span", { class: "word-n muted", title: "sentences with audio", text: `${w.sentences.servable} sent.` }),
           eta ? el("span", { class: "muted word-eta", text: eta }) : null,
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
@@ -1064,6 +1221,9 @@ async function renderWords() {
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
           w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
           w.state === "suspended" ? el("button", { type: "button", class: "word-unsuspend", onclick: () => wordAct(w.lemma, "unsuspend") }, "Unsuspend") : null,
+          w.in_malmun && w.state !== "suspended" && w.cards.some((c) => c.kind === "spelling")
+            ? el("button", { type: "button", class: "word-spelling", title: w.spelling_off ? "Practise spelling for this word again" : "Stop spelling practice for this word; listening goes on",
+              onclick: () => wordAct(w.lemma, w.spelling_off ? "spelling-on" : "spelling-off") }, w.spelling_off ? "Turn spelling on" : "Turn spelling off") : null,
           el("button", { type: "button", class: "word-delete", onclick: () => askDelete(w, li) }, "Delete"),
           !w.in_malmun ? el("span", { class: "muted", text: "Nothing else to do until it has cards." }) : null)));
     return li;
@@ -1143,13 +1303,15 @@ async function renderWords() {
   /** Move to front / suspend / unsuspend, online only. Then the batch is refreshed when nothing is waiting to be sent. */
   const wordAct = async (lemma, action) => {
     try {
-      if (action === "front") await api.wordFront(lemma); else await api.wordAction(lemma, action);
+      if (action === "front") await api.wordFront(lemma);
+      else if (action === "spelling-off" || action === "spelling-on") await api.spellingOff(lemma, action === "spelling-off");
+      else await api.wordAction(lemma, action);
     } catch (e) {
       if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
       return toast(e.kind === "network" ? "You need to be online to change words." : e.message);
     }
     WORDS_UI.open.delete(lemma);
-    toast(action === "front" ? "Moved to the front" : action === "suspend" ? "Suspended" : "Unsuspended");
+    toast(action === "front" ? "Moved to the front" : action === "suspend" ? "Suspended" : action === "spelling-off" ? "Spelling is off" : action === "spelling-on" ? "Spelling is on" : "Unsuspended");
     if (off.pendingCount() === 0) await refill();
     if (route() === "words") renderWords();
   };

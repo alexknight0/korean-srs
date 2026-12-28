@@ -532,6 +532,10 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_design_shots(browser, base, info, admin, errors)
     test_senses(browser, base, info, admin, errors)
     test_word_delete(browser, base, info, admin, errors)
+    test_spelling_off(browser, base, info, errors)
+    test_hide_answer_spelling(browser, base, info, errors)
+    test_extra_menu_and_banner(browser, base, info, errors)
+    test_split_fix(browser, base, info, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -1515,6 +1519,283 @@ def test_ask_ai_saved_sentence(browser, base, info, admin, errors):
     page.click("#word-card .wc-ask")
     page.wait_for_selector("#chat .chat-md")
     check(page.locator("#chat .chat-model").count() == 2 and page.locator("#chat .chat-user").count() == 1 and len(chat_reqs) == n, "ask ai: after a reload the word chat is saved too")
+    ctx.close()
+
+
+# ---------------------------------------------------------------- batch task: spelling off, Hide answer, menu + banner, split fix
+SHOTS = os.path.expanduser("~/.tmp/malmun-shots")
+CORS = {"Access-Control-Allow-Origin": "*"}
+
+
+def spelling_card(lemma, english, ko, state=2, **extra):
+    step = lambda n: {"state": 2, "due": 0, "in": n, "stability": 1}
+    return {"id": f"{lemma}:spelling", "kind": "spelling", "lemma": lemma, "state": state, "due": 0, "stability": 5, "reps": 3, "lapses": 0, "isNew": state == 0,
+            "preview": {"again": step(60000), "good": step(86400000)}, "prompt": {"english": english, "ko": ko, "hint": {"pattern": "_" * len(ko)}}, **extra}
+
+
+def mock_batch(ctx, state):
+    """/sync/batch answers the real fixture batch with state['cards'] (and counts.new_left = state['new_left'] when given)."""
+    def serve(route):
+        data = route.fetch().json()
+        now = data["now"]
+        data["cards"] = [c(now) if callable(c) else c for c in state["cards"]]
+        if "new_left" in state:
+            data["counts"] = {**(data.get("counts") or {}), "new_left": state["new_left"]}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+    ctx.route("**/sync/batch**", serve)
+
+
+def test_spelling_off(browser, base, info, errors):
+    """"No spelling" next to Undo above the input; Undo takes it back; the Words page turns spelling back on (all answered by routes)."""
+    os.makedirs(SHOTS, exist_ok=True)
+    for scheme in ("dark", "light"):
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        state = {"cards": [spelling_card("삽", "shovel", "삽"), spelling_card("파다", "to dig", "파다")]}
+        mock_batch(ctx, state)
+        calls = []
+        def spelling(route):
+            body = json.loads(route.request.post_data)
+            calls.append((urllib.parse.unquote(route.request.url.split("/words/")[1].split("/")[0]), body["off"]))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"lemma": calls[-1][0], "spelling_off": body["off"]}), headers=CORS)
+        ctx.route("**/words/*/spelling", spelling)
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_selector("#typed", timeout=20000)
+        u, o, t = (page.locator(x).bounding_box() for x in ("#undo-low", "#spelling-off", "#typed"))
+        check(u["y"] + u["height"] <= t["y"] and abs(u["y"] - o["y"]) < 3 and o["x"] > u["x"] + u["width"] - 1, f"spelling off ({scheme}): Undo above the input, 'No spelling' right of it {u} {o}")
+        check(page.is_disabled("#undo-low") and page.inner_text("#spelling-off") == "No spelling", f"spelling off ({scheme}): Undo is disabled with nothing to undo")
+        page.screenshot(path=f"{SHOTS}/batch-web-spelling-ask-{scheme}.png")
+        if scheme == "light":
+            ctx.close()
+            continue
+        page.click("#spelling-off")
+        page.wait_for_function("document.getElementById('prompt-en')?.textContent === 'to dig'")
+        check(page.inner_text("#toast").startswith("Spelling is off for 삽"), f"spelling off: toast says it ({page.inner_text('#toast')!r})")
+        page.wait_for_function("document.getElementById('c-sync').textContent === 'Synced'", timeout=10000)
+        check(calls == [("삽", True)], f"spelling off: POST /words/삽/spelling {{off: true}} {calls}")
+        check(page.is_enabled("#undo-low") and page.is_enabled("#undo"), "spelling off: Undo is enabled now")
+        page.screenshot(path=f"{SHOTS}/batch-web-spelling-off-toast.png")
+        page.click("#undo-low")
+        page.wait_for_function("document.getElementById('prompt-en')?.textContent === 'shovel'")
+        page.wait_for_function("document.getElementById('c-sync').textContent === 'Synced'", timeout=10000)
+        check(calls == [("삽", True), ("삽", False)], f"spelling off: Undo brings the card back first and sends spelling_on {calls}")
+        check(page.is_disabled("#undo-low"), "spelling off: nothing left to undo after that")
+        # the old Undo button (and key z) also takes it back; an answer ends it
+        page.click("#spelling-off")
+        page.wait_for_function("document.getElementById('prompt-en')?.textContent === 'to dig'")
+        page.click("#undo")
+        page.wait_for_function("document.getElementById('prompt-en')?.textContent === 'shovel'")
+        check(page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).history.length") == 0, "spelling off: the top Undo button takes back the spelling-off, not an answer")
+        page.click("#spelling-off")
+        type_and_check(page, "파다")
+        page.click("#good")
+        page.wait_for_selector("#extra, #refresh, #prompt-en, #show")
+        check(page.is_enabled("#undo") and page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).history.length") == 1, "spelling off: after an answer, Undo is the answer's again")
+        ctx.close()
+
+    # the Words page: badge, chip and the button that turns it back on (online only)
+    now = int(time.time() * 1000)
+    word = fake_word("삽", "shovel", [("spelling", 2, now + 3 * 86400e3), ("listening", 1, now - 1000)], servable=14)
+    word["cards"][0]["suspended"] = True
+    word["spelling_off"] = True
+    word2 = fake_word("파다", "to dig", [("spelling", 3, now + 20 * 60e3), ("listening", 0, None)], servable=2)
+    word2["cards"][0]["suspended"] = False
+    word2["spelling_off"] = False
+    fake = {"now": now, "day": "2026-12-24", "new_per_day": 10, "new_limit": 10, "new_left": 4, "counts": {"studying": 2, "next": 0, "creating": 0, "waiting": 0, "problems": 0, "learning_in_vocab": 2},
+            "studying": [word, word2], "next": [], "waiting": [], "problems": [], "sync": None}
+    for label, vp in (("phone", {"width": 390, "height": 844}), ("desktop", {"width": 1100, "height": 800})):
+        ctx = new_context(browser, base, info, viewport=vp)
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme="dark")
+        calls = []
+        page.route("**/words", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(fake), headers=CORS))
+        def spelling(route):
+            body = json.loads(route.request.post_data)
+            calls.append((urllib.parse.unquote(route.request.url.split("/words/")[1].split("/")[0]), body["off"]))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"lemma": "삽", "spelling_off": body["off"]}), headers=CORS)
+        page.route("**/words/*/spelling", spelling)
+        page.goto(base + "#words")
+        page.wait_for_selector("#words-list .word-row", timeout=15000)
+        badge = page.inner_text('.word-row[data-lemma="삽"] .word-badge[data-kind="spelling"]')
+        check(badge == "S off" and page.inner_text('.word-row[data-lemma="파다"] .word-badge[data-kind="spelling"]') != "S off", f"words ({label}): the spelling badge of a word with spelling off says 'S off' ({badge!r})")
+        page.click('.word-row[data-lemma="삽"] .word-main')
+        check(page.inner_text('.word-row[data-lemma="삽"] .word-spelling') == "Turn spelling on" and "spelling off" in page.inner_text('.word-row[data-lemma="삽"] .word-card-chip[data-kind="spelling"]'),
+              f"words ({label}): the detail has 'Turn spelling on' and the chip says spelling off")
+        page.click('.word-row[data-lemma="파다"] .word-main')
+        check(page.inner_text('.word-row[data-lemma="파다"] .word-spelling') == "Turn spelling off", f"words ({label}): a word with spelling on offers 'Turn spelling off'")
+        page.screenshot(path=f"{SHOTS}/batch-web-words-spelling-off{'' if label == 'phone' else '-desktop'}.png")
+        page.click('.word-row[data-lemma="삽"] .word-spelling')
+        page.wait_for_function("document.getElementById('toast').textContent === 'Spelling is on'")
+        check(calls == [("삽", False)], f"words ({label}): Turn spelling on sends POST /words/삽/spelling {{off: false}} {calls}")
+        ctx.close()
+
+
+def test_hide_answer_spelling(browser, base, info, errors):
+    """The top-left button of a checked spelling answer is "Hide answer": back to typing, the typed text kept."""
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    mock_batch(ctx, {"cards": [spelling_card("삽", "shovel", "삽"), spelling_card("파다", "to dig", "파다")]})
+    page = open_app(ctx, base, errors)
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_selector("#typed", timeout=20000)
+    type_and_check(page, "삼")
+    check(page.inner_text("#hide-answer") == "Hide answer" and page.locator("#undo-low").count() == 0, "hide answer: a checked spelling card has 'Hide answer' where Undo was")
+    h, a, g = (page.locator(x).bounding_box() for x in ("#hide-answer", "#again", "#good"))
+    check(h["y"] + h["height"] <= a["y"] and h["x"] <= a["x"] + 2, f"hide answer: above-left of Again and Good {h} {a}")
+    page.screenshot(path=f"{SHOTS}/batch-web-spelling-answer.png")
+    page.click("#hide-answer")
+    page.wait_for_selector("#typed")
+    page.wait_for_function("document.activeElement.id === 'typed'")
+    check(page.input_value("#typed") == "삼" and page.locator("#verdict").count() == 0, "hide answer: back to the input with the typed text kept and focused")
+    check(page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).history.length") == 0 and page.inner_text("#prompt-en") == "shovel", "hide answer: nothing was answered or undone")
+    page.screenshot(path=f"{SHOTS}/batch-web-spelling-after-hide.png")
+    page.fill("#typed", "삽")
+    page.press("#typed", "Enter")
+    page.wait_for_selector("#verdict")
+    check("Correct" in page.inner_text("#verdict"), "hide answer: the text can be changed and checked again")
+    page.locator("#hide-answer").blur()
+    page.keyboard.press("h")
+    page.wait_for_selector("#typed")
+    check(page.input_value("#typed") == "삽", "hide answer: key h does it too")
+    # listening keeps its own 'Hide sentence'
+    ctx.close()
+
+
+def test_extra_menu_and_banner(browser, base, info, errors):
+    """⋮ menu 'Add N new cards' at any time; the 'Reviewing ahead' banner for a not-yet-due card with no new cards left."""
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    soon = lambda now: spelling_card("파다", "to dig", "파다", state=1, due=now + 8 * 60_000, preview={"again": {"state": 1, "due": now + 60_000, "in": 60000, "stability": 1}, "good": {"state": 2, "due": now + 86400_000, "in": 86400000, "stability": 2}})
+    state = {"cards": [soon], "new_left": 0}
+    mock_batch(ctx, state)
+    extra = []
+    def extra_new(route):
+        extra.append(route.request.post_data)
+        state["cards"] = [spelling_card("삽", "shovel", "삽", state=0), soon]  # the next batch has the new cards
+        state["new_left"] = 9
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"day": "2026-12-24", "extra": 10}), headers=CORS)
+    ctx.route("**/cards/extra-new", extra_new)
+    page = open_app(ctx, base, errors)
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_selector("#typed", timeout=20000)
+    check(page.is_visible("#early-banner") and re.fullmatch(r"Reviewing ahead: due in [78] min\. Click to study \d+ more new cards\.", page.inner_text("#early-banner")) is not None, f"banner: shown for a card due in 8 min with no new cards left ({page.inner_text('#early-banner')!r})")
+    page.screenshot(path=f"{SHOTS}/batch-web-early-banner.png")
+    page.click("#early-banner")
+    page.wait_for_function("document.getElementById('prompt-en')?.textContent === 'shovel'", timeout=10000)
+    check(len(extra) == 1 and page.is_hidden("#early-banner") and page.inner_text("#c-new") == "1", f"banner: a click adds new cards and the new card shows (extra-new {extra})")
+    # menu in the middle of a card: it keeps the card and what was typed
+    page.fill("#typed", "삼")
+    page.click("#more")
+    check(page.is_visible("#more-menu") and re.fullmatch(r"Add \d+ new cards", page.inner_text("#menu-extra")) is not None and page.locator("#menu-split").count() == 0,
+          f"menu: ⋮ opens a menu with Add N new cards, no split item on a spelling card ({page.inner_text('#more-menu')!r})")
+    page.screenshot(path=f"{SHOTS}/batch-web-menu-open.png")
+    page.keyboard.press("Escape")
+    check(page.is_hidden("#more-menu"), "menu: Escape closes it")
+    page.click("#more")
+    page.mouse.click(200, 400)
+    check(page.is_hidden("#more-menu"), "menu: a click outside closes it")
+    page.click("#more")
+    page.click("#menu-extra")
+    page.wait_for_function("document.getElementById('toast').textContent.startsWith('Added')", timeout=10000)
+    check(len(extra) == 2 and page.input_value("#typed") == "삼" and page.inner_text("#prompt-en") == "shovel", f"menu: Add N new cards works mid-card and keeps the card and the typed text ({len(extra)})")
+    # not for a due card
+    ctx.close()
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    mock_batch(ctx, {"cards": [lambda now: spelling_card("파다", "to dig", "파다", state=1, due=now - 1000)], "new_left": 0})
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#typed", timeout=20000)
+    check(page.is_hidden("#early-banner"), "banner: not shown for a card that is due")
+    ctx.close()
+    # still new cards in the queue: no banner either
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    mock_batch(ctx, {"cards": [soon, spelling_card("삽", "shovel", "삽", state=0)], "new_left": 5})
+    page = open_app(ctx, base, errors)
+    page.wait_for_selector("#typed", timeout=20000)
+    check(page.is_hidden("#early-banner") and page.inner_text("#prompt-en") == "shovel", "banner: not shown while a new card is left")
+    ctx.close()
+
+
+SPLIT_KO = "발밑을 고르다"
+SPLIT_WORDS = {"발": {"en": "foot", "hanja": [], "state": "known"}, "밑": {"en": "underneath", "hanja": [], "state": "learning"}, "을": {"en": "object particle", "hanja": [], "state": "known"},
+               "고르다": {"en": "to choose", "hanja": [], "state": "learning"}, "보다": {"en": "to see", "hanja": [], "state": "known"},
+               "발밑": {"en": "underfoot", "hanja": [], "state": "unknown"}}
+
+
+def split_sentence(ko, last, fixed=False):
+    head = [[0, 2, "발밑"], [2, 3, "을"]] if fixed else [[0, 1, "발"], [1, 2, "밑"], [2, 3, "을"]]
+    a = ko.index(" ") + 1
+    return {"segs": head + [[a, a + len(last), last]], "words": {k: dict(v) for k, v in SPLIT_WORDS.items()}}
+
+
+def test_split_fix(browser, base, info, errors):
+    """Fix word split: merge 발 + 밑 on one sentence, saved with POST /split-fixes; another sentence with the same chunk shows the merged word."""
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    ALT_KO = "발밑을 보다"
+    card = popup_card("sa1")
+    card["prompt"].update({"ko": SPLIT_KO, "lemma": "고르다", "origin": "", **split_sentence(SPLIT_KO, "고르다")})
+    alt = {"sentenceId": "sa2", "audioUrl": "/audio/sa2", "ko": ALT_KO, "en": "alt sentence", "lemma": "고르다", "word": "to choose", "origin": ""}
+    card["prompt"]["alts"] = [alt]
+    card["state"] = 1
+    card["preview"] = {"again": {"state": 1, "due": int(time.time() * 1000) + 60000, "in": 60000, "stability": 1}, "good": {"state": 2, "due": 0, "in": 86400000, "stability": 5}}
+    mock_batch(ctx, {"cards": [card]})
+    saved = {"fixed": False}
+    posts = []
+    def sentence_words(route):
+        ids = json.loads(route.request.post_data)["ids"]
+        route.fulfill(status=200, content_type="application/json", headers=CORS,
+                      body=json.dumps({"sentences": {i: split_sentence(ALT_KO, "보다", saved["fixed"]) for i in ids}}))
+    ctx.route("**/sentences/words", sentence_words)
+    def split_fix(route):
+        body = json.loads(route.request.post_data)
+        posts.append(body)
+        if body["segs"]:
+            saved["fixed"] = True
+        else:
+            saved["fixed"] = False
+        route.fulfill(status=200, content_type="application/json", headers=CORS,
+                      body=json.dumps({"chunk": "발밑을", "chunks": ["발밑을"], "sentences": {body["sentenceId"]: split_sentence(SPLIT_KO, "고르다", saved["fixed"])}}))
+    ctx.route("**/split-fixes", split_fix)
+    page = open_app(ctx, base, errors)
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_selector("#show", timeout=20000)
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.alts.every(a => a.segs)", timeout=20000)
+    page.click("#more")
+    check(page.locator("#menu-split").count() == 0, "split: no 'Fix word split' before the answer is shown")
+    page.keyboard.press("Escape")
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.textContent)") == ["발", "밑", "을", "고르다"], "split: the sentence starts as four words")
+    page.click("#more")
+    page.click("#menu-split")
+    page.wait_for_selector("#split-dialog[open]")
+    check(page.locator(".sp-chunk").count() == 2 and page.locator('.sp-chunk[data-core="발밑을"] .sp-run').count() == 3, "split: the dialog lists the chunks with a run per word")
+    page.screenshot(path=f"{SHOTS}/batch-web-split-before.png")
+    # reset a chunk (no changes before it): sends segs null naming the chunk
+    page.click('.sp-chunk[data-core="발밑을"] .sp-reset')
+    page.click("#split-save")
+    page.wait_for_selector("#split-dialog", state="hidden")
+    check(posts == [{"sentenceId": "sa1", "segs": None, "at": [0, 3]}], f"split: Reset to default then Save sends segs null with the chunk {posts}")
+    posts.clear()
+    page.click("#more")
+    page.click("#menu-split")
+    page.wait_for_selector("#split-dialog[open]")
+    page.click('.sp-chunk[data-core="발밑을"] .sp-toggle[data-i="0"]')
+    check(page.input_value('.sp-chunk[data-core="발밑을"] .sp-lemma-input') == "발밑" and page.locator('.sp-chunk[data-core="발밑을"] .sp-run.joined').count() == 1, "split: joining 발 and 밑 proposes the word 발밑")
+    page.screenshot(path=f"{SHOTS}/batch-web-split-dialog-merged.png")
+    page.fill('.sp-chunk[data-core="발밑을"] .sp-lemma-input', "발밑")
+    page.click("#split-save")
+    page.wait_for_selector("#split-dialog", state="hidden")
+    check(posts == [{"sentenceId": "sa1", "segs": [[0, 2, "발밑"], [2, 3, "을"]]}], f"split: Save sends the merged segs in sentence offsets {posts}")
+    classes = page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.textContent + ':' + e.className)")
+    check(classes == ["발밑:w w-unknown", "을:w w-known", "고르다:w w-learning"], f"split: the sentence shows the merged word with its own state {classes}")
+    page.screenshot(path=f"{SHOTS}/batch-web-split-after-merge.png")
+    # the other sentence with the same chunk was refreshed too: it shows up after Again (the card comes back with sa2)
+    alt_segs = page.evaluate("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.alts[0].segs")
+    check(alt_segs[0] == [0, 2, "발밑"], f"split: the other sentence with the chunk got the fixed split {alt_segs}")
+    page.keyboard.press("1")
+    page.wait_for_function("JSON.parse(localStorage.getItem('korean-srs:state')).queue[0].prompt.sentenceId === 'sa2'", timeout=10000)
+    page.click("#show")
+    page.wait_for_selector("#ans-ko .w")
+    check(page.eval_on_selector_all("#ans-ko .w", "es => es.map(e => e.textContent + ':' + e.className)")[0] == "발밑:w w-unknown", "split: the second sentence shows the merged word too")
     ctx.close()
 
 

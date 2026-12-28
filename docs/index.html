@@ -50,7 +50,10 @@
         <span class="c-learn">Learning <b id="c-learn">0</b></span>
         <span class="c-review">Review <b id="c-review">0</b></span>
         <span id="c-sync" class="c-sync muted"></span>
+        <button id="more" type="button" class="more" aria-label="More" aria-haspopup="menu" aria-expanded="false" title="More">⋮</button>
+        <div id="more-menu" class="more-menu" role="menu" hidden></div>
       </div>
+      <button id="early-banner" type="button" class="early-banner" hidden></button>
       <div id="card" class="card"></div>
       <div id="dock" class="dock"></div>
       <div id="actions" class="actions">
@@ -77,6 +80,16 @@
         <button value="ok" type="submit" class="primary" id="confirm-ok">OK</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="split-dialog" aria-label="Fix word split">
+    <h2>Fix word split</h2>
+    <div id="split-body" class="split-body"></div>
+    <p id="split-error" class="split-error" role="alert" hidden></p>
+    <div class="dlg-buttons">
+      <button id="split-cancel" type="button">Cancel</button>
+      <button id="split-save" type="button" class="primary">Save</button>
+    </div>
   </dialog>
 
   <audio id="player" preload="auto"></audio>

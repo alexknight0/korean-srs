@@ -60,6 +60,10 @@ export const getBatch = (limit = 30, kind = null) => request(`/sync/batch?limit=
 export const postReviews = (events) => request("/sync/reviews", { method: "POST", body: { device: "web", events } });
 export const extraNew = (n) => request("/cards/extra-new", { method: "POST", body: n ? { n } : {} });
 export const wordAction = (lemma, action) => request(`/words/${q(lemma)}/${action}`, { method: "POST" });
+/** Turns the spelling card of a word off (`off` true) or back on: POST /words/:lemma/spelling. Resolves {lemma, spelling_off}. */
+export const spellingOff = (lemma, off) => request(`/words/${q(lemma)}/spelling`, { method: "POST", body: { off: !!off } });
+/** Saves the corrected split of one chunk of a sentence (POST /split-fixes); `segs` null resets (name the chunk in `extra`: {at: [a, b]} or {chunk}). Resolves {chunk, chunks, sentences}. */
+export const splitFix = (sentenceId, segs, extra = {}) => request("/split-fixes", { method: "POST", body: { sentenceId, segs, ...extra } });
 /** Sets a word to known | learning | unknown in the vocab API (through the Worker). Resolves {lemma, status, applied, state, delay}. */
 export const setWordState = (lemma, status, at) => request(`/words/${q(lemma)}/state`, { method: "POST", body: at ? { status, at } : { status } });
 /** What deleting a word removes (for the confirm step): {lemma, english, base, sense_gloss, in_malmun, in_vocab, cards, reviews, sentences, audio, variants: [{key, gloss}]}. */
