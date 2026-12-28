@@ -719,6 +719,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         val speed = if (slow) slowSpeed else 1f
         mp.playbackParams = PlaybackParams().setSpeed(speed)
         if (runCatching { mp.currentPosition }.getOrDefault(1) > 50) mp.seekTo(0) // (already at the start after a rewind or a fresh prepare)
+        starting = true // (at once, before the first frame of the bar loop)
         mp.start()
         if (!hfActive) warmer.keep() // keep the output awake for the replays that follow
         playing = true
@@ -742,8 +743,9 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             try {
             while (playing && player === mp && dur > 0) {
                 val now = android.os.SystemClock.uptimeMillis()
-                // A spinner until the bar starts moving (= the sound is heard); not for the first 120 ms, so a quick start doesn't flash it.
-                starting = shown == 0f && now - asked > 120
+                // Dimmed with a spinner from the tap until the bar starts moving (= the sound is heard). From the first
+                // moment (Alex: a delay before it showed felt like the tap was missed).
+                starting = shown == 0f
                 val ts = runCatching { mp.timestamp }.getOrNull()
                 val measured = ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0
                 val sinceStart = (now - asked).toFloat()
@@ -777,7 +779,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             } finally { starting = false }
         }
         true
-    } catch (e: Exception) { false }
+    } catch (e: Exception) { starting = false; false } // (start failed: no bar loop will clear it)
 
     private var speedChanged = false
 
