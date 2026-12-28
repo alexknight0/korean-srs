@@ -119,3 +119,96 @@ test('forgetWord drops the cards, history, answers and queued changes of a word 
   forgetWord('사과#kr1.1');
   assert.deepEqual(S.queue.map((c) => c.id), ['사과:spelling']);
 });
+
+const resp = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+const reset = () => Object.assign(S, { queue: [], history: [], events: [], ops: [], meta: null, rejected: 0 });
+
+test('F3/F4: typed is cut to 200 characters; a refused event or op is dropped and the rest is still sent', async () => {
+  const { answer } = await import('../offline.js');
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  reset();
+  setTokenSource(async () => 't');
+  const card = (id) => ({ id, kind: 'spelling', lemma: id, prompt: {}, reps: 0 });
+  const a = answer(card('a:spelling'), 3, { typed: 'x'.repeat(500) });
+  assert.equal(a.typed.length, 200);
+  answer(card('b:spelling'), 3, { typed: 'ok' });
+  answer(card('c:spelling'), 3, { typed: 'ok' });
+  const posted = [];
+  globalThis.fetch = async (url, init) => {
+    const ids = JSON.parse(init.body).events.map((e) => e.cardId);
+    posted.push(ids);
+    if (ids.length > 1 || ids[0] === 'b:spelling') return resp({ error: 'bad' }, 400); // b can never be sent
+    return resp({ applied: ids, duplicate: [], rejected: [], cards: [] });
+  };
+  assert.equal((await flush()).ok, true);
+  assert.equal(S.events.length, 0, 'the refused event is gone, the others were accepted');
+  assert.deepEqual(posted.slice(1), [['a:spelling'], ['b:spelling'], ['c:spelling']]);
+  // events the server lists in `rejected` are dropped too
+  answer(card('d:spelling'), 3);
+  globalThis.fetch = async () => resp({ applied: [], duplicate: [], rejected: [{ id: S.events[0].id, reason: 'x' }], cards: [] });
+  await flush();
+  assert.equal(S.events.length, 0);
+  // ops: a 400 drops that op only, and ops go by identity
+  S.ops = [{ type: 'bad', sentenceId: 's1' }, { type: 'bad', sentenceId: 's2' }];
+  const sent = [];
+  globalThis.fetch = async (url) => { sent.push(url); return url.includes('s1') ? resp({}, 400) : resp({ ok: true }); };
+  assert.equal((await flush()).ok, true);
+  assert.equal(sent.length, 2);
+  assert.equal(S.ops.length, 0);
+});
+
+test('F7: an op added while another is being sent is not lost', async () => {
+  reset();
+  S.ops = [{ type: 'bad', sentenceId: 's1' }];
+  setTokenSource(async () => 't');
+  let first = true; const urls = [];
+  globalThis.fetch = async (url) => { urls.push(url); if (first) { first = false; S.ops.unshift({ type: 'bad', sentenceId: 'new' }); } return resp({ ok: true }); };
+  await flush();
+  assert.equal(S.ops.length, 0, 'both were sent and each dropped by identity (shift() would have dropped the new one unsent)');
+  assert.ok(urls[0].includes('s1') && urls[1].includes('new'), 'each op sent once');
+});
+
+test('F8: the learning wait after an answer is now + step, not the server clock due', async () => {
+  const { answer } = await import('../offline.js');
+  reset();
+  const now = 1_000_000;
+  S.meta = { now: now + 3_600_000 }; // the server clock is an hour ahead of this device
+  const card = { id: 'a:spelling', kind: 'spelling', lemma: 'a', reps: 0, prompt: {}, preview: { good: { state: 1, due: now + 3_600_000 + 600_000, in: 600_000, stability: 1 }, again: { state: 1, due: now + 3_600_000 + 60_000, in: 60_000, stability: 1 } } };
+  S.queue = [card];
+  answer(card, 3, {}, now);
+  assert.equal(S.queue[0].localDue, now + 600_000);
+  // no `in` (old preview): due minus the batch's server time
+  const c2 = { ...card, id: 'b:spelling', preview: { good: { state: 1, due: now + 3_600_000 + 300_000, stability: 1 } } };
+  answer(c2, 3, {}, now);
+  assert.equal(S.queue.find((c) => c.id === 'b:spelling').localDue, now + 300_000);
+});
+
+test('F2 + F6: learning cards due later wait after a refill; a batch fetched across an answer is dropped and fetched again', async () => {
+  const { refill, answer } = await import('../offline.js');
+  reset();
+  setTokenSource(async () => 't');
+  const sNow = 5_000_000_000;
+  const batch = () => ({ now: sNow, day: 1, settings: {}, counts: {}, cards: [
+    { id: 'l:spelling', kind: 'spelling', lemma: 'l', state: 1, due: sNow + 300_000, prompt: {} },
+    { id: 'r:spelling', kind: 'spelling', lemma: 'r', state: 2, due: sNow - 1, prompt: {} },
+    { id: 'o:spelling', kind: 'spelling', lemma: 'o', state: 3, due: sNow - 5, prompt: {} }] });
+  let gets = 0;
+  const live = { id: 'x:spelling', kind: 'spelling', lemma: 'x', reps: 0, prompt: {} };
+  globalThis.fetch = async (url, init) => {
+    if (url.includes('/sync/batch')) {
+      gets++;
+      if (gets === 1) { S.queue = [live]; answer(live, 3); } // answered while the batch was on its way, page then sent it
+      return resp(batch());
+    }
+    S.events = []; // the answer reaches the server
+    return resp({ applied: [], duplicate: [], rejected: [], cards: [] });
+  };
+  const before = Date.now();
+  const r = await refill();
+  assert.equal(r.ok, true);
+  assert.equal(gets, 2, 'the first batch was stale');
+  const byId = Object.fromEntries(S.queue.map((c) => [c.id, c]));
+  assert.ok(byId['l:spelling'].localDue >= before + 300_000 && byId['l:spelling'].localDue <= Date.now() + 300_000);
+  assert.equal(byId['r:spelling'].localDue, undefined);
+  assert.equal(byId['o:spelling'].localDue, undefined, 'already due');
+});

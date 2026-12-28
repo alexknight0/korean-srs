@@ -10,6 +10,12 @@ const AUDIO_CACHE = "korean-srs-audio-3";
 if (typeof caches !== "undefined") for (const old of ["korean-srs-audio", "korean-srs-audio-2"]) caches.delete(old).catch(() => {});
 const LEARN_AHEAD = 20 * 60_000; // same window as the server's learning cards
 const MAX_HISTORY = 100;
+const MAX_TYPED = 200; // the server refuses longer typed text (and a refused event never syncs): cut it here
+
+// Counts local changes (answers, undos, word actions). refill compares it before and after the fetch: a batch that was
+// on its way while the user answered is stale (the server did not know that answer, it could bring the card back).
+// A counter, not pendingCount: the page sends every answer at once, so nothing is pending by the time the batch arrives.
+let changes = 0;
 
 export const S = {
   uid: null,
@@ -78,6 +84,8 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now().to
  * `extra` is merged into the event (typed / sentenceId).
  */
 export function answer(card, rating, extra = {}, now = Date.now()) {
+  changes++;
+  if (typeof extra.typed === "string") extra = { ...extra, typed: extra.typed.slice(0, MAX_TYPED) };
   const ev = { id: uuid(), cardId: card.id, rating, at: now, ...extra };
   S.events.push(ev);
   S.history.push({ eventId: ev.id, card: structuredClone(card), ms: ev.ms });
@@ -85,10 +93,13 @@ export function answer(card, rating, extra = {}, now = Date.now()) {
   S.queue = S.queue.filter((c) => c.id !== card.id);
   const p = card.preview?.[rating === 3 ? "good" : "again"];
   if (p) {
-    if ((p.state === 1 || p.state === 3) && p.due - now <= LEARN_AHEAD) {
+    // The wait is the step length (the preview's `in`, else due minus the batch's server time), added to this device's clock:
+    // the absolute `due` is on the server's clock, which may differ.
+    const wait = p.in ?? p.due - (S.meta?.now ?? now);
+    if ((p.state === 1 || p.state === 3) && wait <= LEARN_AHEAD) {
       // Learning step: back into the queue at its due time. The preview of the step after this one is not
       // known until the server answers (applyServerCards fills it in), so it is cleared.
-      S.queue.push({ ...nextSentence(card), state: p.state, due: p.due, stability: p.stability, isNew: false, reps: card.reps + 1, preview: null, localDue: p.due });
+      S.queue.push({ ...nextSentence(card), state: p.state, due: p.due, stability: p.stability, isNew: false, reps: card.reps + 1, preview: null, localDue: now + wait });
     }
   } else if (rating === 1) {
     S.queue.push({ ...nextSentence(card), isNew: false, preview: null, localDue: now + 60_000 }); // no preview offline: retry in a minute
@@ -110,6 +121,7 @@ export function nextSentence(card) {
 export function undo(now = Date.now()) {
   const h = S.history.pop();
   if (!h) return null;
+  changes++;
   S.queue = S.queue.filter((c) => c.id !== h.card.id);
   const card = { ...h.card };
   delete card.localDue;
@@ -122,6 +134,7 @@ export function undo(now = Date.now()) {
 
 /** Local effect of a bad sentence: the card leaves the queue; the server stops serving that sentence. */
 export function badSentence(card) {
+  changes++;
   S.queue = S.queue.filter((c) => c.id !== card.id);
   S.ops.push({ type: "bad", sentenceId: card.prompt.sentenceId });
   save();
@@ -129,6 +142,7 @@ export function badSentence(card) {
 
 /** Local effect of suspend / I know this word: both cards of the lemma leave the queue. */
 export function wordAction(lemma, type) {
+  changes++;
   S.queue = S.queue.filter((c) => c.lemma !== lemma);
   S.ops.push({ type, lemma });
   save();
@@ -137,6 +151,7 @@ export function wordAction(lemma, type) {
 /** Known / Learning / Unknown from the word popup: applied here at once and sent later with the rest (one pending change
  *  per word: a newer tap replaces an unsent one). */
 export function queueWordState(lemma, status) {
+  changes++;
   setWordState(lemma, status);
   S.ops = S.ops.filter((o) => !(o.type === "state" && o.lemma === lemma));
   S.ops.push({ type: "state", lemma, status, at: Date.now() }); // `at`: a word deleted since then is not brought back by this change
@@ -147,6 +162,7 @@ export function queueWordState(lemma, status) {
  *  word, its separate meanings) is sent any more (the server would refuse them: unknown card / 404). */
 export function forgetWord(lemma) {
   const mine = (l) => l === lemma || (!lemma.includes("#") && String(l).startsWith(`${lemma}#`));
+  changes++;
   const lemmaOf = (cardId) => cardId.slice(0, cardId.lastIndexOf(":"));
   S.queue = S.queue.filter((c) => !mine(c.lemma));
   S.history = S.history.filter((h) => !mine(h.card.lemma));
@@ -179,6 +195,15 @@ function applyServerCards(cards) {
   }
 }
 
+/** The server took (or refused for good) these events: they leave the queue and the cards it reports refresh the queue. */
+function acceptEvents(r, sent) {
+  const done = new Set(sent.map((e) => e.id));
+  S.events = S.events.filter((e) => !done.has(e.id));
+  S.rejected += r.rejected?.length ?? 0;
+  applyServerCards(r.cards);
+  save();
+}
+
 let flushing = null;
 
 /**
@@ -194,12 +219,19 @@ async function doFlush() {
   try {
     while (S.events.length) {
       const chunk = S.events.slice(0, 200);
-      const r = await api.postReviews(chunk);
-      const done = new Set(chunk.map((e) => e.id));
-      S.events = S.events.filter((e) => !done.has(e.id));
-      S.rejected += r.rejected?.length ?? 0;
-      applyServerCards(r.cards);
-      save();
+      let r;
+      try { r = await api.postReviews(chunk); } catch (e) {
+        if (e.kind !== "bad") throw e;
+        // The server refused the whole request: find the event it cannot take, drop it and keep sending the rest.
+        for (const ev of chunk) {
+          try { acceptEvents(await api.postReviews([ev]), [ev]); } catch (e1) {
+            if (e1.kind !== "bad") throw e1;
+            acceptEvents({}, [ev]); S.rejected++;
+          }
+        }
+        continue;
+      }
+      acceptEvents(r, chunk); // events in r.rejected were refused for good: they are dropped with the rest
     }
     while (S.ops.length) {
       const op = S.ops[0];
@@ -213,9 +245,9 @@ async function doFlush() {
           continue;
         } else await api.wordAction(op.lemma, op.type === "known" ? "known" : "suspend");
       } catch (e) {
-        if (e.kind !== "notfound") throw e; // a word or sentence the server does not know is dropped
+        if (e.kind !== "notfound" && e.kind !== "bad") throw e; // a word or sentence the server does not know, or refuses on its own (400), is dropped
       }
-      S.ops.shift();
+      S.ops = S.ops.filter((x) => x !== op); // by identity: a tap meanwhile may have changed the list
       save();
     }
     return { ok: true };
@@ -228,20 +260,29 @@ async function doFlush() {
 
 /** Replaces the queue with a fresh batch. Only after everything pending was sent, so the server's view is current. */
 export async function refill(limit = 30) {
-  const f = await flush();
-  if (!f.ok || pendingCount()) return { ok: false, error: f.error };
-  try {
-    const b = await api.getBatch(limit, mode() === "all" ? null : mode());
-    S.meta = { now: b.now, day: b.day, settings: b.settings, counts: b.counts };
-    S.queue = b.cards;
-    save();
-    prefetchAudio().catch(() => {});
-    fillAltWords().catch(() => {});
-    return { ok: true };
-  } catch (e) {
-    if (e instanceof api.ApiError && (e.kind === "unauthorized" || e.kind === "forbidden")) throw e;
-    return { ok: false, error: e };
+  // A batch fetched while the user answered is stale (see `changes`): it is thrown away and fetched once more after
+  // sending that answer; ok=false with no error if that happens twice.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const f = await flush();
+    if (!f.ok || pendingCount()) return { ok: false, error: f.error };
+    const before = changes;
+    try {
+      const b = await api.getBatch(limit, mode() === "all" ? null : mode());
+      if (changes !== before) continue;
+      const here = Date.now();
+      S.meta = { now: b.now, day: b.day, settings: b.settings, counts: b.counts };
+      // A learning card not yet due waits here too: its due, measured from the batch's server time, on this device's clock.
+      S.queue = b.cards.map((c) => ((c.state === 1 || c.state === 3) && c.due > b.now ? { ...c, localDue: here + (c.due - b.now) } : c));
+      save();
+      prefetchAudio().catch(() => {});
+      fillAltWords().catch(() => {});
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof api.ApiError && (e.kind === "unauthorized" || e.kind === "forbidden")) throw e;
+      return { ok: false, error: e };
+    }
   }
+  return { ok: false };
 }
 
 /** The batch gives only each listening card's first sentence its word data (segs/words, for the tap popup); the
