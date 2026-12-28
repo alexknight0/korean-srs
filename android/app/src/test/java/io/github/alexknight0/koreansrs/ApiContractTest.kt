@@ -168,4 +168,17 @@ class ApiContractTest {
         assertEquals("It has no cards or reviews in Malmun yet.", empty[0])
         assertEquals(2, empty.size)
     }
+
+    @Test
+    fun splitFixRequestAndResponseMatchTheContract() {
+        val req = io.github.alexknight0.koreansrs.model.SplitFixRequest("p1", listOf(io.github.alexknight0.koreansrs.model.Seg(0, 2, "발밑"), io.github.alexknight0.koreansrs.model.Seg(2, 3, "에")))
+        assertEquals("""{"sentenceId":"p1","segs":[[0,2,"발밑"],[2,3,"에"]]}""", MalmunJson.encodeToString(io.github.alexknight0.koreansrs.model.SplitFixRequest.serializer(), req))
+        val reset = io.github.alexknight0.koreansrs.model.SplitFixRequest("p1", null, at = listOf(0, 3))
+        assertEquals("""{"sentenceId":"p1","at":[0,3]}""", MalmunJson.encodeToString(io.github.alexknight0.koreansrs.model.SplitFixRequest.serializer(), reset))
+        val r = MalmunJson.decodeFromString<io.github.alexknight0.koreansrs.model.SplitFixResponse>(
+            """{"chunk":"발밑에","chunks":["발밑에"],"sentences":{"p1":{"segs":[[0,2,"발밑"],[2,3,"에"]],"words":{"발밑":{"en":"ground","state":"unknown"}}}}}""")
+        assertEquals("발밑에", r.chunk)
+        assertEquals(listOf("발밑", "에"), r.sentences.getValue("p1").segs.map { it.lemma })
+        assertEquals("ground", r.sentences.getValue("p1").words.getValue("발밑").en)
+    }
 }

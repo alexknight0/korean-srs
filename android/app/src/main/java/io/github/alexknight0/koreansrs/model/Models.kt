@@ -188,6 +188,15 @@ fun Card.withAltWords(found: Map<String, SentenceWords>): Card {
     }))
 }
 
+/** The card with the word data of [found] put into its prompt and alts, replacing what they had (a split was fixed: sentences
+ *  with no word data in [found] stay as they are). */
+fun Card.withFixedWords(found: Map<String, SentenceWords>): Card {
+    if (kind != "listening") return this
+    fun Prompt.fix(): Prompt = sentenceId?.let { found[it] }?.takeIf { it.segs.isNotEmpty() }?.let { copy(segs = it.segs, words = it.words) } ?: this
+    val p = prompt.fix().let { it.copy(alts = it.alts.map { a -> a.fix() }) }
+    return if (p == prompt) this else copy(prompt = p)
+}
+
 @Serializable
 data class Batch(
     val now: Long,
@@ -251,11 +260,19 @@ data class ReviewsResponse(
     val acknowledged: Set<String> get() = (applied + duplicate + rejected.mapNotNull { it.id }).toSet()
 }
 
-/** A word or sentence action waiting to be sent: type is "bad" (sentenceId), "suspend" or "known" (lemma). */
+/** A word or sentence action waiting to be sent: type is "bad" (sentenceId), "suspend", "known", "spelling_off" or "spelling_on" (lemma). */
 @Serializable
 data class Op(val type: String, val sentenceId: String? = null, val lemma: String? = null, val status: String? = null,
               /** For "state": when the user made the change (ms). The server refuses it when the word was deleted since; files saved before this existed have none. */
               val at: Long? = null)
+
+/** POST /split-fixes: the sentence's word split changed. [segs] are offsets into its ko inside one chunk; null resets the chunk (named by [at] or [chunk]). */
+@Serializable
+data class SplitFixRequest(val sentenceId: String, val segs: List<Seg>? = null, val at: List<Int>? = null, val chunk: String? = null)
+
+/** The answer: the fixed chunk (null when several), and the sentence's new word data. */
+@Serializable
+data class SplitFixResponse(val chunk: String? = null, val chunks: List<String> = emptyList(), val sentences: Map<String, SentenceWords> = emptyMap())
 
 /** GET /words/:lemma/delete-info: what deleting a word would remove (shown in the confirm dialog). */
 @Serializable
@@ -407,7 +424,9 @@ data class Overview(
 
 /** One card of a word on the Words page: [state] 0 new, 1 learning, 2 review, 3 relearning; [due] (ms) is null for a new card. */
 @Serializable
-data class WordCard(val kind: String = "", val state: Int = 0, val due: Long? = null, val reps: Int = 0, val lapses: Int = 0)
+data class WordCard(val kind: String = "", val state: Int = 0, val due: Long? = null, val reps: Int = 0, val lapses: Int = 0,
+                    /** Turned off by hand (a spelling card of a word practised elsewhere); absent on an older Worker. */
+                    val suspended: Boolean = false)
 
 @Serializable
 data class WordSentences(
@@ -442,6 +461,8 @@ data class WordRow(
     @SerialName("sense_gloss") val senseGloss: String? = null,
     /** Sentences per sense of an ordinary word that spreads over senses; null for a variant, a plain word, or on an older Worker. */
     val senses: WordSenses? = null,
+    /** The word's spelling card is turned off (only listening is practised); absent on an older Worker. */
+    @SerialName("spelling_off") val spellingOff: Boolean = false,
 )
 
 /** Active sentences written for each sense gloss of a word (`n`, of which with audio `audio`) and those with no sense. */

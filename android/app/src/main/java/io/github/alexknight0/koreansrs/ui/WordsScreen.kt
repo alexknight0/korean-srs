@@ -330,9 +330,19 @@ private fun RunPanel(c: Controller, s: SyncInfo, now: Long) {
 
 @Composable
 private fun CardBadge(card: WordCard, dark: Boolean) {
+    // A card turned off by hand ("spelling off") shows as "S off" in grey.
+    if (card.suspended) { SpellingOffBadge(card.kind); return }
     val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
     val short = when (card.state) { 1 -> " Lrn"; 2 -> " Rev"; 3 -> " Rel"; else -> "" }
     Text("${if (card.kind == "spelling") "S" else "L"}$short", Modifier.border(1.dp, col, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+        color = col, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+}
+
+/** "S off": the word's spelling card is turned off (only its listening card is practised). */
+@Composable
+private fun SpellingOffBadge(kind: String = "spelling") {
+    val col = MaterialTheme.colorScheme.onSurfaceVariant
+    Text("${if (kind == "spelling") "S" else "L"} off", Modifier.border(1.dp, col, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp, vertical = 1.dp).testTag("badge-spelling-off"),
         color = col, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
 }
 
@@ -354,6 +364,7 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                 val en = if (w.base != null) "(${w.senseGloss ?: w.english})" else w.english
                 Text(en, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 for (card in w.cards) CardBadge(card, dark)
+                if (w.spellingOff && w.cards.none { it.kind == "spelling" }) SpellingOffBadge() // (an older Worker lists no card for it)
                 Text(shortWhere(w, now), Modifier.widthIn(min = 28.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
             if (searching) Text(whereText(e, now), Modifier.padding(start = 15.dp).testTag("word-where-${w.lemma}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -369,7 +380,9 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                         }
                     }
                     Text(sentenceText(w), style = MaterialTheme.typography.bodySmall)
-                    for (card in w.cards) {
+                    for (card in w.cards.filter { it.suspended }) Text("${kindLabel(card.kind)}: off", Modifier.testTag("word-card-off-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (w.spellingOff && w.cards.none { it.kind == "spelling" }) Text("Spelling: off", Modifier.testTag("word-card-off-${w.lemma}"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for (card in w.cards.filter { !it.suspended }) {
                         val col = when (card.state) { 0 -> CountColors.new(dark); 2 -> CountColors.review(dark); else -> CountColors.learning(dark) }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${kindLabel(card.kind)}:", style = MaterialTheme.typography.bodyMedium)
@@ -387,6 +400,9 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                     if (w.inMalmun && !suspended) Button({ c.wordFront(w.lemma) }, Modifier.weight(1f).testTag("word-front"), enabled = !busy) { Text("Move to front") }
                     if (w.inMalmun) OutlinedButton({ c.wordSuspend(w.lemma, !suspended) }, Modifier.weight(1f).testTag("word-suspend"), enabled = !busy) { Text(if (suspended) "Unsuspend" else "Suspend") }
                     if (!w.inMalmun) Text("Not in Malmun yet: run malmun-sync to make its cards.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                }
+                if (w.inMalmun && !suspended) OutlinedButton({ c.wordSpellingOff(w.lemma, !w.spellingOff) }, Modifier.fillMaxWidth().testTag("word-spelling"), enabled = !busy) {
+                    Text(if (w.spellingOff) "Turn spelling on" else "Turn spelling off")
                 }
                 val offline = c.online == false || c.wordsNote?.startsWith("Can't reach") == true || c.wordsNote?.startsWith("Cloudflare") == true
                 OutlinedButton({ c.askDelete(w.lemma) }, Modifier.fillMaxWidth().testTag("word-delete-${w.lemma}"), enabled = !busy && !offline,

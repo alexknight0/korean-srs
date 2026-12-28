@@ -11,6 +11,7 @@ import io.github.alexknight0.koreansrs.model.ReviewsResponse
 import io.github.alexknight0.koreansrs.model.SentenceWords
 import io.github.alexknight0.koreansrs.model.ServerCard
 import io.github.alexknight0.koreansrs.model.withAltWords
+import io.github.alexknight0.koreansrs.model.withFixedWords
 import io.github.alexknight0.koreansrs.model.Settings
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -49,7 +50,16 @@ class Session(
     private fun inMode(c: Card) = mode == "all" || c.kind == mode
 
     val pendingCount get() = state.events.size + state.ops.size
-    val canUndo get() = state.history.isNotEmpty()
+    /** The answer history can be undone, or the last "turn off spelling" can (see [lastSpellingOff]). */
+    val canUndo get() = lastSpellingOff != null || state.history.isNotEmpty()
+
+    /** The spelling card just turned off, while nothing came after it (an answer, a reveal or another card action clears it):
+     *  Undo then turns it back on instead of taking back the last answer. In memory only. */
+    var lastSpellingOff: Card? = null
+        private set
+
+    /** Something else happened on the card: Undo goes back to the answer history. */
+    fun clearSpellingUndo() { lastSpellingOff = null }
 
     /** The card to show now: the first queued card that is ready, else (learn-ahead) the soonest waiting one. */
     fun nextCard(now: Long): Card? {
@@ -92,6 +102,7 @@ class Session(
             queue = queue + card.nextSentence().copy(isNew = false, preview = null, localDue = now + 60_000)
         }
         val history = (state.history + HistoryItem(ev.id, card, rating, typed, sentenceId, ms)).takeLast(MAX_HISTORY)
+        lastSpellingOff = null
         state = state.copy(queue = queue, events = state.events + ev, history = history)
         return ev
     }
@@ -114,12 +125,34 @@ class Session(
     /** Local effect of a bad sentence: the card leaves the queue; the server stops serving the sentence. */
     fun badSentence(card: Card) {
         val sid = card.prompt.sentenceId ?: return
+        lastSpellingOff = null
         state = state.copy(queue = state.queue.filter { it.id != card.id }, ops = state.ops + Op("bad", sentenceId = sid))
     }
 
     /** Local effect of suspend / I know this word ([type] "suspend" or "known"): both cards of the lemma leave the queue. */
     fun wordAction(lemma: String, type: String) {
+        lastSpellingOff = null
         state = state.copy(queue = state.queue.filter { it.lemma != lemma }, ops = state.ops + Op(type, lemma = lemma))
+    }
+
+    /** "No spelling for this word": only this spelling card leaves the queue (its listening card stays) and the server is told
+     *  later. Undo ([undoSpellingOff]) can take it back until something else happens. */
+    fun spellingOff(card: Card) {
+        state = state.copy(queue = state.queue.filter { it.id != card.id }, ops = state.ops + Op("spelling_off", lemma = card.lemma))
+        lastSpellingOff = card
+    }
+
+    /** Takes the last [spellingOff] back: the card is first in the queue again; the server hears "spelling_on", unless the
+     *  "spelling_off" was never sent (then both just vanish). Returns the card, or null if there was nothing to undo. */
+    fun undoSpellingOff(): Card? {
+        val card = lastSpellingOff ?: return null
+        lastSpellingOff = null
+        val unsent = state.ops.lastOrNull { it.type == "spelling_off" && it.lemma == card.lemma }
+        state = state.copy(
+            queue = listOf(card) + state.queue.filter { it.id != card.id },
+            ops = if (unsent != null) state.ops.filterNot { it === unsent } else state.ops + Op("spelling_on", lemma = card.lemma),
+        )
+        return card
     }
 
     /** After a word's state changed on the server: every saved card (queue and undo history) showing that lemma gets the new state. */
@@ -148,6 +181,20 @@ class Session(
         if (found.isEmpty()) return
         state = state.copy(queue = state.queue.map { it.withAltWords(found) }, history = state.history.map { it.copy(card = it.card.withAltWords(found)) })
         for (op in state.ops) if (op.type == "state" && op.lemma != null && op.status != null) setWordState(op.lemma, op.status)
+    }
+
+    /** A word split was fixed: [found] (fresh word data from the server) replaces the data of those sentences in the queue and the
+     *  undo history; pending word changes still win over it. */
+    fun refreshWords(found: Map<String, SentenceWords>) {
+        if (found.isEmpty()) return
+        state = state.copy(queue = state.queue.map { it.withFixedWords(found) }, history = state.history.map { it.copy(card = it.card.withFixedWords(found)) })
+        for (op in state.ops) if (op.type == "state" && op.lemma != null && op.status != null) setWordState(op.lemma, op.status)
+    }
+
+    /** Ids of the listening sentences (card prompts and alts, queue and history) whose Korean text contains [chunks]. */
+    fun sentenceIdsWith(chunks: Collection<String>): List<String> {
+        fun Prompt.ids(): List<String> = listOfNotNull(sentenceId.takeIf { id -> id != null && chunks.any { ko.contains(it) } })
+        return (state.queue + state.history.map { it.card }).filter { it.isListening }.flatMap { c -> c.prompt.ids() + c.prompt.alts.flatMap { it.ids() } }.distinct()
     }
 
     /** A word change is still waiting to be sent. */

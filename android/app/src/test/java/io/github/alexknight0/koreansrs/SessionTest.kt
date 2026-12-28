@@ -268,4 +268,85 @@ class SessionTest {
         s.dropOp(first)
         assertEquals("learning", s.nextOp()!!.status)
     }
+
+    // ---- "No spelling for this word"
+    @Test
+    fun spellingOffRemovesOnlyThatCardAndQueuesTheOp() {
+        val s = session(spelling("가"), listening("가"), spelling("나"))
+        s.spellingOff(s.state.queue.first())
+        assertEquals(listOf("가:listening", "나:spelling"), s.state.queue.map { it.id })
+        assertEquals(listOf(io.github.alexknight0.koreansrs.model.Op("spelling_off", lemma = "가")), s.state.ops)
+        assertTrue(s.canUndo)
+        assertTrue(s.state.history.isEmpty(), "it is not an answer")
+    }
+
+    @Test
+    fun undoRightAfterSpellingOffPutsTheCardBackAndDropsTheUnsentOp() {
+        val s = session(spelling("가"), spelling("나"))
+        val c = s.nextCard(now)!!
+        s.spellingOff(c)
+        assertEquals(c, s.undoSpellingOff())
+        assertEquals(listOf("가:spelling", "나:spelling"), s.state.queue.map { it.id })
+        assertTrue(s.state.ops.isEmpty(), "never sent: both ops vanish")
+        assertFalse(s.canUndo)
+    }
+
+    @Test
+    fun undoAfterTheOffWasSentQueuesSpellingOn() {
+        val s = session(spelling("가"), spelling("나"))
+        val c = s.nextCard(now)!!
+        s.spellingOff(c)
+        s.dropOp(s.nextOp()!!) // sent
+        s.undoSpellingOff()
+        assertEquals(listOf(io.github.alexknight0.koreansrs.model.Op("spelling_on", lemma = "가")), s.state.ops)
+        assertEquals("가:spelling", s.nextCard(now)!!.id)
+    }
+
+    @Test
+    fun anAnswerOrAnotherActionEndsTheSpellingUndo() {
+        val s = session(spelling("가"), spelling("나"), spelling("다"), spelling("라"))
+        s.spellingOff(s.nextCard(now)!!)
+        s.answer(s.nextCard(now)!!, 3, now)
+        assertNull(s.lastSpellingOff)
+        assertNull(s.undoSpellingOff(), "Undo now takes back the answer")
+        assertTrue(s.canUndo)
+        s.undo(now)
+        s.spellingOff(s.nextCard(now)!!)
+        s.wordAction("다", "suspend")
+        assertNull(s.lastSpellingOff)
+        s.spellingOff(s.nextCard(now)!!)
+        s.clearSpellingUndo() // (a reveal / hide)
+        assertNull(s.undoSpellingOff())
+    }
+
+    @Test
+    fun spellingOpsAreSentAndRefusedOnesDropped() = kotlinx.coroutines.runBlocking {
+        val api = FakeApi()
+        val s = session(spelling("가"), spelling("나"))
+        s.spellingOff(s.nextCard(now)!!)
+        s.undoSpellingOff()
+        s.spellingOff(s.nextCard(now)!!)
+        s.dropOp(s.nextOp()!!) // pretend the first was already sent
+        s.undoSpellingOff()
+        val engine = io.github.alexknight0.koreansrs.session.SyncEngine(s, api)
+        assertTrue(engine.flush().ok)
+        assertEquals(listOf("spelling_on:가"), api.ops)
+        s.spellingOff(s.nextCard(now)!!)
+        api.notFoundOps = true
+        assertTrue(engine.flush().ok)
+        assertTrue(s.state.ops.isEmpty(), "a word the server does not know is dropped")
+    }
+
+    @Test
+    fun refreshedWordDataReplacesSegsOfTheSentenceInQueueAndAlts() {
+        val alt = io.github.alexknight0.koreansrs.model.Prompt(sentenceId = "s2", ko = "발밑에", segs = listOf(io.github.alexknight0.koreansrs.model.Seg(0, 1, "발")))
+        val c = listening("가").let { it.copy(prompt = it.prompt.copy(alts = listOf(alt))) }
+        val s = session(c)
+        val fixed = io.github.alexknight0.koreansrs.model.SentenceWords(listOf(io.github.alexknight0.koreansrs.model.Seg(0, 2, "발밑")), mapOf("발밑" to io.github.alexknight0.koreansrs.model.WordInfo(en = "ground")))
+        assertEquals(listOf("s2"), s.sentenceIdsWith(listOf("발밑")))
+        s.refreshWords(mapOf("s2" to fixed))
+        val a = s.state.queue.single().prompt.alts.single()
+        assertEquals(listOf("발밑"), a.segs.map { it.lemma })
+        assertEquals(setOf("발밑"), a.words.keys)
+    }
 }

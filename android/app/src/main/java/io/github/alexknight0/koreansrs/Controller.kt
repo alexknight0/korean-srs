@@ -19,6 +19,9 @@ import io.github.alexknight0.koreansrs.handsfree.HfState
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.DeleteInfo
 import io.github.alexknight0.koreansrs.model.WordRow
+import io.github.alexknight0.koreansrs.model.Seg
+import io.github.alexknight0.koreansrs.model.SplitFixRequest
+import io.github.alexknight0.koreansrs.model.withFixedWords
 import io.github.alexknight0.koreansrs.model.baseOf
 import io.github.alexknight0.koreansrs.model.nextSentence
 import io.github.alexknight0.koreansrs.model.Overview
@@ -157,18 +160,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
      *  settled timestamps and used for the start of the next play, when its timestamps are not settled yet. */
     private val prefs = app.getSharedPreferences("malmun-audio", Context.MODE_PRIVATE)
     private var learnedLagMs = prefs.getFloat("lag", -1f) // kept between app starts
-    // The bar runs on a clock from an anchor (position, time, speed), corrected now and then from the player:
-    // MediaPlayer.currentPosition is coarse and can step back, which made the bar jump back and forth.
-    // The bar runs on a steady clock from when the sound starts; any correction from the player's own (uneven) position
-    // made it stutter or freeze on the phone.
-    private var anchorPos = 0f
-    private var anchorAt = 0L
-    private var anchorSpeed = 1f
-    private var anchorCorr = 0f // extra ms of position per ms, while catching up with the player
-    private fun estimatedPos(now: Long) = anchorPos + (now - anchorAt) * (anchorSpeed + anchorCorr)
-    private fun reanchor(pos: Float, speed: Float, corr: Float = 0f) {
-        anchorPos = pos; anchorAt = android.os.SystemClock.uptimeMillis(); anchorSpeed = speed; anchorCorr = corr
-    }
+    private var anchorSpeed = 1f // playback speed of the play in progress (see BarModel)
 
     /** The sentence audio is playing (Play shows a restart symbol), and how far along it is (0..1, a bar). */
     var playing by mutableStateOf(false)
@@ -213,6 +205,11 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     var overviewNote by mutableStateOf<String?>(null)
         private set
 
+    /** The last "no spelling for this word" can be undone (see [Session.lastSpellingOff]); makes Undo available with no answer to take back. */
+    private var spellingUndoable by mutableStateOf(false)
+    /** Undo has something to take back: an answer, or a spelling card just turned off. */
+    val canUndo get() = spellingUndoable || ss.history.isNotEmpty()
+
     val slowOn get() = device?.slow == true
     val mode get() = device?.mode ?: "all"
 
@@ -234,6 +231,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     /** Publishes the session to Compose and writes it to disk (small file, atomic). */
     private fun changed() {
         ss = session.state
+        spellingUndoable = session.lastSpellingOff != null
         runCatching { store.saveState(session.state) }
         refreshReady()
     }
@@ -403,6 +401,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (rev.phase != Phase.ASK || c.kind != "spelling") return
         val t = TypeIn.normalize(typed)
         interacted = true
+        dropSpellingUndo()
         rev = rev.copy(phase = Phase.ANSWERED, typed = t, correct = TypeIn.grade(t, c.prompt.ko))
     }
 
@@ -415,13 +414,33 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
 
     private fun reveal() {
         if (rev.phase != Phase.ASK) return
+        dropSpellingUndo()
         rev = rev.copy(phase = Phase.ANSWERED) // audio keeps playing and Play still works
     }
 
-    /** Hide the sentence again after revealing it by accident (listening cards). */
+    /** Hide the answer again after revealing it by accident. A spelling card goes back to typing with what was typed kept
+     *  (it fills the field again), so the typed answer is not lost. */
     fun hideAnswer() {
-        if (rev.phase != Phase.ANSWERED || rev.card?.isListening != true) return
+        if (rev.phase != Phase.ANSWERED || rev.card == null) return
+        dropSpellingUndo()
         rev = rev.copy(phase = Phase.ASK)
+    }
+
+    /** Something else happened on the card: Undo takes back the last answer again (not the last "no spelling"). */
+    private fun dropSpellingUndo() { session.clearSpellingUndo(); spellingUndoable = false }
+
+    /** "No spelling for this word" (spelling card on screen): the card leaves the queue now, the server hears it with the next
+     *  sync. Undo (right after) turns it back on. The word's listening card is not touched. */
+    fun spellingOff() {
+        val c = rev.card ?: return
+        if (c.kind != "spelling") return
+        interacted = true
+        redo.clear(); undoBanner = null
+        session.spellingOff(c)
+        changed()
+        showCurrent()
+        say("Spelling is off for ${baseOf(c.lemma)}. Undo turns it back on.")
+        sync()
     }
 
     /** When the card on screen was shown; the answer time sent with a review is measured from here. */
@@ -473,6 +492,15 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     val canRedo get() = redo.isNotEmpty()
 
     fun undo(): Boolean {
+        session.undoSpellingOff()?.let { c ->
+            interacted = true
+            redo.clear()
+            undoBanner = "Turned spelling back on for ${baseOf(c.lemma)}"
+            changed()
+            showCurrent()
+            sync()
+            return true
+        }
         if (session.undo(System.currentTimeMillis()) == null) return false
         interacted = true
         session.lastUndone?.let { h ->
@@ -650,7 +678,10 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 return@launch
             }
             emptyChecked = true
-            refill()
+            // A card that is due stays on screen (the new ones follow it); one that is only waiting (the "reviewing ahead" case)
+            // gives way to the first new card.
+            val now = System.currentTimeMillis()
+            refill(keepScreen = rev.card?.let { (it.localDue ?: it.due ?: 0L) <= now } == true)
         }
     }
 
@@ -729,15 +760,14 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         progressJob = scope.launch {
             val dur = runCatching { mp.duration }.getOrDefault(0).toFloat()
             // Where the listener actually is comes from MediaPlayer.getTimestamp() (the media time that reaches the speaker,
-            // output latency included, and the clock rate, i.e. the slow-down while held). Only timestamps the player has
-            // really measured count (anchor media time > 0): before that its projection runs ahead of the sound, and
-            // following it then caught up later made the bar stop part way. The bar itself never jumps or stops: it runs
-            // at the playback speed and leans up to 50% faster or slower to close the gap to that target.
-            // Without any measured timestamp after 400 ms, a plain clock (time x speed) is the target.
+            // output latency included). Only timestamps the player has really measured count (anchor media time > 0).
+            // BarModel (see there) turns that and the lag learnt on earlier plays into ONE continuous target: a clock that
+            // starts after the learnt lag, with the measured position eased in. The bar only moves forward, at 0.5x..1.5x
+            // of the playback speed, so a cold output (longer lag than the learnt one) no longer makes it jump.
             val asked = android.os.SystemClock.uptimeMillis()
             speedChanged = false
             var lagSaved = false
-            var shown = 0f // ms of audio the bar shows
+            val bar = BarModel(anchorSpeed, learnedLagMs)
             var last = asked
             var lastLog = 0L
             try {
@@ -745,32 +775,21 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 val now = android.os.SystemClock.uptimeMillis()
                 // Dimmed with a spinner from the tap until the bar starts moving (= the sound is heard). From the first
                 // moment (Alex: a delay before it showed felt like the tap was missed).
-                starting = shown == 0f
+                starting = bar.shown == 0f
                 val ts = runCatching { mp.timestamp }.getOrNull()
                 val measured = ts != null && ts.anchorMediaTimeUs > 0 && ts.anchorSystemNanoTime > 0
                 val sinceStart = (now - asked).toFloat()
-                // On Bluetooth the first half second of timestamps leaves out the output latency (the target jumped back
-                // ~0.2 s at 0.5 s in, on AirPods). With a lag learnt from an earlier play, the start runs from that instead.
-                val early = sinceStart < 800f && learnedLagMs >= 0f
-                val target: Float? = when {
-                    early -> ((sinceStart - learnedLagMs) * anchorSpeed).coerceAtLeast(0f)
-                    measured -> ts!!.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate
-                    now - asked > 400 -> { if (anchorAt < asked) reanchor(0f, anchorSpeed); estimatedPos(now) }
-                    else -> null // not started yet as far as we know: the bar waits at 0
-                }
+                val projected = if (measured) ts!!.anchorMediaTimeUs / 1000f + (System.nanoTime() - ts.anchorSystemNanoTime) / 1_000_000f * ts.mediaClockRate else null
                 val dt = (now - last).toFloat(); last = now
+                val shown = bar.step(sinceStart, dt, projected)
                 // Learn the lag once the timestamps have settled, from plays at one steady speed.
-                if (measured && sinceStart > 1200f && !speedChanged) {
-                    learnedLagMs = (sinceStart - target!! / ts!!.mediaClockRate.coerceAtLeast(0.1f)).coerceIn(0f, 1500f)
+                if (projected != null && sinceStart > 1200f && !speedChanged) {
+                    learnedLagMs = (sinceStart - projected / ts!!.mediaClockRate.coerceAtLeast(0.1f)).coerceIn(0f, 1500f)
                     if (!lagSaved) { lagSaved = true; prefs.edit().putFloat("lag", learnedLagMs).apply() }
                 }
-                if (target != null && (target > 0f || shown > 0f)) {
-                    val rate = if (measured && !early) ts!!.mediaClockRate.coerceAtLeast(0f) else anchorSpeed
-                    val lean = ((target - shown) / 300f).coerceIn(-0.5f, 0.5f)
-                    shown += dt * rate * (1f + lean) // never capped at the target: a lagging target only slows it down
-                    if (target - shown > 600f) shown = target // far behind (e.g. a seek): catch up at once
+                if (bar.target > 0f || shown > 0f) {
                     progress = (shown / dur).coerceIn(0f, 1f)
-                    if (now - lastLog > 100) { lastLog = now; android.util.Log.d("MalmunBar", "t=${now - asked} target=${target.toInt()} shown=${shown.toInt()} measured=$measured early=$early lag=${learnedLagMs.toInt()} rate=$rate dur=${dur.toInt()}") }
+                    if (now - lastLog > 100) { lastLog = now; android.util.Log.d("MalmunBar", "t=${now - asked} target=${bar.target.toInt()} shown=${shown.toInt()} measured=$measured lag=${learnedLagMs.toInt()} speed=$anchorSpeed dur=${dur.toInt()}") }
                     // The sound is over: show Replay now (the player's own "completed" comes late).
                     if (shown >= dur) { playing = false; progress = 1f; break }
                 }
@@ -1177,6 +1196,50 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             // (refill flushes first and leaves the queue alone if that fails or anything is still pending).
             prefetched.clear()
             refill(keepScreen = true)
+        }
+    }
+
+    /** Turns a word's spelling card off / on from the Words page (online only), then reloads the page and the queue. */
+    fun wordSpellingOff(lemma: String, off: Boolean) = wordAct(lemma) { it.spellingOff(lemma, off) }
+
+    /** True while a split fix is being saved. */
+    var splitBusy by mutableStateOf(false)
+        private set
+
+    /**
+     * Saves how chunks of the listening sentence on screen are split (Fix word split): one POST /split-fixes per request, online
+     * only. The card on screen gets the fixed words at once; the queued and saved cards whose sentences contain a fixed chunk get
+     * fresh word data from POST /sentences/words, so the fix shows there without waiting for the next batch.
+     * [chunks] are the chunk texts that changed (their sentences are refreshed). [done] gets null, or the failure message.
+     */
+    fun saveSplitFix(requests: List<SplitFixRequest>, chunks: List<String>, done: (String?) -> Unit) {
+        val a = api ?: return done("Not paired.")
+        val sid = rev.card?.prompt?.sentenceId ?: return done("No sentence.")
+        if (splitBusy) return
+        splitBusy = true
+        scope.launch {
+            try {
+                for (req in requests) {
+                    val r = a.postSplitFix(req)
+                    val fixed = r.sentences
+                    session.refreshWords(fixed)
+                    rev.card?.let { rev = rev.copy(card = it.withFixedWords(fixed)) }
+                    changed()
+                }
+                val ids = session.sentenceIdsWith(chunks).filter { it != sid }
+                for (part in ids.chunked(100)) {
+                    val found = a.getSentenceWords(part)
+                    session.refreshWords(found)
+                    rev.card?.let { rev = rev.copy(card = it.withFixedWords(found)) }
+                }
+                changed()
+                splitBusy = false
+                done(null)
+            } catch (ex: ApiError) {
+                splitBusy = false
+                if (ex.isAuth) authProblem(ex)
+                done(if (ex.kind == ErrorKind.NETWORK) "You need to be online to fix a split." else ex.message ?: "Failed.")
+            }
         }
     }
 

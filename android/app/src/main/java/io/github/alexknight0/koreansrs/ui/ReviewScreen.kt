@@ -68,6 +68,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.EditOff
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
@@ -173,12 +174,14 @@ fun ReviewScreen(c: Controller) {
     val r = c.rev
     val card = r.card
     var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var splitOpen by remember { mutableStateOf(false) }
     val startVoice = rememberHandsFreeStarter(c)
     // The layout is always the normal one: the voice-control indicator floats over it (top right, under the header).
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            TopRow(c, card, onConfirm = { confirm = it }, onVoice = { c.toggleVoiceControl(startVoice) })
+            TopRow(c, card, onConfirm = { confirm = it }, onVoice = { c.toggleVoiceControl(startVoice) }, onSplit = { splitOpen = true })
             UndoBanner(c)
+            EarlyBanner(c, card)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     r.loading -> Text("Loading cards…", Modifier.padding(24.dp))
@@ -190,6 +193,7 @@ fun ReviewScreen(c: Controller) {
         }
         if (c.hf.on) VoiceControlChip(c, Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 20.dp))
     }
+    if (splitOpen && card?.isListening == true) SplitFixDialog(c, card.prompt) { splitOpen = false }
     confirm?.let { which ->
         val lemma = card?.lemma ?: ""
         AlertDialog(
@@ -208,7 +212,7 @@ fun ReviewScreen(c: Controller) {
 /** Everything above the card in one line: back, the counts in Anki's colours (the kind of the card on screen underlined
  *  and named, as in the extension's review panel), then a quiet sync symbol, undo and the menu. */
 @Composable
-private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit, onVoice: () -> Unit) {
+private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit, onVoice: () -> Unit, onSplit: () -> Unit) {
     val counts = remember(c.ss, c.mode) { io.github.alexknight0.koreansrs.session.Session(c.ss).also { it.mode = c.mode }.counts() }
     val pending = c.ss.events.size + c.ss.ops.size
     val dark = isSystemInDarkTheme()
@@ -241,13 +245,19 @@ private fun TopRow(c: Controller, card: Card?, onConfirm: (Confirm) -> Unit, onV
                 if (pending > 0) Text(pending.toString(), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.offset(x = 6.dp, y = (-6).dp))
             }
         }
-        // A card has its Undo down by the thumb (listening: next to Show answer; spelling: left of the input / Again);
-        // only the done screen keeps it up here.
-        if (card == null) IconButton({ c.undo() }, enabled = c.ss.history.isNotEmpty(), modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo") }
+        // A card has its Undo down by the thumb (listening: next to Show answer; spelling: above the input, left); on the
+        // spelling answer page it is only in the menu (that page's left button is Hide answer). Only the done screen keeps it up here.
+        if (card == null) IconButton({ c.undo() }, enabled = c.canUndo, modifier = Modifier.testTag("undo")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo") }
         Box {
             IconButton({ menu = true }, Modifier.testTag("menu")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text("Undo") }, { menu = false; c.undo() }, enabled = c.ss.history.isNotEmpty())
+                DropdownMenuItem({ Text("Undo") }, { menu = false; c.undo() }, enabled = c.canUndo)
+                // Any time, on any screen state (also when a card is on screen): raises today's new-card limit by the extra step.
+                DropdownMenuItem({ Text("Add ${c.ss.meta?.settings?.extraNewStep ?: 10} new cards") }, { menu = false; c.extraNew() }, Modifier.testTag("menu-extra"))
+                if (card?.kind == "spelling") DropdownMenuItem({ Text("Turn off spelling for this word") }, { menu = false; c.spellingOff() }, Modifier.testTag("menu-spelling-off"))
+                // Listening answer page: correct how the sentence is cut into words (발 + 밑 -> 발밑).
+                if (card?.isListening == true && c.rev.phase == Phase.ANSWERED && card.prompt.segs.isNotEmpty() && card.prompt.sentenceId != null)
+                    DropdownMenuItem({ Text("Fix word split") }, { menu = false; onSplit() }, Modifier.testTag("menu-split"))
                 if (card?.isListening == true) DropdownMenuItem({ Text("Bad sentence") }, { menu = false; c.badSentence() }, Modifier.testTag("bad"))
                 // Voice control: in Mixed and Listening modes (it works on the listening cards); stays on until turned off here.
                 if (c.mode != "spelling") DropdownMenuItem({ Text(if (c.hf.on) "Voice control: on ✓" else "Voice control") }, { menu = false; onVoice() }, Modifier.testTag("voice-toggle"))
@@ -288,7 +298,10 @@ private fun SpellingView(c: Controller, card: Card) {
     val p = card.prompt
     var text by remember(card.id, card.reps) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(card.id, card.reps, r.phase) { if (r.phase == Phase.ASK) runCatching { focus.requestFocus() } }
+    // Back from "Hide answer": the typed text fills the field again (it is also kept in [text] itself) and the field has focus.
+    LaunchedEffect(card.id, card.reps, r.phase) {
+        if (r.phase == Phase.ASK) { if (text.isEmpty() && r.typed.isNotEmpty()) text = r.typed; runCatching { focus.requestFocus() } }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         // Centred, under the same small headings as the listening answer.
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp),
@@ -306,8 +319,9 @@ private fun SpellingView(c: Controller, card: Card) {
             }
         }
         if (r.phase == Phase.ASK) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SpellingUndo(c, Modifier.height(56.dp).padding(top = 6.dp)) // (top: the field's floating label)
+            // Undo (left) and "No spelling" (its right) sit above the input row, within thumb reach.
+            SpellingActions(c)
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     text, { text = it.take(Session.MAX_TYPED) }, Modifier.weight(1f).focusRequester(focus).testTag("typed"), singleLine = true,
                     textStyle = MaterialTheme.typography.titleLarge, label = { Text("Type the Korean word") },
@@ -316,7 +330,12 @@ private fun SpellingView(c: Controller, card: Card) {
                 )
                 Button({ c.check(text) }, Modifier.testTag("check")) { Text("Check") }
             }
-        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1, leading = { SpellingUndo(c, Modifier.height(BOTTOM_ROW_H)) })
+        } else RatingRow(c, card, suggested = if (r.correct) 3 else 1, leading = {
+            // Hide answer: back to typing, what was typed is kept (Undo is in the menu on this page).
+            SoftButton({ c.hideAnswer() }, Modifier.width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("hide")) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Hide answer", fontSize = 14.sp, lineHeight = 16.sp)
+            }
+        })
     }
 }
 
@@ -405,7 +424,7 @@ private fun ListeningView(c: Controller, card: Card) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
                 BigPlay(c, Modifier.fillMaxSize(), shape = NotchedShape(BOTTOM_LEFT_W + BUTTON_GAP, BOTTOM_ROW_H + BUTTON_GAP, 28.dp))
                 SoftButton({ c.undo() }, Modifier.align(Alignment.BottomStart).width(BOTTOM_LEFT_W).height(BOTTOM_ROW_H).testTag("undo-low"),
-                    enabled = c.ss.history.isNotEmpty()) {
+                    enabled = c.canUndo) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
                 }
             }
@@ -467,11 +486,17 @@ private fun ListeningView(c: Controller, card: Card) {
     }
 }
 
-/** The spelling card's Undo, left of the input row and of Again, where the thumb is (the header one was too high). */
+/** The spelling card's buttons above the input row: Undo at the left (as the listening card's, same size and look) and, to its
+ *  right, "No spelling": this word needs no spelling practice (e.g. practised in another app), so only its listening card stays. */
 @Composable
-private fun SpellingUndo(c: Controller, modifier: Modifier) {
-    SoftButton({ c.undo() }, modifier.width(64.dp).testTag("undo-low"), enabled = c.ss.history.isNotEmpty()) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Undo", Modifier.size(22.dp))
+private fun SpellingActions(c: Controller) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP), verticalAlignment = Alignment.CenterVertically) {
+        SoftButton({ c.undo() }, Modifier.width(BOTTOM_LEFT_W).height(56.dp).testTag("undo-low"), enabled = c.canUndo) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("Undo")
+        }
+        SoftButton({ c.spellingOff() }, Modifier.weight(1f).height(56.dp).testTag("spelling-off")) {
+            Icon(Icons.Filled.EditOff, null, Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)); Text("No spelling", maxLines = 1)
+        }
     }
 }
 
@@ -537,6 +562,23 @@ private fun UndoBanner(c: Controller) {
                 }
             }
         }
+    }
+}
+
+/** "Reviewing ahead (due in 8 min). Tap for 10 new cards." under the header when the card on screen is not due yet
+ *  and no new cards are left (see [earlyBannerText]); a tap adds the cards like the menu item. One small line, so nothing below moves much;
+ *  the time is looked at again every 15 s so it counts down. */
+@Composable
+private fun EarlyBanner(c: Controller, card: Card?) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(card?.id, card?.reps) { now = System.currentTimeMillis() }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(15_000); now = System.currentTimeMillis() } }
+    val m = c.ss.meta
+    val text = earlyBannerText(card, c.ss.queue, c.mode, now, m?.settings?.extraNewStep ?: 10, m?.counts?.newLeft ?: 1) ?: return
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer, onClick = { c.extraNew() },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).testTag("early-banner")) {
+        Text(text, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSecondaryContainer)
     }
 }
 

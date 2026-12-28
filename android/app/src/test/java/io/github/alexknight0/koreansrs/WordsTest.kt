@@ -89,4 +89,13 @@ class WordsTest {
         api.wordFront("삽")
         assertEquals(listOf("front:삽"), api.ops)
     }
+
+    @Test
+    fun spellingOffFieldsAreParsed() {
+        val r = MalmunJson.decodeFromString<WordRow>("""{"lemma":"삽","spelling_off":true,"cards":[{"kind":"spelling","state":2,"suspended":true},{"kind":"listening","state":0}]}""")
+        assertEquals(true, r.spellingOff)
+        assertEquals(listOf(true, false), r.cards.map { it.suspended })
+        val old = MalmunJson.decodeFromString<WordRow>("""{"lemma":"삽","cards":[{"kind":"spelling","state":2}]}""")
+        assertEquals(false, old.spellingOff); assertEquals(false, old.cards.single().suspended)
+    }
 }

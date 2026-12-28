@@ -56,6 +56,15 @@ class FakeApi : MalmunApi {
         if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "unknown")
         ops.add("$action:$lemma")
     }
+    override suspend fun spellingOff(lemma: String, off: Boolean) {
+        if (notFoundOps) throw ApiError(ErrorKind.NOTFOUND, 404, "no such word")
+        ops.add("${if (off) "spelling_off" else "spelling_on"}:$lemma")
+    }
+    val splitFixes = mutableListOf<io.github.alexknight0.koreansrs.model.SplitFixRequest>()
+    override suspend fun postSplitFix(req: io.github.alexknight0.koreansrs.model.SplitFixRequest): io.github.alexknight0.koreansrs.model.SplitFixResponse {
+        splitFixes.add(req)
+        return io.github.alexknight0.koreansrs.model.SplitFixResponse()
+    }
     val wordStates = mutableListOf<String>()
     val stateAts = mutableListOf<Long?>()
     var deleteInfoResult = io.github.alexknight0.koreansrs.model.DeleteInfo(lemma = "x")

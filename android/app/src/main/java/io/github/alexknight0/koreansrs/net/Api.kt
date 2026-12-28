@@ -14,6 +14,8 @@ import io.github.alexknight0.koreansrs.model.SentenceWordsResponse
 import io.github.alexknight0.koreansrs.model.Settings
 import io.github.alexknight0.koreansrs.model.SettingsResponse
 import io.github.alexknight0.koreansrs.model.StateResult
+import io.github.alexknight0.koreansrs.model.SplitFixRequest
+import io.github.alexknight0.koreansrs.model.SplitFixResponse
 import io.github.alexknight0.koreansrs.model.Stats
 import io.github.alexknight0.koreansrs.model.WordsPage
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +61,8 @@ interface MalmunApi {
     suspend fun postReviews(events: List<Event>): ReviewsResponse
     suspend fun extraNew(n: Int? = null): ExtraNewResponse
     suspend fun wordAction(lemma: String, action: String) // action: suspend | known | unsuspend
+    suspend fun spellingOff(lemma: String, off: Boolean) // POST /words/:lemma/spelling: turns the word's spelling card off / on (404 = no such word or card)
+    suspend fun postSplitFix(req: SplitFixRequest): SplitFixResponse // fixes (or resets) how a chunk of a listening sentence is split into words
     suspend fun setWordState(lemma: String, status: String, at: Long? = null): StateResult // status: known | learning | unknown; at = when the user changed it
     suspend fun deleteInfo(lemma: String): DeleteInfo // what a delete would remove (404 = nothing under that name)
     suspend fun deleteWord(lemma: String) // deletes the word everywhere (404 = already gone); a base word takes its variants
@@ -112,6 +116,9 @@ class HttpMalmunApi(
     override suspend fun extraNew(n: Int?): ExtraNewResponse =
         MalmunJson.decodeFromString(String(call("/cards/extra-new", "POST", if (n == null) "{}" else """{"n":$n}""")))
     override suspend fun wordAction(lemma: String, action: String) { call("/words/${q(lemma)}/$action", "POST") }
+    override suspend fun spellingOff(lemma: String, off: Boolean) { call("/words/${q(lemma)}/spelling", "POST", """{"off":$off}""") }
+    override suspend fun postSplitFix(req: SplitFixRequest): SplitFixResponse =
+        MalmunJson.decodeFromString(String(call("/split-fixes", "POST", MalmunJson.encodeToString(req))))
     override suspend fun setWordState(lemma: String, status: String, at: Long?): StateResult =
         MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/state", "POST", """{"status":"$status"${if (at != null) ""","at":$at""" else ""}}""")))
     override suspend fun deleteInfo(lemma: String): DeleteInfo = get("/words/${q(lemma)}/delete-info")

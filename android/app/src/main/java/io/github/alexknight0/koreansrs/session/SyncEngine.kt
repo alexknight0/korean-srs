@@ -53,6 +53,7 @@ class SyncEngine(
                             onChange()
                             continue
                         }
+                        "spelling_off", "spelling_on" -> api.spellingOff(op.lemma!!, op.type == "spelling_off")
                         else -> api.wordAction(op.lemma!!, if (op.type == "known") "known" else "suspend")
                     }
                 } catch (e: ApiError) {
