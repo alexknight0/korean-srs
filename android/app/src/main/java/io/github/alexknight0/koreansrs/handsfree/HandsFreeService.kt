@@ -54,6 +54,7 @@ class HandsFreeService : Service() {
             controller.handsFreeFailed("Couldn't start hands-free listening: ${e.message}")
             finish(); return START_NOT_STICKY
         }
+        HeadsetMic.start(applicationContext) // (AirPods connected: their mic, in call mode; before the players and the voice are made)
         wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "malmun:handsfree").apply { setReferenceCounted(false); acquire() }
         val a = HfAdapters(AndroidRecognizer(applicationContext), AndroidSpeaker(applicationContext), AndroidKoreanPlayer(), AndroidFocusGate(applicationContext))
         adapters = a
@@ -74,6 +75,7 @@ class HandsFreeService : Service() {
 
     private fun finish() {
         running = false
+        HeadsetMic.stop()
         scope.coroutineContext[Job]?.cancelChildren()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -83,6 +85,7 @@ class HandsFreeService : Service() {
 
     override fun onDestroy() {
         controller.stopHandsFree()
+        HeadsetMic.stop()
         adapters?.speaker?.shutdown()
         adapters = null
         wake?.let { if (it.isHeld) it.release() }

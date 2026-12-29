@@ -721,7 +721,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                 val f = audioFile(card)
                 withContext(Dispatchers.IO) {
                     MediaPlayer().apply {
-                        setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
+                        setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(io.github.alexknight0.koreansrs.handsfree.HeadsetMic.usage()).build()) // (voice control with the headset mic: call audio)
                         setDataSource(f.path)
                         prepare()
                     }.also { p -> p.setOnCompletionListener { if (player === p) { playing = false; progress = 1f; progressJob?.cancel() }

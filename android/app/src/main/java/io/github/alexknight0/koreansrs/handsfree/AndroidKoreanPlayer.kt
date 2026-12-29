@@ -22,7 +22,7 @@ class AndroidKoreanPlayer : KoreanPlayer {
             withContext(Dispatchers.IO) {
                 MediaPlayer().apply {
                     try {
-                        setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
+                        setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(HeadsetMic.usage()).build()) // (headset mic on: to the headset in call mode)
                         setDataSource(path)
                         prepare()
                     } catch (e: Exception) { release(); throw e }

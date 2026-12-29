@@ -18,7 +18,7 @@ class AndroidSpeaker(ctx: Context) : EnglishSpeaker {
     private val tts: TextToSpeech = TextToSpeech(ctx.applicationContext) { status ->
         if (status != TextToSpeech.SUCCESS) { ready.complete(false); return@TextToSpeech }
         val t = tts
-        t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        t.setAudioAttributes(AudioAttributes.Builder().setUsage(HeadsetMic.usage()).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()) // (headset mic on: to the headset in call mode)
         t.language = Locale.US
         runCatching {
             t.voices?.filter { it.locale == Locale.US && !it.isNetworkConnectionRequired }?.minByOrNull { it.quality.inv() }?.let { t.voice = it }
