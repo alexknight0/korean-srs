@@ -1,7 +1,7 @@
 // The Words page: which learning words are being studied, queued, waiting for sentences or have problems.
 // Pure logic (no D1), so it can be unit tested.
 
-import { dayKey } from "./queue.js";
+import { dayKey, learnPriority } from "./queue.js";
 
 /** A variant (one sense of a word) has the key '<base lemma>#<sense>'; the base lemma never contains '#'. */
 export const isVariantKey = (key) => String(key).includes("#");
@@ -19,7 +19,7 @@ const ISSUE_ORDER = ["suspended", "sentences_failed", "few_sentences", "no_sente
 /** learning: Set of lemmas the vocab API has as learning; words: rows of `words` (lemma, english, base, sense_gloss, state, reason,
  *  priority, created_at); cards: rows of `cards` (lemma, kind, state, due, reps, lapses); sentences: Map lemma ->
  *  {servable, with_audio, without_audio, bad}; newLeft: new cards still allowed today; gen: Map lemma -> {stage, n, total, reason}
- *  of the newest generation run (see syncruns.js); perSense: Map lemma -> Map(sense gloss | null -> {n, audio}) of active sentences.
+ *  of the newest generation run (see syncruns.js); priorities: Map lemma -> {priority, priority_source} from the vocab cache; perSense: Map lemma -> Map(sense gloss | null -> {n, audio}) of active sentences.
  *  Returns { counts, studying, next, waiting, problems }. */
 /** A sense with less than this percent of a word's everyday use gets no sentences written and is rarely played (same number as
  *  tools/senses.mjs MIN_SHARE). */
@@ -50,7 +50,7 @@ export function senseStats(w, counts) {
   };
 }
 
-export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map(), perSense = new Map(), running = false }) {
+export function groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen = new Map(), perSense = new Map(), running = false, priorities = new Map() }) {
   const wordBy = new Map(words.map((w) => [w.lemma, w]));
   const cardsBy = new Map();
   for (const c of cards) (cardsBy.get(c.lemma) ?? cardsBy.set(c.lemma, []).get(c.lemma)).push(c);
@@ -60,9 +60,9 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
   const introduced = (lemma) => activeOf(lemma).some((c) => c.state !== 0);
   const spellingOff = (lemma) => (cardsBy.get(lemma) ?? []).some((c) => c.kind === "spelling" && c.suspended);
 
-  // Queue order of the words still to start (same order as the study queue: priority, creation time, lemma).
+  // Queue order of the words still to start (same order as the study queue: move-to-front rank, learning priority, creation time, lemma).
   const waitingToStart = words.filter((w) => w.state !== "suspended" && activeOf(w.lemma).length && !introduced(w.lemma))
-    .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at || (a.lemma < b.lemma ? -1 : 1));
+    .sort((a, b) => b.priority - a.priority || learnPriority(b) - learnPriority(a) || a.created_at - b.created_at || (a.lemma < b.lemma ? -1 : 1));
   // Cards of words already half started are served before any new word.
   let cardsAhead = 0;
   for (const w of words) {
@@ -96,6 +96,8 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
       lemma, base: w?.base ?? (isVariantKey(lemma) ? baseOf(lemma) : null), sense_gloss: w?.sense_gloss ?? null,
       english: w?.english ?? "", in_malmun: !!w, vocab_status: learning.has(lemma) ? "learning" : null,
       state: w?.state ?? null, reason: w?.reason ?? null, priority: w?.priority ?? 0,
+      // the vocab API's learning priority (1..10, null = it sent none; the queue then counts 5) and whether it is the automatic default or chosen
+      learn_priority: priorities.get(lemma)?.priority ?? null, priority_source: priorities.get(lemma)?.priority_source ?? null,
       cards: cs, spelling_off: spellingOff(lemma), sentences: { ...s }, issue: null, gen: gen.get(lemma) ?? null,
       queue_position: null, eta_day: null, eta_days: null, ...(place.get(lemma) ?? {}),
       senses: senseStats(w, perSense.get(lemma)),

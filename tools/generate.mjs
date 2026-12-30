@@ -17,6 +17,7 @@ import { buildWords } from './segments.mjs';
 import { generate, verifySenses, estimateShares } from './gemini.mjs';
 import { assignSenses, variantSenseList, variantGate, reportedGloss, renameTarget, needsShares, coveredSenses, joinedEnglish } from './senses.mjs';
 import { wordsBody } from './snapshot.mjs';
+import { byPriority } from './priority.mjs';
 import { synthesize, trimSilence, DEFAULT_VOICE } from './tts.mjs';
 import { allTimeTotals, runTotals } from './usage.mjs';
 import { workerToken } from './env.mjs';
@@ -97,6 +98,9 @@ if (opt['adhoc-variant']) {
   console.error('give --words a,b or --all-learning');
   process.exit(2);
 }
+// Highest priority first (equal priorities keep the pool's order), so the cap below never leaves a priority 8-10 word behind a lower one.
+// (--words keeps the order given.)
+if (!opt.words) todo = byPriority(todo, (w) => w.learn_priority);
 if (opt['max-words']) { // (words that already have enough sentences don't count towards the limit)
   let left = parseInt(opt['max-words'], 10);
   todo = todo.filter((w) => Math.min(perWord, MAX_POOL) - w.unseen <= 0 || left-- > 0);

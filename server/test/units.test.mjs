@@ -8,7 +8,7 @@ import { senseShares } from "../src/words.js";
 import { stateOf } from "../src/vocab.js";
 import { chunkAt, validateFix, applyFixes } from "../src/split.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
-import { buildQueue, dayKey, nextDayStart, dayStart } from "../src/queue.js";
+import { buildQueue, dayKey, nextDayStart, dayStart, learnPriority, NEUTRAL_PRIORITY } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
 
 const S = DEFAULTS;
@@ -209,6 +209,41 @@ test("queue: new limit, extra-new, burying, sentences", () => {
   q = buildQueue({ ...base, cards: c2, hasSentence: () => false });
   assert.equal(q.fresh.length, 0);
   assert.deepEqual(q.needsSentences.sort(), ["a", "b"]);
+});
+
+test("queue: new cards go by learning priority (high first), move to front wins, a missing priority counts as 5, ties keep the order", () => {
+  const now = Date.UTC(2026, 0, 5, 6, 0, 0);
+  const mk = (lemma, order, learn, front = 0, o = {}) => ({ id: `${lemma}:spelling`, lemma, kind: "spelling", state: 0, due: null, first_review_at: null, word_state: "new", order, learn_priority: learn, front, ...o });
+  const cards = [mk("a", 0, 3), mk("b", 1, 9), mk("c", 2, null), mk("d", 3, 9), mk("e", 4, 10), mk("f", 5, 5), mk("g", 6, 1, 1)];
+  const q = buildQueue({ cards, now, settings: { ...S, new_per_day: 20 }, reviewedToday: new Map(), introducedToday: 0, hasSentence: () => true });
+  assert.deepEqual(q.fresh.map((c) => c.lemma), ["g", "e", "b", "d", "c", "f", "a"]);
+  // a word already started (its other card was introduced) still comes before any new word, whatever the priorities
+  const started = [mk("x", 0, 1, 0, { kind: "listening", id: "x:listening" }), { ...mk("x", 0, 1), id: "x:spelling", state: 2, due: now + 5 * DAY }, mk("y", 1, 10)];
+  const q2 = buildQueue({ cards: started, now, settings: S, reviewedToday: new Map(), introducedToday: 0, hasSentence: () => true });
+  assert.deepEqual(q2.fresh.map((c) => c.id), ["x:listening", "y:spelling"]);
+  // the limit cuts the lowest priorities, not the oldest
+  const q3 = buildQueue({ cards, now, settings: { ...S, new_per_day: 3 }, reviewedToday: new Map(), introducedToday: 0, hasSentence: () => true });
+  assert.deepEqual(q3.fresh.map((c) => c.lemma), ["g", "e", "b"]);
+  assert.equal(learnPriority({ vocab_priority: 7 }), 7);
+  assert.equal(learnPriority({ learn_priority: 2 }), 2);
+  assert.equal(learnPriority({ vocab_priority: null }), NEUTRAL_PRIORITY);
+  assert.equal(learnPriority({}), 5);
+});
+
+test("words page: rows carry learn_priority / priority_source; queue positions follow front rank, then priority, then age", () => {
+  const w = (lemma, o = {}) => ({ lemma, english: lemma, state: "new", reason: null, priority: 0, vocab_priority: null, created_at: 1, base: null, sense_gloss: null, senses: null, ...o });
+  const card = (lemma, kind) => ({ lemma, kind, state: 0, due: 0, reps: 0, lapses: 0, suspended: 0 });
+  const words = [w("a", { vocab_priority: 3 }), w("b", { vocab_priority: 9 }), w("c"), w("d", { vocab_priority: 9, created_at: 0 }), w("f", { vocab_priority: 1, priority: 2 })];
+  const cards = words.flatMap((x) => [card(x.lemma, "spelling"), card(x.lemma, "listening")]);
+  const sentences = new Map(words.map((x) => [x.lemma, { servable: 5, with_audio: 5, without_audio: 0, bad: 0 }]));
+  const priorities = new Map([["a", { priority: 3, priority_source: "auto" }], ["b", { priority: 9, priority_source: "user" }], ["z", { priority: 7, priority_source: "auto" }]]);
+  const g = groupWords({ learning: new Set(["a", "b", "c", "d", "f", "z"]), words, cards, sentences, now: Date.UTC(2026, 0, 5, 6), settings: S, newLeft: 10, priorities });
+  const rows = [...g.next, ...g.waiting];
+  const pos = (l) => rows.find((r) => r.lemma === l);
+  assert.deepEqual(["f", "d", "b", "c", "a"].map((l) => pos(l).queue_position), [1, 2, 3, 4, 5]);
+  assert.deepEqual([pos("a").learn_priority, pos("a").priority_source, pos("b").learn_priority, pos("b").priority_source], [3, "auto", 9, "user"]);
+  assert.deepEqual([pos("c").learn_priority, pos("c").priority_source], [null, null]);
+  assert.deepEqual([pos("z").learn_priority, pos("z").in_malmun], [7, false], "a learning word Malmun has no row for still shows its priority");
 });
 
 test("queue: a kind filter keeps only that kind and does not bury siblings", () => {

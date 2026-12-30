@@ -2,7 +2,7 @@
 // 6 words, their sentences and tiny silent mp3s, then prints one line `READY {json}` and keeps running.
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
-// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, GET /vocab-delays, GET /gemini-calls,
+// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, /vocab-priority/<lemma>/<1-10>[/auto] (a learning word's priority; bumps the feed), /vocab-no-priority/on|off (an old API without priorities), /vocab-default/<lemma>/<n>, GET /vocab-delays, GET /gemini-calls,
 // POST /gemini-throttle, /gemini-slow (the first piece of each answer comes after 4 s), /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -37,10 +37,22 @@ const jwks = createServer((req, res) => { res.setHeader("Content-Type", "applica
 const vocab = { rows: new Map(), ver: 1, calls: [] };
 vocab.deleted = new Map(); // lemma -> deleted_at (DELETE /words/<lemma>: the row stays as unknown so since readers hear of it)
 vocab.failDelete = false;
-vocab.set = (lemma, status, via = "explicit", probable = false) => { vocab.ver++; vocab.deleted.delete(lemma); vocab.rows.set(lemma, { status, via, probable: !!probable, ver: vocab.ver }); };
+vocab.set = (lemma, status, via = "explicit", probable = false, pri = {}) => {
+  vocab.ver++; vocab.deleted.delete(lemma);
+  const keep = vocab.rows.get(lemma);
+  // (a word keeps its stored priority while it stays learning; a new priority from the write is the user's)
+  const kept = status === "learning" && keep?.status === "learning" ? { priority: keep.priority, priority_source: keep.priority_source } : {};
+  vocab.rows.set(lemma, { lemma, status, via, probable: !!probable, ver: vocab.ver, ...kept, ...(pri.priority ? { priority: pri.priority, priority_source: "user" } : {}) });
+};
   // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
 vocab.setProbable = (lemma) => { vocab.ver++; vocab.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: vocab.ver }); };
-vocab.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
+// Priorities (the vocab API's learning priority): a learning word carries priority + priority_source ("auto" = the default,
+// "user" = chosen). `noPriority` plays an old API: no fields, 404 on the priority routes. `defaults` overrides the default (5) per lemma.
+vocab.noPriority = false;
+vocab.defaults = new Map();
+vocab.defaultFor = (lemma) => vocab.defaults.get(lemma) ?? 5;
+vocab.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via,
+  ...(!vocab.noPriority && r.status === "learning" ? { priority: r.priority ?? vocab.defaultFor(r.lemma), priority_source: r.priority_source ?? "auto" } : {}) });
 vocab.delays = [];
 vocab.failPut = false;
 vocab.variants = new Map(); // key '<lemma>#<sense>' -> variant row as the vocab API lists it
@@ -60,7 +72,7 @@ createServer((req, res) => {
     if (req.method === "GET" && url.pathname === "/effective") {
       const since = url.searchParams.get("since");
       const rows = [...vocab.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
-        .map(([lemma, r]) => ({ lemma, ...vocab.view(r) }));
+        .map(([lemma, r]) => ({ lemma, ...vocab.view({ ...r, lemma }) }));
       return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: vocab.ver, rules: 1 }));
     }
     const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
@@ -105,14 +117,30 @@ createServer((req, res) => {
       const lemma = decodeURIComponent(one[1]);
       const r = vocab.rows.get(lemma);
       if (vocab.deleted.has(lemma)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "no such word", deleted_at: vocab.deleted.get(lemma), deleted_by: "korean-dict" })); }
-      return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? vocab.view(r) : { status: "unknown", via: "none" }) }));
+      return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? vocab.view({ ...r, lemma }) : { status: "unknown", via: "none" }) }));
     }
+    // The priority routes (an API without priorities, `noPriority`, answers 404 to all of them).
+    const pr = url.pathname.match(/^\/words\/([^/]+)\/priority$/);
+    if (vocab.noPriority && (pr || url.pathname === "/priority-default" || url.pathname === "/priority-defaults")) { res.statusCode = 404; return res.end("{}"); }
+    if (pr && (req.method === "PUT" || req.method === "DELETE")) {
+      if (vocab.failPut) { res.statusCode = 500; return res.end("{}"); }
+      const lemma = decodeURIComponent(pr[1]), b = body ? JSON.parse(body) : {}, cur = vocab.rows.get(lemma);
+      if (req.method === "PUT" && !(Number.isInteger(b.priority) && b.priority >= 1 && b.priority <= 10)) { res.statusCode = 400; return res.end("{}"); }
+      if (!cur || cur.status !== "learning") { res.statusCode = 404; return res.end("{}"); }
+      vocab.ver++; cur.ver = vocab.ver;
+      if (req.method === "PUT") { cur.priority = b.priority; cur.priority_source = "user"; } else { cur.priority = vocab.defaultFor(lemma); cur.priority_source = "auto"; }
+      return res.end(JSON.stringify({ lemma, priority: cur.priority, priority_source: cur.priority_source }));
+    }
+    if (req.method === "GET" && url.pathname === "/priority-default") { const lemma = url.searchParams.get("lemma"); return res.end(JSON.stringify({ lemma, priority: vocab.defaultFor(lemma) })); }
+    if (req.method === "POST" && url.pathname === "/priority-defaults") { return res.end(JSON.stringify({ defaults: Object.fromEntries(JSON.parse(body).lemmas.map((l) => [l, vocab.defaultFor(l)])) })); }
     const m = url.pathname.match(/^\/words\/(.+)$/);
     if (req.method === "PUT" && m) {
       if (vocab.failPut) { res.statusCode = 500; return res.end("{}"); }
-      const b = JSON.parse(body);
-      vocab.set(decodeURIComponent(m[1]), b.status, "explicit", b.status === "learning" && vocab.rows.get(decodeURIComponent(m[1]))?.probable);
-      return res.end(JSON.stringify({ applied: true }));
+      const b = JSON.parse(body), lemma = decodeURIComponent(m[1]);
+      if (b.priority !== undefined && !(b.status === "learning" && Number.isInteger(b.priority) && b.priority >= 1 && b.priority <= 10)) { res.statusCode = 400; return res.end("{}"); }
+      vocab.set(lemma, b.status, "explicit", b.status === "learning" && vocab.rows.get(lemma)?.probable, { priority: vocab.noPriority ? undefined : b.priority });
+      const r = vocab.rows.get(lemma);
+      return res.end(JSON.stringify({ applied: true, ...(vocab.noPriority || b.status !== "learning" ? {} : { priority: r.priority ?? vocab.defaultFor(lemma), priority_source: r.priority_source ?? "auto" }) }));
     }
     res.statusCode = 404; res.end("{}");
   });
@@ -219,6 +247,13 @@ const ctl = createServer((req, res) => {
   if (req.url.startsWith("/vocab-probable/")) { vocab.setProbable(decodeURIComponent(req.url.slice(16))); return res.end("{}"); } // known by reviews
   if (req.url.startsWith("/vocab-variant/")) { const [l, se, g] = req.url.slice(15).split("/").map(decodeURIComponent); vocab.setVariant(l, se, g); return res.end("{}"); } // /vocab-variant/<lemma>/<sense>/<gloss>
   if (req.url.startsWith("/vocab-set/")) { const [l, st] = req.url.slice(11).split("/").map(decodeURIComponent); vocab.set(l, st); return res.end("{}"); } // /vocab-set/<lemma>/<status>
+  if (req.url.startsWith("/vocab-priority/")) { // /vocab-priority/<lemma>/<n>[/auto]: the word's priority at the (fake) vocab API, as if set in the vocab site
+    const [l, n, src] = req.url.slice(16).split("/").map(decodeURIComponent), r = vocab.rows.get(l);
+    if (r) { Object.assign(r, { priority: Number(n), priority_source: src === "auto" ? "auto" : "user", ver: ++vocab.ver }); }
+    return res.end("{}");
+  }
+  if (req.url.startsWith("/vocab-no-priority/")) { vocab.noPriority = req.url.endsWith("/on"); return res.end("{}"); } // an API without priorities (404 on its routes, no fields)
+  if (req.url.startsWith("/vocab-default/")) { const [l, n] = req.url.slice(15).split("/").map(decodeURIComponent); vocab.defaults.set(l, Number(n)); return res.end("{}"); }
   if (req.url.startsWith("/vocab-fail-delete/")) { vocab.failDelete = req.url.endsWith("/on"); return res.end("{}"); } // the vocab API's DELETE answers 500 (on) or works (off)
   if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }

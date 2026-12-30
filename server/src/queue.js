@@ -1,5 +1,10 @@
 // The study queue: app days, due cards, new-card limit, sibling burying.
 
+/** The learning priority a word has when the vocab API sent none (an API without priorities, or a word it has not rated). */
+export const NEUTRAL_PRIORITY = 5;
+/** A word row's (or card's) vocab API priority, 1..10, higher is studied first. */
+export const learnPriority = (x) => x.vocab_priority ?? x.learn_priority ?? NEUTRAL_PRIORITY;
+
 const fmtCache = new Map();
 function fmt(tz) {
   if (!fmtCache.has(tz)) {
@@ -36,7 +41,7 @@ export function dayStart(now, settings) {
 }
 
 /** Builds the study queue from plain data.
- *  cards: [{ id, lemma, kind, state, due, first_review_at, word_state, order }]
+ *  cards: [{ id, lemma, kind, state, due, first_review_at, word_state, order, front, learn_priority }]  (front = the move-to-front rank, learn_priority = the vocab API's 1..10 or null)
  *  reviewedToday: Map lemma -> Set(kinds with a live non-passive review today)
  *  introducedToday: cards whose first live review was today (against the limit)
  *  hasSentence(lemma): a servable sentence exists
@@ -83,7 +88,8 @@ export function buildQueue({ cards, now, settings, extraNew = 0, reviewedToday, 
   review.sort((a, b) => a.due - b.due);
   // Finish words already started (spelling introduced) before starting new ones.
   const started = (c) => { const sib = (byLemma.get(c.lemma) ?? []).find((x) => x.id !== c.id); return sib && sib.state !== 0 ? 0 : 1; };
-  fresh.sort((a, b) => started(a) - started(b) || a.order - b.order || (a.kind === "spelling" ? -1 : 1));
+  // New cards: words already started, then a word moved to the front, then higher learning priority; ties keep the given order.
+  fresh.sort((a, b) => started(a) - started(b) || (b.front ?? 0) - (a.front ?? 0) || learnPriority(b) - learnPriority(a) || a.order - b.order || (a.kind === "spelling" ? -1 : 1));
   const newLimit = settings.new_per_day + extraNew;
   const newLeft = Math.max(0, newLimit - introducedToday);
   return { learning, review, fresh: fresh.slice(0, newLeft), freshAvailable: fresh.length, needsSentences: [...needs], newLimit, newLeft };

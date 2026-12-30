@@ -54,10 +54,22 @@ function makeVocab() {
   const v = { rows: new Map(), ver: 1, calls: [], port: 0 };
   v.deleted = new Map(); // lemma -> deleted_at (DELETE /words/<lemma>: the row stays as unknown so since readers hear of it)
   v.failDelete = false;
-  v.set = (lemma, status, via = "explicit", probable = false) => { v.ver++; v.deleted.delete(lemma); v.rows.set(lemma, { status, via, probable: !!probable, ver: v.ver }); };
+  v.set = (lemma, status, via = "explicit", probable = false, pri = {}) => {
+  v.ver++; v.deleted.delete(lemma);
+  const keep = v.rows.get(lemma);
+  // (a word keeps its stored priority while it stays learning; a new priority from the write is the user's)
+  const kept = status === "learning" && keep?.status === "learning" ? { priority: keep.priority, priority_source: keep.priority_source } : {};
+  v.rows.set(lemma, { lemma, status, via, probable: !!probable, ver: v.ver, ...kept, ...(pri.priority ? { priority: pri.priority, priority_source: "user" } : {}) });
+};
   // A probably-known word: known by reviews. Set to learning it keeps looking known (via reviews) until delayed.
   v.setProbable = (lemma) => { v.ver++; v.rows.set(lemma, { status: "learning", via: "explicit", probable: true, ver: v.ver }); };
-  v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via });
+  // Priorities (the vocab API's learning priority): a learning word carries priority + priority_source ("auto" = the default,
+// "user" = chosen). `noPriority` plays an old API: no fields, 404 on the priority routes. `defaults` overrides the default (5) per lemma.
+v.noPriority = false;
+v.defaults = new Map();
+v.defaultFor = (lemma) => v.defaults.get(lemma) ?? 5;
+v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.status, via: r.status === "unknown" ? "none" : r.via,
+  ...(!v.noPriority && r.status === "learning" ? { priority: r.priority ?? v.defaultFor(r.lemma), priority_source: r.priority_source ?? "auto" } : {}) });
   v.delays = [];
   v.failPut = false;
   v.rules = 1;
@@ -79,7 +91,7 @@ function makeVocab() {
       if (req.method === "GET" && url.pathname === "/effective") {
         const since = url.searchParams.get("since");
         const rows = [...v.rows].filter(([, r]) => (since === null ? r.status !== "unknown" : r.ver > Number(since)))
-          .map(([lemma, r]) => ({ lemma, ...v.view(r) }));
+          .map(([lemma, r]) => ({ lemma, ...v.view({ ...r, lemma }) }));
         return res.end(JSON.stringify({ lang: "ko", words: rows, more: false, now: Date.now(), cursor: v.ver, rules: v.rules }));
       }
       const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
@@ -124,14 +136,30 @@ function makeVocab() {
         const lemma = decodeURIComponent(one[1]);
         const r = v.rows.get(lemma);
         if (v.deleted.has(lemma)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "no such word", deleted_at: v.deleted.get(lemma), deleted_by: "korean-dict" })); }
-        return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? v.view(r) : { status: "unknown", via: "none" }) }));
+        return res.end(JSON.stringify({ lang: "ko", lemma, ...(r ? v.view({ ...r, lemma }) : { status: "unknown", via: "none" }) }));
       }
+      // The priority routes (an API without priorities, `noPriority`, answers 404 to all of them).
+      const pr = url.pathname.match(/^\/words\/([^/]+)\/priority$/);
+      if (v.noPriority && (pr || url.pathname === "/priority-default" || url.pathname === "/priority-defaults")) { res.statusCode = 404; return res.end("{}"); }
+      if (pr && (req.method === "PUT" || req.method === "DELETE")) {
+        if (v.failPut) { res.statusCode = 500; return res.end("{}"); }
+        const lemma = decodeURIComponent(pr[1]), b = body ? JSON.parse(body) : {}, cur = v.rows.get(lemma);
+        if (req.method === "PUT" && !(Number.isInteger(b.priority) && b.priority >= 1 && b.priority <= 10)) { res.statusCode = 400; return res.end("{}"); }
+        if (!cur || cur.status !== "learning") { res.statusCode = 404; return res.end("{}"); }
+        v.ver++; cur.ver = v.ver;
+        if (req.method === "PUT") { cur.priority = b.priority; cur.priority_source = "user"; } else { cur.priority = v.defaultFor(lemma); cur.priority_source = "auto"; }
+        return res.end(JSON.stringify({ lemma, priority: cur.priority, priority_source: cur.priority_source }));
+      }
+      if (req.method === "GET" && url.pathname === "/priority-default") { const lemma = url.searchParams.get("lemma"); return res.end(JSON.stringify({ lemma, priority: v.defaultFor(lemma) })); }
+      if (req.method === "POST" && url.pathname === "/priority-defaults") { return res.end(JSON.stringify({ defaults: Object.fromEntries(JSON.parse(body).lemmas.map((l) => [l, v.defaultFor(l)])) })); }
       const m = url.pathname.match(/^\/words\/(.+)$/);
       if (req.method === "PUT" && m) {
         if (v.failPut) { res.statusCode = 500; return res.end("{}"); }
-        const b = JSON.parse(body);
-        v.set(decodeURIComponent(m[1]), b.status, "explicit", b.status === "learning" && v.rows.get(decodeURIComponent(m[1]))?.probable);
-        return res.end(JSON.stringify({ applied: true }));
+        const b = JSON.parse(body), lemma = decodeURIComponent(m[1]);
+        if (b.priority !== undefined && !(b.status === "learning" && Number.isInteger(b.priority) && b.priority >= 1 && b.priority <= 10)) { res.statusCode = 400; return res.end("{}"); }
+        v.set(lemma, b.status, "explicit", b.status === "learning" && v.rows.get(lemma)?.probable, { priority: v.noPriority ? undefined : b.priority });
+        const r = v.rows.get(lemma);
+        return res.end(JSON.stringify({ applied: true, ...(v.noPriority || b.status !== "learning" ? {} : { priority: r.priority ?? v.defaultFor(lemma), priority_source: r.priority_source ?? "auto" }) }));
       }
       res.statusCode = 404; res.end("{}");
     });
@@ -1747,6 +1775,139 @@ async function main() {
       && (await badFix({ sentenceId: 5, segs: null })) === 400 && (await badFix({ sentenceId: "nope", segs: [[0, 1, "x"]] })) === 404
       && (await SP.call("POST", "/split-fixes", { token: null, body: { sentenceId: "p1", segs: null } })).status === 401);
     check("split fix: a device token still cannot reach other admin routes", (await SP.call("POST", "/admin/words", { token: spDev.token, body: { words: [] } })).status === 403);
+  }
+
+  // ---------- learning-word priority (migration 0012): refresh, queue order, Words page, state / priority routes ----------
+  // Fresh instance PR (own D1, own fake vocab API with priorities).
+  {
+    const PR = await startInstance("PR", "on");
+    const e = encodeURIComponent;
+    const learn = (lemma, priority, source = "user") => { PR.vocab.set(lemma, "learning"); if (priority) Object.assign(PR.vocab.rows.get(lemma), { priority, priority_source: source }); };
+    // 우선가 3 (auto), 우선나 9 (user), 우선다 no stored priority (the fake's default 5, auto), 우선라 9 (auto), 미등록 7 (in the vocab API only)
+    learn("우선가", 3, "auto"); learn("우선나", 9); learn("우선다"); learn("우선라", 9, "auto"); learn("미등록", 7, "auto");
+    PR.vocab.defaults.set("우선라", 9);
+    await PR.call("PUT", "/settings", { body: { new_per_day: 20 } });
+    let r = await PR.call("POST", "/admin/words", { body: { words: ["우선가", "우선나", "우선다", "우선라"].map((l) => ({ lemma: l, english: `${l} en`, deck: "t" })) } });
+    check("priority: seed words", r.status === 200 && r.data.words === 4, JSON.stringify(r.data));
+    r = await PR.call("POST", "/admin/vocab-refresh");
+    check("priority: the full refresh stores the vocab API's priorities in vocab_cache and on the words rows", r.status === 200 && r.data.refreshed,
+      JSON.stringify(r.data));
+    const rowsOf = (d) => [...d.studying, ...d.next, ...d.waiting, ...d.problems];
+    const prow = async (lemma) => rowsOf((await PR.call("GET", "/words")).data).find((x) => x.lemma === lemma);
+    const spellingOrder = async () => (await PR.call("GET", "/sync/batch?limit=100")).data.cards.filter((c) => c.kind === "spelling").map((c) => c.lemma);
+    const pri = async (l) => { const x = await prow(l); return [x?.learn_priority, x?.priority_source]; };
+    check("priority: the Words page rows carry learn_priority and priority_source (also for a word Malmun has no row for)",
+      JSON.stringify([await pri("우선가"), await pri("우선나"), await pri("우선다"), await pri("미등록")]) === JSON.stringify([[3, "auto"], [9, "user"], [5, "auto"], [7, "auto"]]),
+      JSON.stringify([await pri("우선가"), await pri("우선나"), await pri("우선다"), await pri("미등록")]));
+    check("priority: a word that is not learning has no priority", (await prow("없는말")) === undefined);
+    check("priority: new cards come highest priority first, ties in the old order (creation, lemma)",
+      JSON.stringify(await spellingOrder()) === JSON.stringify(["우선나", "우선라", "우선다", "우선가"]), JSON.stringify(await spellingOrder()));
+    const wpq = (await PR.call("GET", "/words")).data;
+    check("priority: the Words page queue positions follow the same order", ["우선나", "우선라", "우선다", "우선가"].every((l, i) => rowsOf(wpq).find((x) => x.lemma === l).queue_position === i + 1),
+      JSON.stringify(rowsOf(wpq).map((x) => [x.lemma, x.queue_position])));
+    r = await PR.call("GET", "/admin/pool");
+    check("priority: the admin pool gives each word's priority (the neutral 5 when the API sent none)", r.data.words.every((w) => Number.isInteger(w.learn_priority))
+      && r.data.words.find((w) => w.lemma === "우선나").learn_priority === 9 && r.data.words.find((w) => w.lemma === "우선가").learn_priority === 3, JSON.stringify(r.data.words.map((w) => [w.lemma, w.learn_priority])));
+    r = await PR.call("GET", "/admin/vocab-snapshot");
+    check("priority: the vocab snapshot has priorities for the learning words", r.data.priorities["우선나"] === 9 && r.data.priorities["미등록"] === 7 && r.data.priorities["우선다"] === 5
+      && Object.keys(r.data.priorities).length === 5, JSON.stringify(r.data.priorities));
+    // move to front still wins
+    r = await PR.call("POST", `/words/${e("우선가")}/front`);
+    check("priority: move to front wins over a higher priority", r.status === 200 && (await spellingOrder())[0] === "우선가" && (await spellingOrder()).slice(1).join() === "우선나,우선라,우선다", JSON.stringify(await spellingOrder()));
+
+    // the incremental refresh brings a priority change made elsewhere (the vocab site, the dictionary)
+    Object.assign(PR.vocab.rows.get("우선다"), { priority: 10, priority_source: "user", ver: ++PR.vocab.ver });
+    r = await PR.call("POST", "/admin/vocab-refresh");
+    check("priority: an incremental refresh updates a changed priority", r.data.full === false && JSON.stringify(await pri("우선다")) === JSON.stringify([10, "user"])
+      && JSON.stringify((await spellingOrder()).slice(1)) === JSON.stringify(["우선다", "우선나", "우선라"]), JSON.stringify([r.data, await spellingOrder()]));
+    // a word that stops being learning loses its priority
+    PR.vocab.set("우선라", "known"); await PR.call("POST", "/admin/vocab-refresh");
+    check("priority: a word that is no longer learning is not listed with a priority", (await prow("우선라"))?.learn_priority == null);
+
+    // POST /words/:lemma/state with a priority (Malmun's add-word flow)
+    PR.vocab.calls.length = 0;
+    const state = (lemma, body, o = {}) => PR.call("POST", `/words/${e(lemma)}/state`, { body, ...o });
+    r = await state("새말", { status: "learning", priority: 8 });
+    const put = PR.vocab.puts().find((c) => decodeURIComponent(c.path) === "/words/새말");
+    check("priority: state learning with a priority sends it in the same vocab write (source user) and answers it", r.status === 200 && put?.body.priority === 8 && put.body.status === "learning"
+      && r.data.priority === 8 && r.data.priority_source === "user", JSON.stringify([r.data, put]));
+    check("priority: the cache has it at once (Words page shows it before any refresh)", JSON.stringify(await pri("새말")) === JSON.stringify([8, "user"]));
+    r = await state("새말둘", { status: "learning" });
+    const put2 = PR.vocab.puts().find((c) => decodeURIComponent(c.path) === "/words/새말둘");
+    check("priority: state learning with none sends none, the API fills its default and the answer carries it (auto)", r.status === 200 && !("priority" in put2.body) && r.data.priority === 5 && r.data.priority_source === "auto", JSON.stringify([r.data, put2]));
+    check("priority: a body with a bad priority is 400 and nothing is sent",
+      (await state("새말셋", { status: "learning", priority: 11 })).status === 400 && (await state("새말셋", { status: "learning", priority: 0 })).status === 400
+      && (await state("새말셋", { status: "learning", priority: 7.5 })).status === 400 && (await state("새말셋", { status: "learning", priority: "7" })).status === 400
+      && (await state("새말셋", { status: "known", priority: 7 })).status === 400 && !PR.vocab.puts().some((c) => decodeURIComponent(c.path) === "/words/새말셋"));
+    r = await state("새말넷", { status: "known" });
+    check("priority: a known word's answer has no priority", r.status === 200 && r.data.priority === null && r.data.priority_source === null, JSON.stringify(r.data));
+    check("priority: state still works without a priority field (older clients)", (await state("새말다섯", { status: "learning" })).status === 200);
+
+    // PUT / DELETE /words/:lemma/priority
+    const prio = (lemma, body, o = {}) => PR.call("PUT", `/words/${e(lemma)}/priority`, { body, ...o });
+    PR.vocab.calls.length = 0;
+    r = await prio("우선가", { priority: 9 });
+    const p1 = PR.vocab.calls.find((c) => c.method === "PUT" && decodeURIComponent(c.path) === "/words/우선가/priority");
+    check("priority: PUT sends the vocab API's PUT /words/<lemma>/priority {priority, source} and answers {lemma, priority, priority_source: user}",
+      r.status === 200 && p1?.body.priority === 9 && p1.body.source === "korean-srs" && r.data.lemma === "우선가" && r.data.priority === 9 && r.data.priority_source === "user" && r.data.applied === true, JSON.stringify([r.data, p1]));
+    check("priority: the change shows in the Words page and the queue straight away", JSON.stringify(await pri("우선가")) === JSON.stringify([9, "user"]));
+    r = await PR.call("DELETE", `/words/${e("우선가")}/priority`);
+    const d1 = PR.vocab.calls.find((c) => c.method === "DELETE" && decodeURIComponent(c.path) === "/words/우선가/priority");
+    check("priority: DELETE resets to the automatic default (the vocab API recomputes it)", r.status === 200 && !!d1 && r.data.priority === 5 && r.data.priority_source === "auto"
+      && JSON.stringify(await pri("우선가")) === JSON.stringify([5, "auto"]), JSON.stringify(r.data));
+    PR.vocab.calls.length = 0;
+    const bad = [{ priority: 0 }, { priority: 11 }, { priority: 7.5 }, { priority: "7" }, {}, { priority: null }];
+    const badStatuses = [];
+    for (const b of bad) badStatuses.push((await prio("우선가", b)).status);
+    check("priority: an out-of-range, fractional, text or missing priority is 400 and never reaches the vocab API", badStatuses.every((x) => x === 400) && PR.vocab.calls.length === 0, JSON.stringify(badStatuses));
+    check("priority: a bad at is 400", (await prio("우선가", { priority: 5, at: "x" })).status === 400);
+    check("priority: a variant key has no priority of its own (400)", (await prio("우선가#뜻", { priority: 5 })).status === 400);
+    const dev = (await PR.call("POST", "/devices", { body: { label: "pr" } })).data;
+    check("priority: a device token may set and reset it; no token is 401",
+      (await prio("우선가", { priority: 6 }, { token: dev.token })).status === 200 && (await PR.call("DELETE", `/words/${e("우선가")}/priority`, { token: dev.token })).status === 200
+      && (await prio("우선가", { priority: 6 }, { token: null })).status === 401);
+    PR.vocab.failPut = true;
+    r = await prio("우선나", { priority: 2 });
+    PR.vocab.failPut = false;
+    check("priority: when the vocab API fails the answer is 502 and the old value stays", r.status === 502 && JSON.stringify(await pri("우선나")) === JSON.stringify([9, "user"]), JSON.stringify(r.data));
+    // a deleted word cannot be given a priority (tombstone)
+    r = await PR.call("DELETE", `/words/${e("새말둘")}`);
+    check("priority: a deleted word (tombstone) answers 404 to a priority edit", r.status === 200 && (await prio("새말둘", { priority: 4 })).status === 404);
+
+    // the default, passed through
+    PR.vocab.defaults.set("우선나", 7);
+    r = await PR.call("GET", `/priority-default?lemma=${e("우선나")}`);
+    check("priority: GET /priority-default?lemma= passes the vocab API's default through", r.status === 200 && r.data.lemma === "우선나" && r.data.priority === 7, JSON.stringify(r.data));
+    r = await PR.call("POST", "/priority-defaults", { body: { lemmas: ["우선나", "아무말"] } });
+    check("priority: POST /priority-defaults answers {defaults}", r.status === 200 && r.data.defaults["우선나"] === 7 && r.data.defaults["아무말"] === 5, JSON.stringify(r.data));
+    check("priority: the default routes check their input and a device token may use them", (await PR.call("GET", "/priority-default")).status === 400
+      && (await PR.call("POST", "/priority-defaults", { body: { lemmas: [] } })).status === 400 && (await PR.call("POST", "/priority-defaults", { body: { lemmas: Array(201).fill("가") } })).status === 400
+      && (await PR.call("GET", `/priority-default?lemma=${e("가")}`, { token: dev.token })).status === 200 && (await PR.call("GET", `/priority-default?lemma=${e("가")}`, { token: null })).status === 401);
+
+    // an old vocab API (no priorities): 404 on the default routes, nothing breaks, everything counts as 5
+    PR.vocab.noPriority = true;
+    r = await PR.call("GET", `/priority-default?lemma=${e("우선나")}`);
+    check("priority: an API without the routes: GET /priority-default is 404 here too (clients hide the control)", r.status === 404, JSON.stringify(r.data));
+    check("priority: an API without the routes: POST /priority-defaults is 404, a priority edit is 502 and changes nothing", (await PR.call("POST", "/priority-defaults", { body: { lemmas: ["가"] } })).status === 404
+      && (await prio("우선나", { priority: 4 })).status === 502 && JSON.stringify(await pri("우선나")) === JSON.stringify([9, "user"]));
+    r = await state("옛말", { status: "learning" });
+    check("priority: an API without priorities: adding a word works and the answer has no priority", r.status === 200 && r.data.state === "learning" && r.data.priority === null, JSON.stringify(r.data));
+    PR.vocab.ver++; for (const row of PR.vocab.rows.values()) row.ver = PR.vocab.ver;
+    PR.vocab.rules++; // (a changed rules counter makes the Worker read everything again)
+    await PR.call("POST", "/admin/vocab-refresh");
+    r = await PR.call("POST", "/admin/words", { body: { words: [{ lemma: "옛말", english: "old", deck: "t" }] } });
+    check("priority: after a full read from an API without priorities no word has one, and the queue keeps its old order (neutral 5)",
+      (await prow("우선다"))?.learn_priority === null && (await prow("우선나"))?.learn_priority === null
+      && (await spellingOrder()).join() === "우선가,우선나,우선다,우선라,옛말", JSON.stringify(await spellingOrder()));
+    PR.vocab.noPriority = false;
+  }
+  {
+    // VOCAB_WRITE off (instance B): a priority edit is a dry run, nothing is sent
+    B.vocab.calls.length = 0;
+    B.vocab.set("드라이", "learning");
+    await B.call("POST", "/admin/vocab-refresh");
+    const r = await B.call("PUT", `/words/${encodeURIComponent("드라이")}/priority`, { body: { priority: 4 } });
+    check("priority: with VOCAB_WRITE off a priority edit is a dry run and nothing is sent", r.status === 200 && r.data.dry === true && r.data.applied === false && B.vocab.puts().length === 0, JSON.stringify(r.data));
   }
 
   check(`held copies: every compared read (${freshCompared}) gave the same answer as a fresh read of the tables`, freshCompared > 100 && !freshDiffs.length, freshDiffs.slice(0, 3).join("\n"));

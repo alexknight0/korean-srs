@@ -10,6 +10,11 @@ const CHUNK = 500;
 const MAX_CONFIRMS = 10; // vocab API confirm calls per refresh (subrequest limit)
 export const SOURCE = "korean-srs";
 
+/** The ON CONFLICT part for a status write into vocab_cache: the priority follows the write when it carries one, stays while the
+ *  word is still learning, and is gone for any other status. (`excluded` holds the new row.) */
+const KEEP_PRIORITY = `priority = CASE WHEN excluded.status = 'learning' THEN COALESCE(excluded.priority, vocab_cache.priority) END,
+  priority_source = CASE WHEN excluded.status = 'learning' THEN (CASE WHEN excluded.priority IS NOT NULL THEN excluded.priority_source ELSE vocab_cache.priority_source END) END`;
+
 // Rows the API sends again unchanged (many share one timestamp, so every incremental read repeats them)
 // are not rewritten: D1's free tier allows 100,000 row writes a day.
 // A Worker cannot fetch another Worker on the same workers.dev account over the public URL (it answers
@@ -25,16 +30,39 @@ export async function getMeta(db, key) {
 export const setMeta = (db, key, value) => db.prepare(
   "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(key, String(value));
 
+/** The vocab API's priority of a row: an integer 1..10 for a learning word, else null (an old API sends none). */
+const priorityOf = (r) => (r.status === "learning" && Number.isInteger(r.priority) && r.priority >= 1 && r.priority <= 10 ? r.priority : null);
+const sourceOf = (r) => (priorityOf(r) !== null && (r.priority_source === "auto" || r.priority_source === "user") ? r.priority_source : null);
+
 function upsertRows(db, rows) {
   const out = [];
   for (let i = 0; i < rows.length; i += CHUNK) {
-    out.push(db.prepare(`INSERT INTO vocab_cache (lemma, status, via, updated_at)
-      SELECT json_extract(value, '$.lemma'), json_extract(value, '$.status'), json_extract(value, '$.via'), ?2 FROM json_each(?1)
-      WHERE 1 ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at
-      WHERE vocab_cache.status IS NOT excluded.status OR vocab_cache.via IS NOT excluded.via`)
-      .bind(JSON.stringify(rows.slice(i, i + CHUNK)), Date.now()));
+    const chunk = rows.slice(i, i + CHUNK).map((r) => ({ lemma: r.lemma, status: r.status, via: r.via, priority: priorityOf(r), priority_source: sourceOf(r) }));
+    out.push(db.prepare(`INSERT INTO vocab_cache (lemma, status, via, updated_at, priority, priority_source)
+      SELECT json_extract(value, '$.lemma'), json_extract(value, '$.status'), json_extract(value, '$.via'), ?2,
+        json_extract(value, '$.priority'), json_extract(value, '$.priority_source') FROM json_each(?1)
+      WHERE 1 ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at,
+        priority = excluded.priority, priority_source = excluded.priority_source
+      WHERE vocab_cache.status IS NOT excluded.status OR vocab_cache.via IS NOT excluded.via
+        OR vocab_cache.priority IS NOT excluded.priority OR vocab_cache.priority_source IS NOT excluded.priority_source`)
+      .bind(JSON.stringify(chunk), Date.now()));
   }
   return out;
+}
+
+/** Copies vocab_cache's priority onto Malmun's word rows (words.vocab_priority, what the new-card queue sorts by) for `lemmas`
+ *  (null = every word). Only rows that differ are written. A word with no cache row, or not learning, gets NULL. */
+export function mirrorPriority(db, lemmas = null) {
+  const pr = "(SELECT c.priority FROM vocab_cache c WHERE c.lemma = words.lemma)";
+  const src = "(SELECT c.priority_source FROM vocab_cache c WHERE c.lemma = words.lemma)";
+  const stmts = [];
+  const lists = lemmas === null ? [null] : Array.from({ length: Math.ceil(lemmas.length / CHUNK) }, (_, i) => lemmas.slice(i * CHUNK, (i + 1) * CHUNK));
+  for (const list of lists) {
+    const st = db.prepare(`UPDATE words SET vocab_priority = ${pr}, priority_source = ${src}
+      WHERE ${list === null ? "1" : "lemma IN (SELECT value FROM json_each(?1))"} AND (vocab_priority IS NOT ${pr} OR priority_source IS NOT ${src})`);
+    stmts.push(list === null ? st : st.bind(JSON.stringify(list)));
+  }
+  return stmts;
 }
 function deleteRows(db, lemmas) {
   const out = [];
@@ -161,7 +189,7 @@ async function refreshRows(env, { force = false } = {}) {
       body = await fetchRows(env, "");
       const rows = body.words.filter((w) => w.status !== "unknown" && w.via !== "none");
       await db.batch([db.prepare("DELETE FROM vocab_cache WHERE via IS NOT 'variant'"), ...upsertRows(db, rows),
-        setMeta(db, "vocab_cursor", body.cursor), setMeta(db, "vocab_rules", body.rules),
+        ...mirrorPriority(db), setMeta(db, "vocab_cursor", body.cursor), setMeta(db, "vocab_rules", body.rules),
         setMeta(db, "vocab_fetched_at", Date.now())]);
       return { refreshed: true, full: true, rows: rows.length };
     }
@@ -177,6 +205,7 @@ async function refreshRows(env, { force = false } = {}) {
       const keep = body.words.filter((w) => !(w.status === "unknown" || w.via === "none"));
       const wasLearning = await learningAmong(db, body.words.filter((w) => w.status !== "learning").map((w) => w.lemma));
       const stmts = [...deleteRows(db, gone), ...upsertRows(db, keep)];
+      if (stmts.length) stmts.push(...mirrorPriority(db, body.words.map((w) => w.lemma)));
       if (stmts.length) await db.batch(stmts); // (an empty batch is an error: nothing changed since the last read)
       await mirrorDeletes(env, wasLearning);
       n += body.words.length;
@@ -192,8 +221,8 @@ async function refreshRows(env, { force = false } = {}) {
   }
 }
 
-const VOCAB_SQL = "SELECT rowid AS _r, lemma, status, via FROM vocab_cache";
-const keyedVocab = (rows, map = new Map()) => { for (const r of rows) map.set(r.lemma, { r: r._r, v: { status: r.status, via: r.via } }); return map; };
+const VOCAB_SQL = "SELECT rowid AS _r, lemma, status, via, priority, priority_source FROM vocab_cache";
+const keyedVocab = (rows, map = new Map()) => { for (const r of rows) map.set(r.lemma, { r: r._r, v: { status: r.status, via: r.via, priority: r.priority ?? null, priority_source: r.priority_source ?? null } }); return map; };
 const vocabCopy = syncedCopy({
   name: "vocab", logs: ["log_vocab"],
   start: (db) => newestSeqs(db, ["log_vocab"]),
@@ -205,11 +234,11 @@ const vocabCopy = syncedCopy({
     return keyedVocab(await rowsByKey(db, `${VOCAB_SQL} WHERE lemma IN (SELECT value FROM json_each(?1))`, keys), out);
   },
   derive: (state) => new Map([...state].sort((a, b) => a[1].r - b[1].r).map(([l, x]) => [l, x.v])),
-  dump: (state) => [...state].map(([l, x]) => [l, x.r, x.v.status, x.v.via]),
-  restore: (d) => new Map(d.map(([l, r, status, via]) => [l, { r, v: { status, via } }])),
+  dump: (state) => [...state].map(([l, x]) => [l, x.r, x.v.status, x.v.via, x.v.priority, x.v.priority_source]),
+  restore: (d) => new Map(d.map(([l, r, status, via, priority = null, priority_source = null]) => [l, { r, v: { status, via, priority, priority_source } }])),
 });
 
-/** lemma -> {status, via} for every cached word, in table order. Kept in the isolate and brought up to date from log_vocab
+/** lemma -> {status, via, priority, priority_source} for every cached word, in table order. Kept in the isolate and brought up to date from log_vocab
  *  (src/cache.js): a request reads a row or two instead of the whole table. Do not change the Map. */
 export const loadVocab = (db) => vocabCopy(db);
 
@@ -330,9 +359,10 @@ export async function flushOutbox(env) {
       if (!res.ok) throw new Error(`vocab API answered ${res.status}`);
       await db.batch([
         db.prepare("UPDATE status_outbox SET sent_at = ?2, error = NULL WHERE id = ?1").bind(row.id, Date.now()),
-        db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?4, ?3) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
+        db.prepare(`INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?4, ?3) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at, ${KEEP_PRIORITY}`)
           .bind(row.lemma, row.status, Date.now(), viaOf(row.lemma)),
         ...variantCacheStatus(db, row.lemma, row.status),
+        ...mirrorPriority(db, [row.lemma]),
       ]);
       sent.push(row.lemma);
     } catch (err) {
@@ -349,20 +379,26 @@ export const WORD_STATUSES = ["known", "learning", "unknown"];
  *  there, not a delete). Setting a word to learning always asks the API to push it back (a no-op unless it is
  *  probably known) so a probably-known word stops counting as known; the cache is re-read for that word so the Worker agrees with the API. Throws HttpError
  *  502 (nothing changed here) when the vocab API fails. With VOCAB_WRITE off nothing is sent or changed. */
-export async function setWordState(env, lemma, status, HttpError, at = null) {
+export async function setWordState(env, lemma, status, HttpError, at = null, priority = null) {
   const db = env.DB;
   const cached = await db.prepare("SELECT status, via FROM vocab_cache WHERE lemma = ?1").bind(lemma).first() ?? undefined;
-  if (env.VOCAB_WRITE !== "on") return { lemma, status, applied: false, dry: true, state: stateOf(cached), delay: null };
+  if (env.VOCAB_WRITE !== "on") return { lemma, status, applied: false, dry: true, state: stateOf(cached), delay: null, priority: null, priority_source: null };
   const path = encodeURIComponent(lemma);
   const variant = isVariantKey(lemma);
   const fail = (what, err) => { console.error(`${what} failed for ${lemma}`, err); return new HttpError(502, `vocab API: ${what} failed`); };
   let res;
   try {
     res = await vocabFetch(env, writeUrl(env, lemma), {
-      method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE, ...(at === null ? {} : { at }) }),
+      method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ status, source: SOURCE, ...(at === null ? {} : { at }), ...(priority === null || status !== "learning" ? {} : { priority }) }),
     });
   } catch (err) { throw fail("write", err); }
   if (!res.ok) throw fail(`write (${res.status})`, null);
+  // The priority the API stored (an API with priorities answers it; one without sends none): the one the user chose, else its default.
+  const answer = await res.json().catch(() => null);
+  let pri = priority !== null && status === "learning" ? { priority, source: "user" } : null;
+  if (status === "learning" && !pri && Number.isInteger(answer?.priority) && answer.priority >= 1 && answer.priority <= 10) {
+    pri = { priority: answer.priority, source: answer.priority_source === "user" ? "user" : "auto" };
+  }
 
   let delay = null;
   let row = status === "unknown" ? undefined : { status, via: viaOf(lemma) };
@@ -388,10 +424,58 @@ export async function setWordState(env, lemma, status, HttpError, at = null) {
   await db.batch([
     db.prepare("DELETE FROM status_outbox WHERE lemma = ?1 AND sent_at IS NULL").bind(lemma),
     row
-      ? db.prepare("INSERT INTO vocab_cache (lemma, status, via, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at")
-        .bind(lemma, row.status, row.via, now)
+      ? db.prepare(`INSERT INTO vocab_cache (lemma, status, via, updated_at, priority, priority_source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+          ON CONFLICT (lemma) DO UPDATE SET status = excluded.status, via = excluded.via, updated_at = excluded.updated_at, ${KEEP_PRIORITY}`)
+        .bind(lemma, row.status, row.via, now, pri?.priority ?? null, pri?.source ?? null)
       : db.prepare("DELETE FROM vocab_cache WHERE lemma = ?1").bind(lemma),
     ...variantCacheStatus(db, lemma, status),
+    ...mirrorPriority(db, [lemma]),
   ]);
-  return { lemma, status, applied: true, state: stateOf(row), delay };
+  const held = row?.status === "learning" ? await db.prepare("SELECT priority, priority_source FROM vocab_cache WHERE lemma = ?1").bind(lemma).first() : null;
+  return { lemma, status, applied: true, state: stateOf(row), delay, priority: held?.priority ?? null, priority_source: held?.priority_source ?? null };
+}
+
+const PRIORITY_ERRORS = { 400: "priority must be a whole number from 1 to 10" };
+
+/** The user sets (priority 1..10) or resets (priority null: back to the automatic default) a learning word's priority.
+ *  The vocab API stays the source of truth: PUT / DELETE <API>/words/<lemma>/priority, then the cache row follows its answer
+ *  {lemma, priority, priority_source}. 502 when the API fails or lacks the routes (nothing changed here); a variant key has no
+ *  priority of its own. With VOCAB_WRITE off nothing is sent (dry). */
+export async function setWordPriority(env, lemma, priority, HttpError, at = null) {
+  const db = env.DB;
+  if (isVariantKey(lemma)) throw new HttpError(400, "a variant takes its base word's priority");
+  const cached = await db.prepare("SELECT priority, priority_source FROM vocab_cache WHERE lemma = ?1").bind(lemma).first();
+  if (env.VOCAB_WRITE !== "on") return { lemma, priority: cached?.priority ?? null, priority_source: cached?.priority_source ?? null, applied: false, dry: true };
+  const fail = (what) => new HttpError(502, `vocab API: ${what} failed`);
+  let res;
+  try {
+    res = await vocabFetch(env, `${env.VOCAB_API}/words/${encodeURIComponent(lemma)}/priority?lang=ko`, priority === null
+      ? { method: "DELETE", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ source: SOURCE, ...(at === null ? {} : { at }) }) }
+      : { method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ priority, source: SOURCE, ...(at === null ? {} : { at }) }) });
+  } catch (err) { console.error(`priority write failed for ${lemma}`, err); throw fail("write"); }
+  if (res.status === 400) throw new HttpError(400, PRIORITY_ERRORS[400]);
+  if (!res.ok) { console.error(`priority write for ${lemma}: vocab API answered ${res.status}`); throw fail(`write (${res.status})`); }
+  const a = await res.json().catch(() => null);
+  const stored = Number.isInteger(a?.priority) ? a.priority : priority; // (a reset needs the API's recomputed default)
+  if (!Number.isInteger(stored)) throw fail("write (no priority in the answer)");
+  const source = priority === null ? (a?.priority_source === "user" ? "user" : "auto") : "user";
+  await db.batch([
+    db.prepare("UPDATE vocab_cache SET priority = ?2, priority_source = ?3, updated_at = ?4 WHERE lemma = ?1 AND status = 'learning'").bind(lemma, stored, source, Date.now()),
+    ...mirrorPriority(db, [lemma]),
+  ]);
+  return { lemma, priority: stored, priority_source: source, applied: true };
+}
+
+/** GET /priority-default?lemma= and POST /priority-defaults {lemmas}: the vocab API's default priorities, passed through so the
+ *  clients can show the default before a word is set. `body` null = the GET form. 404 (an API without the routes) is passed on. */
+export async function priorityDefaults(env, HttpError, { lemma = null, lemmas = null }) {
+  let res;
+  try {
+    res = lemmas === null
+      ? await vocabFetch(env, `${env.VOCAB_API}/priority-default?lang=ko&lemma=${encodeURIComponent(lemma)}`, { headers: authHeaders(env) })
+      : await vocabFetch(env, `${env.VOCAB_API}/priority-defaults?lang=ko`, { method: "POST", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ lemmas }) });
+  } catch (err) { console.error("priority default failed", err); throw new HttpError(502, "vocab API: priority default failed"); }
+  if (res.status === 404 || res.status === 400) throw new HttpError(res.status, res.status === 404 ? "the vocab API has no priorities" : "bad lemmas");
+  if (!res.ok) throw new HttpError(502, `vocab API: priority default failed (${res.status})`);
+  return await res.json();
 }

@@ -7,14 +7,14 @@ import { decide } from "./known.js";
 import { shortGloss } from "./chat.js";
 import { applyFixes, chunkAt, chunksOf, validateFix } from "./split.js";
 import { pick, validateForServe } from "./sentences.js";
-import { buildQueue, dayKey, dayStart, nextDayStart } from "./queue.js";
+import { buildQueue, dayKey, dayStart, learnPriority, nextDayStart } from "./queue.js";
 import { MIN_SHARE, baseOf, groupWords, isVariantKey, senseShares } from "./words.js";
 export { baseOf };
 import { loadGen, runSummary } from "./syncruns.js";
 import { STATS_AGG_VERSION, buildAgg, cardSections, dailyOut, todayOut, trueRetention } from "./statsagg.js";
 import { tombstones } from "./delete.js";
 import { loadDeck, loadHistory, loadSentenceCounts, loadSentences } from "./reads.js";
-import { enqueueStatus, enqueueStatuses, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, refreshCache, stateOf, statusesOf } from "./vocab.js";
+import { enqueueStatus, enqueueStatuses, flushOutbox, getMeta, setMeta, knownSetFrom, loadStatuses, loadVocab, mirrorPriority, refreshCache, stateOf, statusesOf } from "./vocab.js";
 
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const MAX_EVENTS = 200;
@@ -595,7 +595,8 @@ export async function wordsPage(env, settings) {
   const suspended = new Set(words.filter((w) => w.state === "suspended").map((w) => w.lemma));
   const used = cards.filter((c) => !suspended.has(c.lemma) && c.first_review_at !== null && dayKey(c.first_review_at, settings) === today.day).length;
   const newLeft = Math.max(0, limit - used);
-  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen, perSense, running: sync.running });
+  const priorities = new Map([...vocab].filter(([, r]) => r.status === "learning" && r.priority !== null).map(([l, r]) => [l, r]));
+  const g = groupWords({ learning, words, cards, sentences, now, settings, newLeft, gen, perSense, running: sync.running, priorities });
   return { now, day: today.day, new_per_day: settings.new_per_day, new_limit: limit, new_left: newLeft, sync: { ...sync, can_dispatch: !!env.GITHUB_DISPATCH_TOKEN }, ...g };
 }
 
@@ -733,7 +734,8 @@ export async function upsertWords(db, words, snapshotAt = null) {
       stmts.push(q(db, "INSERT OR IGNORE INTO cards (id, lemma, kind) VALUES (?1, ?2, ?3)", cardId(lemma, kind), lemma, kind));
     }
   }
-  if (stmts.length) await db.batch(stmts);
+  // (a word added now gets the vocab API's priority already in vocab_cache)
+  if (stmts.length) await db.batch([...stmts, ...mirrorPriority(db, words.filter((w) => typeof w?.lemma === "string").map((w) => w.lemma.normalize("NFC").trim()))]);
   return { words: words.length - skipped, skipped };
 }
 
@@ -757,7 +759,7 @@ export async function poolForGenerator(env, settings) {
   for (const w of words) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
     const { seen } = seenBy.get(w.lemma);
-    out.push({ lemma: w.lemma, english: w.english, deck: w.deck, state: w.state, status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
+    out.push({ lemma: w.lemma, english: w.english, deck: w.deck, state: w.state, learn_priority: learnPriority(w),  status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
       base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
   }
   return { words: out };

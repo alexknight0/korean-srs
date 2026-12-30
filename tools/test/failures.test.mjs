@@ -357,3 +357,16 @@ test('sync-learning --check: server unreachable and database limit leave the rig
     assert.equal(readFailure(file2).text, 'Cloudflare database daily limit reached');
   } finally { wk.close(); }
 });
+
+test('generate.mjs --max-words: words that need sentences go highest priority first, so the cap keeps priority 8-10 words and drops the low ones', async () => {
+  const gem = await fakeGemini(429, DAILY); // (the run stops at its first word; what matters is which words were queued)
+  const word = (lemma, p) => ({ lemma, english: lemma, status: 'learning', unseen: 0, valid: 0, senses: null, sense_counts: {}, failed: false, learn_priority: p });
+  // pool order is the old queue order (oldest first): the priorities are mixed, one word has none (an old Worker)
+  const pool = { words: [word('가', 3), word('나', 9), word('다', 5), word('라', 10), word('마', 1), { ...word('바', 5), learn_priority: undefined }, word('사', 8)] };
+  const wk = await fakeWorker({ pool, snapshot: { ...snapshot, learning: pool.words.map((w) => w.lemma) } });
+  try {
+    await runTool('generate.mjs', ['--all-learning', '--per-word', '5', '--max-words', '4'], { KOREAN_SRS_URL: wk.url, GEMINI_API_KEY: 'k', GOOGLE_GEMINI_BASE_URL: gem.url, MALMUN_FAILURE_FILE: tmpFile(null) });
+    const queued = wk.hits.filter((h) => h.route === '/admin/sync/words').flatMap((h) => h.body.words).filter((s) => s.stage === 'queued').map((s) => s.lemma);
+    assert.deepEqual(queued, ['라', '나', '사', '다'], 'priority 10, 9, 8, then the first of the 5s (pool order: 다 before 바)');
+  } finally { gem.close(); wk.close(); }
+});

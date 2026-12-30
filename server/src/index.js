@@ -9,7 +9,7 @@ import {
   addExtraNew, buildBatch, markBad, moveToFront, wordsPage, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
   overview, sentenceWords, setSpellingOff, saveSplitFix,
 } from "./store.js";
-import { WORD_STATUSES, flushOutbox, loadVocab, refreshCache, setWordState } from "./vocab.js";
+import { WORD_STATUSES, flushOutbox, loadVocab, priorityDefaults, refreshCache, setWordPriority, setWordState } from "./vocab.js";
 import { hashString } from "./hints.js";
 import { createRun, patchRun, putWords } from "./syncruns.js";
 import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombstones } from "./delete.js";
@@ -59,8 +59,10 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["PUT", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/spelling$/], ["POST", /^\/split-fixes$/], ["POST", /^\/words\/[^/]+\/state$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/spelling$/], ["POST", /^\/split-fixes$/], ["POST", /^\/words\/[^/]+\/state$/], ["PUT", /^\/words\/[^/]+\/priority$/], ["DELETE", /^\/words\/[^/]+\/priority$/], ["GET", /^\/priority-default$/], ["POST", /^\/priority-defaults$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
 ];
+
+const validPriority = (n) => Number.isInteger(n) && n >= 1 && n <= 10;
 
 function requireToken(identity) {
   if (identity.kind !== "token") throw new HttpError(403, "admin calls need the API token");
@@ -159,10 +161,34 @@ async function route(request, env, url, cors, identity) {
     if (body.at !== undefined && !(Number.isInteger(body.at) && body.at > 0)) throw new HttpError(400, "at must be a time in ms");
     const goneAt = (await tombstones(db, [lemma])).get(lemma);
     if (goneAt !== undefined && !(body.at > goneAt)) throw new HttpError(404, "no such word");
-    const result = await setWordState(env, lemma, body.status, HttpError, body.at === undefined ? null : Math.min(body.at, Date.now()));
+    // `priority` (1..10, optional, only for learning): the user's choice, passed to the vocab API in the same write; without it the API fills its default.
+    if (body.priority !== undefined && body.priority !== null && (body.status !== "learning" || !validPriority(body.priority))) throw new HttpError(400, "priority must be a whole number from 1 to 10 and goes with status learning");
+    const result = await setWordState(env, lemma, body.status, HttpError, body.at === undefined ? null : Math.min(body.at, Date.now()), body.priority ?? null);
     if (goneAt !== undefined && result.applied) await db.prepare("DELETE FROM deleted_words WHERE lemma = ?1").bind(lemma).run();
     if (body.status === "learning" && result.applied) await autoDispatch(env); // (never throws)
     return json(result, 200, cors);
+  }
+
+  // A learning word's priority (the vocab API keeps it): PUT {priority: 1..10, at?} sets it (source user), DELETE resets it to the automatic default.
+  if ((m = pathname.match(/^\/words\/([^/]+)\/priority$/)) && (method === "PUT" || method === "DELETE")) {
+    const lemma = decodeLemma(m[1]);
+    if (lemma.length > 60) throw new HttpError(400, "bad lemma");
+    const body = method === "PUT" ? await readJson(request) : Number(request.headers.get("Content-Length")) > 0 ? await readJson(request) : {};
+    if (method === "PUT" && !validPriority(body.priority)) throw new HttpError(400, "priority must be a whole number from 1 to 10");
+    if (body.at !== undefined && !(Number.isInteger(body.at) && body.at > 0)) throw new HttpError(400, "at must be a time in ms");
+    if ((await tombstones(db, [lemma])).has(lemma)) throw new HttpError(404, "no such word"); // (a deleted word is not brought back by a priority edit)
+    return json(await setWordPriority(env, lemma, method === "PUT" ? body.priority : null, HttpError, body.at === undefined ? null : Math.min(body.at, Date.now())), 200, cors);
+  }
+  // The vocab API's default priorities, passed through (404 when it has no priorities: clients then hide the control).
+  if (pathname === "/priority-default" && method === "GET") {
+    const lemma = url.searchParams.get("lemma");
+    if (!lemma || lemma.length > 100) throw new HttpError(400, "lemma is required");
+    return json(await priorityDefaults(env, HttpError, { lemma }), 200, cors);
+  }
+  if (pathname === "/priority-defaults" && method === "POST") {
+    const body = await readJson(request);
+    if (!Array.isArray(body.lemmas) || !body.lemmas.length || body.lemmas.length > 200 || body.lemmas.some((l) => typeof l !== "string" || !l || l.length > 100)) throw new HttpError(400, "lemmas must be a list of 1-200 words");
+    return json(await priorityDefaults(env, HttpError, { lemmas: body.lemmas }), 200, cors);
   }
 
   if (pathname === "/chat" && method === "POST") {
@@ -243,7 +269,8 @@ async function route(request, env, url, cors, identity) {
       // Variants (via 'variant') are not words: they come separately, as the list the vocab API last gave.
       const by = (s) => [...vocab].filter(([, r]) => r.status === s && r.via !== "variant").map(([l]) => l);
       const { results: variants } = await db.prepare("SELECT key, base, sense, gloss, detail, pos, custom, status FROM variant_cache ORDER BY key").all();
-      return json({ known: by("known"), learning: by("learning"), ignored: by("ignored"), variants: variants.map((v) => ({ ...v, custom: !!v.custom })), now: Date.now() }, 200, cors);
+      const priorities = Object.fromEntries([...vocab].filter(([, r]) => r.status === "learning" && r.via !== "variant" && r.priority !== null).map(([l, r]) => [l, r.priority]));
+      return json({ known: by("known"), learning: by("learning"), priorities, ignored: by("ignored"), variants: variants.map((v) => ({ ...v, custom: !!v.custom })), now: Date.now() }, 200, cors);
     }
     if (pathname === "/admin/sync/runs" && method === "POST") return json(await createRun(db, await readJson(request)), 200, cors);
     if ((m = pathname.match(/^\/admin\/sync\/runs\/([^/]+)$/)) && method === "POST") return json(await patchRun(db, decodeURIComponent(m[1]), await readJson(request)), 200, cors);

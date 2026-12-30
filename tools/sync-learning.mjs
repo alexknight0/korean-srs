@@ -28,6 +28,7 @@ import { info, infoErr, say, errText, httpError, isQuiet, sayErr } from './quiet
 import { startRun, finishRun, currentRunId, stage as reportStage } from './progress.mjs';
 import { classify, classifiedError, tagSource, noteFailure, readFailure } from './failures.mjs';
 import { wordsBody, skippedNote } from './snapshot.mjs';
+import { byPriority } from './priority.mjs';
 
 const RETRY_MS = Number(process.env.MALMUN_RETRY_MS) || 3000; // (wait before trying a dropped connection again; the tests set it to 1)
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
@@ -88,8 +89,9 @@ for (let since = '', page = 0; page < 50; page++) {
   if (!d.more || !(d.words || []).length) break;
   since = d.cursor;
 }
-const todo = snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && !l.includes('#') && l.length <= 100)
-  .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0));
+// Newest marked first, then (stable) highest priority first: a priority 8-10 word is never left behind by a lower one when max cuts the list.
+const todo = byPriority(snap.learning.filter((l) => !inMalmun.has(l) && !l.includes(':') && !l.includes('#') && l.length <= 100)
+  .sort((a, b) => (markedAt.get(b) ?? 0) - (markedAt.get(a) ?? 0)), (l) => snap.priorities?.[l]);
 // Learning words already in Malmun with fewer than PER_WORD unseen sentences (generate.mjs tops them up).
 const needSentences = pool.words.filter(needsSentences).length;
 const needShares = pool.words.some((w) => w.status === 'learning' && needsShares(w));
