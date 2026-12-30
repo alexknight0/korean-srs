@@ -113,6 +113,18 @@ data class StateResult(
     val applied: Boolean = true,
     val state: String = "unknown",
     val delay: WordDelay? = null,
+    /** The learning priority the vocab API stored for the word (its default, "auto", for a newly added word); null when it sent none (old API, writes off, not learning). */
+    val priority: Int? = null,
+    @SerialName("priority_source") val prioritySource: String? = null,
+)
+
+/** Answer of PUT / DELETE /words/:lemma/priority. */
+@Serializable
+data class PriorityResult(
+    val lemma: String = "",
+    val priority: Int = 5,
+    @SerialName("priority_source") val prioritySource: String = "user",
+    val applied: Boolean = true,
 )
 
 /** The seg whose span contains UTF-16 [offset] (a tap on a particle maps to its word), or null. */
@@ -463,6 +475,10 @@ data class WordRow(
     val senses: WordSenses? = null,
     /** The word's spelling card is turned off (only listening is practised); absent on an older Worker. */
     @SerialName("spelling_off") val spellingOff: Boolean = false,
+    /** Learning priority 1..10 (10 = studied first) from the vocab API; null on an older Worker or vocab API (the control is then hidden). */
+    @SerialName("learn_priority") val learnPriority: Int? = null,
+    /** "auto" (the computed default) or "user"; null with [learnPriority]. */
+    @SerialName("priority_source") val prioritySource: String? = null,
 )
 
 /** Active sentences written for each sense gloss of a word (`n`, of which with audio `audio`) and those with no sense. */

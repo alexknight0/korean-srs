@@ -67,14 +67,36 @@ export function flatList(d) {
   return [...all.filter((e) => e.segment !== "suspended"), ...all.filter((e) => e.segment === "suspended")];
 }
 
-/** The list to show: a non-empty search ignores the chip and ranks the matches; otherwise the segment (null = all). */
-export function filterRows(d, { segment = null, q = "" } = {}) {
+/** Learning-priority bands for the filter chips (1..10, 10 = studied first). */
+export const PRIORITY_BANDS = [
+  { id: "high", label: "High 8–10", min: 8, max: 10 },
+  { id: "mid", label: "Mid 4–7", min: 4, max: 7 },
+  { id: "low", label: "Low 1–3", min: 1, max: 3 },
+];
+
+/** The learning priority (1..10) of a GET /words row, or null when the vocab API sent none (an old API: the control is then hidden). */
+export const priorityOf = (row) => (Number.isInteger(row.learn_priority) ? row.learn_priority : null);
+
+/** Does the answer carry priorities at all? When no row has one the vocab API has no priority feature and the UI hides every control. */
+export function hasPriorities(d) {
+  return GROUPS.some((g) => (d[g] ?? []).some((r) => priorityOf(r) !== null));
+}
+
+/** The list to show: a non-empty search ignores the chip, band and sort and ranks the matches; otherwise the segment (null = all),
+ *  the priority band (null = any; rows with no priority are in none) and `sort: "priority"` (highest first, none last, ties keep the list order). */
+export function filterRows(d, { segment = null, q = "", band = null, sort = null } = {}) {
   const all = flatList(d);
   if (normalize(q)) {
     return all.map((e, i) => ({ e, i, rank: searchRank(e.row, q) })).filter((x) => x.rank < 5 && matchWord(x.e.row, q))
       .sort((a, b) => a.rank - b.rank || a.i - b.i).map((x) => x.e);
   }
-  return segment ? all.filter((e) => e.segment === segment) : all;
+  let out = segment ? all.filter((e) => e.segment === segment) : all;
+  const b = PRIORITY_BANDS.find((x) => x.id === band);
+  if (b) out = out.filter((e) => { const p = priorityOf(e.row); return p !== null && p >= b.min && p <= b.max; });
+  if (sort === "priority") {
+    out = out.map((e, i) => ({ e, i })).sort((x, y) => (priorityOf(y.e.row) ?? 0) - (priorityOf(x.e.row) ?? 0) || x.i - y.i).map((x) => x.e);
+  }
+  return out;
 }
 
 /** Donut arcs: angles in radians clockwise from 12 o'clock for the non-empty parts [{ seg, n }]; `frac` is the share. */

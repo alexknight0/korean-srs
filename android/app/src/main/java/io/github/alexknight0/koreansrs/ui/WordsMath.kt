@@ -73,15 +73,33 @@ fun flatList(p: WordsPage): List<WordEntry> {
     return all.filter { it.segment != "suspended" } + all.filter { it.segment == "suspended" }
 }
 
-/** The list to show: a non-empty search ignores the chip and ranks the matches; otherwise the segment (null = all). */
-fun filterRows(p: WordsPage, segment: String?, q: String): List<WordEntry> {
+/** Learning-priority bands for the filter chips (1..10, 10 = studied first); the same in docs/words-view.js. */
+data class PriorityBand(val id: String, val label: String, val min: Int, val max: Int)
+
+val PRIORITY_BANDS = listOf(PriorityBand("high", "High 8–10", 8, 10), PriorityBand("mid", "Mid 4–7", 4, 7), PriorityBand("low", "Low 1–3", 1, 3))
+
+/** Does the answer carry priorities at all? When no row has one the vocab API has no priority feature and the UI hides every control. */
+fun hasPriorities(p: WordsPage): Boolean = groups(p).any { (_, l) -> l.any { it.learnPriority != null } }
+
+/** The page with one word's priority replaced (after a change was saved); other rows are untouched. */
+fun withPriority(p: WordsPage, lemma: String, priority: Int, source: String): WordsPage {
+    fun fix(l: List<WordRow>) = l.map { if (it.lemma == lemma) it.copy(learnPriority = priority, prioritySource = source) else it }
+    return p.copy(studying = fix(p.studying), next = fix(p.next), waiting = fix(p.waiting), problems = fix(p.problems))
+}
+
+/** The list to show: a non-empty search ignores the chip, band and sort and ranks the matches; otherwise the segment (null = all), the priority
+ *  band (null = any; rows with no priority are in none) and [sortPriority] (highest first, none last, ties keep the list order). */
+fun filterRows(p: WordsPage, segment: String?, q: String, band: String? = null, sortPriority: Boolean = false): List<WordEntry> {
     val all = flatList(p)
     if (normalizeWord(q).isNotEmpty()) {
         return all.withIndex().map { Triple(it.value, it.index, searchRank(it.value.row, q)) }
             .filter { it.third < 5 && matchWord(it.first.row, q) }
             .sortedWith(compareBy({ it.third }, { it.second })).map { it.first }
     }
-    return if (segment == null) all else all.filter { it.segment == segment }
+    var out = if (segment == null) all else all.filter { it.segment == segment }
+    PRIORITY_BANDS.firstOrNull { it.id == band }?.let { b -> out = out.filter { e -> e.row.learnPriority?.let { it in b.min..b.max } == true } }
+    if (sortPriority) out = out.withIndex().sortedWith(compareBy({ -(it.value.row.learnPriority ?: 0) }, { it.index })).map { it.value }
+    return out
 }
 
 /** A donut slice: angles in radians clockwise from 12 o'clock. */

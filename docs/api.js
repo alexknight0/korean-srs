@@ -66,6 +66,12 @@ export const spellingOff = (lemma, off) => request(`/words/${q(lemma)}/spelling`
 export const splitFix = (sentenceId, segs, extra = {}) => request("/split-fixes", { method: "POST", body: { sentenceId, segs, ...extra } });
 /** Sets a word to known | learning | unknown in the vocab API (through the Worker). Resolves {lemma, status, applied, state, delay}. */
 export const setWordState = (lemma, status, at) => request(`/words/${q(lemma)}/state`, { method: "POST", body: at ? { status, at } : { status } });
+/** Sets a learning word's priority 1..10 (PUT /words/:lemma/priority). Resolves {lemma, priority, priority_source: "user", applied}; 502 = the vocab API has no priorities. */
+export const setPriority = (lemma, priority) => request(`/words/${q(lemma)}/priority`, { method: "PUT", body: { priority } });
+/** Back to the automatic priority (DELETE /words/:lemma/priority). Resolves {lemma, priority, priority_source: "auto", applied}. */
+export const resetPriority = (lemma) => request(`/words/${q(lemma)}/priority`, { method: "DELETE" });
+/** The automatic priority of a lemma, `{lemma, priority}`; a 404 (kind "notfound") means the vocab API has no priorities: hide the control. */
+export const priorityDefault = (lemma) => request(`/priority-default?lemma=${q(lemma)}`);
 /** What deleting a word removes (for the confirm step): {lemma, english, base, sense_gloss, in_malmun, in_vocab, cards, reviews, sentences, audio, variants: [{key, gloss}]}. */
 export const deleteInfo = (lemma) => request(`/words/${q(lemma)}/delete-info`);
 /** Deletes a word everywhere (vocab API, cards, reviews, sentences, audio); a base word takes its variants. 404 = already gone. */

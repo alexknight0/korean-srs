@@ -96,6 +96,16 @@ header { display: flex; align-items: center; gap: 0.4rem; flex: none; padding: c
 .words-legend-item[aria-pressed="true"], .words-chip[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); }
 .words-chips { flex: none; display: flex; gap: 6px; overflow-x: auto; margin: 0 0 0.5rem; padding-bottom: 2px; scrollbar-width: none; }
 .words-chip { flex: none; padding: 0.25rem 0.65rem; border-radius: 1rem; font-size: 0.85rem; white-space: nowrap; }
+.words-prio-bar { margin-top: -0.2rem; }
+.word-prio { flex: none; font-size: 0.72rem; font-weight: 600; padding: 0 0.35rem; border-radius: 0.6rem; background: var(--accent-bg); color: var(--accent); }
+/* The learning-priority control (words list detail and the word popup): label, ten chips, optional Auto. */
+.prio { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; padding: 0.35rem 0.65rem 0; font-size: 0.85rem; }
+.wc-foot .prio { padding: 0; }
+.prio-label { font-weight: 600; white-space: nowrap; }
+.prio-auto { font-weight: 400; font-size: 0.75rem; }
+.prio-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.prio-chip, .prio-reset { min-width: 1.9rem; min-height: 1.9rem; padding: 0 0.3rem; border-radius: 0.5rem; font-size: 0.8rem; }
+.prio-chip[aria-pressed=true] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .words-chip b { font-weight: 600; color: var(--muted); }
 .words-searchbar { flex: none; position: relative; margin: 0 0 0.4rem; }
 .words-search { width: 100%; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 0.8rem; padding: 0.5rem 2.2rem 0.5rem 0.8rem; -webkit-appearance: none; appearance: none; }

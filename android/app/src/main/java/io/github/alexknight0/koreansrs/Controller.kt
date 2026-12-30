@@ -19,6 +19,7 @@ import io.github.alexknight0.koreansrs.handsfree.HfState
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.DeleteInfo
 import io.github.alexknight0.koreansrs.model.WordRow
+import io.github.alexknight0.koreansrs.ui.withPriority
 import io.github.alexknight0.koreansrs.model.Seg
 import io.github.alexknight0.koreansrs.model.SplitFixRequest
 import io.github.alexknight0.koreansrs.model.withFixedWords
@@ -131,6 +132,9 @@ sealed interface Loaded<out T> {
     data class Ok<T>(val value: T) : Loaded<T>
     data class Failed(val message: String) : Loaded<Nothing>
 }
+
+/** How long the priority control stays in the word popup after a word was added as learning. */
+private const val PRIORITY_SHOWN_MS = 12_000L
 
 /**
  * Everything the screens need, in one place that outlives the Activity (held by [MalmunApp]). All state changes
@@ -561,6 +565,7 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
     fun setWordState(lemma: String, status: String) {
         session.queueWordState(lemma, status)
         wordNotes = wordNotes - lemma
+        hideAddedPriority(lemma)
         rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, status)) }
         changed()
         sync()
@@ -572,6 +577,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
             session.setWordState(r.lemma, r.state)
             rev.card?.let { rev = rev.copy(card = Session.withWordState(it, r.lemma, r.state)) }
         }
+        // The control only after a learning answer that carries a priority (null = old vocab API, writes off, or not learning).
+        if (r.state == "learning" && r.priority != null && !session.hasPendingState(r.lemma)) showAddedPriority(r.lemma, r.priority, r.prioritySource ?: "auto")
         r.delay?.takeIf { it.delayed }?.let { wordNotes = wordNotes + (r.lemma to "Pushed back: needs ${it.requiredDays} days (was ${it.previous})") }
     }
 
@@ -1106,6 +1113,46 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         private set
 
     /** Tapping a slice, legend entry or chip: picks that segment, or clears it when it is already picked. Clears the search. */
+    /** Priority sort and band filter of the Words page (shown only when the Worker sends priorities). */
+    var wordsSortPriority by mutableStateOf(false)
+        private set
+    var wordsBand by mutableStateOf<String?>(null)
+        private set
+    fun toggleSortPriority() { wordsSortPriority = !wordsSortPriority }
+    fun pickBand(id: String?) { wordsBand = if (id == null || id == wordsBand) null else id }
+
+    /** Priority of a word just added as learning (from the state answer), shown as a control in the word popup for a while: lemma -> (value, source). */
+    var addedPriority by mutableStateOf<Map<String, Pair<Int, String>>>(emptyMap())
+        private set
+    private val addedPriorityJobs = mutableMapOf<String, Job>()
+
+    private fun showAddedPriority(lemma: String, value: Int, source: String) {
+        addedPriority = addedPriority + (lemma to (value to source))
+        addedPriorityJobs.remove(lemma)?.cancel()
+        addedPriorityJobs[lemma] = scope.launch { delay(PRIORITY_SHOWN_MS); addedPriority = addedPriority - lemma }
+    }
+    private fun hideAddedPriority(lemma: String) { addedPriorityJobs.remove(lemma)?.cancel(); addedPriority = addedPriority - lemma }
+
+    /** One-tap priority change (n = null: back to automatic) from a Words row or the popup after adding. Never blocks: no busy state, no dialog.
+     *  A failure shows a short message and leaves the old value. */
+    fun wordPriority(lemma: String, n: Int?) {
+        val a = api ?: return
+        scope.launch {
+            try {
+                val r = if (n == null) a.resetPriority(lemma) else a.setPriority(lemma, n)
+                (words as? Loaded.Ok)?.value?.let { p ->
+                    val np = withPriority(p, lemma, r.priority, r.prioritySource)
+                    words = Loaded.Ok(np)
+                    runCatching { withContext(Dispatchers.IO) { store.saveWords(np) } }
+                }
+                if (lemma in addedPriority) showAddedPriority(lemma, r.priority, r.prioritySource)
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e)
+                else say(when { e.kind == ErrorKind.NETWORK -> "You need to be online to change the priority."; e.status == 502 -> "Couldn't change the priority (the vocab API refused)."; else -> e.message ?: "Failed." })
+            }
+        }
+    }
+
     fun pickSegment(seg: String?) { wordsSegment = if (seg == null || seg == wordsSegment) null else seg; wordsQuery = "" }
     fun searchWords(q: String) { wordsQuery = q }
     fun toggleWordOpen(lemma: String) { wordsOpen = if (lemma in wordsOpen) wordsOpen - lemma else wordsOpen + lemma }

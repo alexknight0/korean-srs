@@ -768,6 +768,8 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
                     }
                 }
                 c.wordNotes[lemma]?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp).testTag("ws-note")) }
+                // After adding the word as learning: its priority (the vocab API's default, "auto") with one-tap change; it goes away by itself.
+                c.addedPriority[lemma]?.takeIf { info.state == "learning" }?.let { (v, src) -> PriorityControl(lemma, v, src, { c.wordPriority(lemma, it) }, Modifier.padding(top = 8.dp)) }
             }
         }
     }

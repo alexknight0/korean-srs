@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { segmentOf, segmentCounts, normalize, matchWord, searchRank, flatList, filterRows, donutArcs, arcAt, whereText, resetText, wordsFailureNote } from "../words-view.js";
+import { segmentOf, segmentCounts, normalize, matchWord, searchRank, flatList, filterRows, donutArcs, arcAt, whereText, resetText, wordsFailureNote, priorityOf, hasPriorities, PRIORITY_BANDS } from "../words-view.js";
 
 const fx = JSON.parse(readFileSync(new URL("../../shared/words-segments.json", import.meta.url), "utf8"));
 const d = fx.data;
@@ -71,4 +71,35 @@ test("wordsFailureNote: D1's daily limit names the reset time; other failures ke
   assert.equal(wordsFailureNote({ kind: "network", message: "x" }, true), "Can't reach the server. This is the last copy.");
   assert.equal(wordsFailureNote({ kind: "network", message: "x" }, false), "Can't reach the server. The word list needs a connection.");
   assert.equal(wordsFailureNote({ kind: "server", status: 500, message: "server error" }, true), "server error. This is the last copy.");
+});
+
+// ---- learning priority (learn_priority: 1..10 or null, from the Worker)
+const withPrio = (prios) => {
+  const copy = JSON.parse(JSON.stringify(d));
+  for (const g of ["studying", "next", "waiting", "problems"]) for (const r of copy[g]) if (r.lemma in prios) r.learn_priority = prios[r.lemma];
+  return copy;
+};
+test("priorities: an answer without any hides the feature; non-integers are none", () => {
+  assert.equal(hasPriorities(d), false);
+  assert.equal(priorityOf({ learn_priority: 7 }), 7);
+  assert.equal(priorityOf({ learn_priority: null }), null);
+  assert.equal(priorityOf({}), null);
+  assert.equal(hasPriorities(withPrio({ 사과: 3 })), true);
+});
+test("priorities: sort puts the highest first, none last, ties keep the list order", () => {
+  const p = withPrio({ 사과: 9, 복습: 9, 학습중: 2 });
+  const plain = filterRows(p, {}).map((e) => e.row.lemma);
+  const sorted = filterRows(p, { sort: "priority" }).map((e) => e.row.lemma);
+  assert.deepEqual(sorted.slice(0, 3), plain.filter((l) => l === "사과" || l === "복습").concat("학습중"));
+  assert.equal(sorted.length, plain.length);
+  assert.deepEqual(filterRows(p, {}).map((e) => e.row.lemma), plain, "no sort = today's order");
+});
+test("priorities: bands filter, rows with none are in no band, a search ignores band and sort", () => {
+  const p = withPrio({ 사과: 10, 복습: 8, 학습중: 5, "자체 휴강": 1 });
+  const band = (b) => filterRows(p, { band: b }).map((e) => e.row.lemma).sort();
+  assert.deepEqual(band("high"), ["복습", "사과"].sort());
+  assert.deepEqual(band("mid"), ["학습중"]);
+  assert.deepEqual(band("low"), ["자체 휴강"]);
+  assert.equal(PRIORITY_BANDS.length, 3);
+  assert.deepEqual(filterRows(p, { q: "학습", band: "high", sort: "priority" }).map((e) => e.row.lemma), filterRows(p, { q: "학습" }).map((e) => e.row.lemma));
 });

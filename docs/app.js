@@ -6,7 +6,7 @@ import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
-import { SEGMENTS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote } from "./words-view.js";
+import { SEGMENTS, PRIORITY_BANDS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote, priorityOf, hasPriorities } from "./words-view.js";
 import { editsFor } from "./split-fix.js";
 import { hintCanvas } from "./hint-glyph.js";
 import { renderMarkdown, chatTurns, readChatStream, packChats, unpackChats } from "./chat.js";
@@ -393,7 +393,7 @@ function koBig(p) {
 
 function closePopup() {
   clearTimeout(popupCloseTimer);
-  if (popup) delete popup.anchor.dataset.open;
+  if (popup) { clearTimeout(popup.priorityTimer); delete popup.anchor.dataset.open; }
   popup?.node.remove();
   popup = null;
 }
@@ -486,6 +486,9 @@ function renderPopup() {
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
     R.card.prompt.sentenceId ? el("button", { type: "button", class: "wc-ask", disabled: online ? null : true, onclick: () => openChat(popup.anchor) }, "✦ Ask AI") : null,
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
+    // After the word was added as learning: its priority (the vocab API's default, "auto") with one-tap change. Hidden by itself after a while; hidden for an old vocab API.
+    popup.priority && info.state === "learning" ? priorityControl({ lemma: popup.lemma, value: popup.priority.value, source: popup.priority.source,
+      onSet: (n) => changePriority(popup.lemma, () => api.setPriority(popup.lemma, n)), onAuto: () => changePriority(popup.lemma, () => api.resetPriority(popup.lemma)) }) : null,
   ].filter(Boolean));
   const scrolled = popup.node.querySelector(".wc-body")?.scrollTop ?? 0; // a re-render (a state change) must not jump back to the top
   popup.node.replaceChildren(head, body, foot);
@@ -514,11 +517,45 @@ function scheduleClose() {
   popupCloseTimer = setTimeout(closePopup, 250);
 }
 
+/** The learning-priority control: "Priority 7" (with a small "auto" while the value is the computed default) and ten chips 1..10, one tap each; "Auto" puts
+ *  it back to the computed default. Never modal. `onSet(n)` / `onAuto()` return promises; a failure keeps the old value (the caller toasts). */
+function priorityControl({ lemma, value, source, onSet, onAuto }) {
+  const busy = (b, on) => { b.disabled = on; };
+  const box = el("div", { class: "prio", "data-lemma": lemma, "data-source": source ?? "" },
+    el("span", { class: "prio-label" }, `Priority ${value}`, source === "auto" ? el("span", { class: "prio-auto muted", text: " auto" }) : null),
+    el("span", { class: "prio-chips", role: "group", "aria-label": "Priority 1 to 10" }, Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+      el("button", { type: "button", class: "prio-chip", "data-n": n, "aria-pressed": String(n === value), text: String(n),
+        onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onSet(n); } finally { busy(b, false); } } }))),
+    source === "user" ? el("button", { type: "button", class: "prio-reset", title: "Use the automatic priority again", text: "Auto",
+      onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onAuto(); } finally { busy(b, false); } } }) : null);
+  return box;
+}
+
+/** A short message for a failed priority change; the old value stays. */
+function priorityFail(e) {
+  if (e.kind === "unauthorized" || e.kind === "forbidden") return authProblem(e);
+  toast(e.kind === "network" ? "You need to be online to change the priority." : e.status === 502 ? "Couldn't change the priority (the vocab API refused)." : e.message);
+}
+
+const PRIORITY_SHOWN_MS = 12_000;
+/** Saves a priority change from the word popup and keeps the control up a little longer; on failure the old value stays. */
+async function changePriority(lemma, call) {
+  try {
+    const r = await call();
+    if (popup?.lemma === lemma && popup.priority) { popup.priority = { value: r.priority, source: r.priority_source }; armPriorityHide(); renderPopup(); }
+  } catch (e) { priorityFail(e); }
+}
+function armPriorityHide() {
+  clearTimeout(popup.priorityTimer);
+  const p = popup;
+  p.priorityTimer = setTimeout(() => { if (popup === p && p.priority) { p.priority = null; renderPopup(); } }, PRIORITY_SHOWN_MS);
+}
+
 /** Known / Learning / Unknown: shown at once (spans, popup, saved cards) and sent in the background, also offline. */
 function changeWord(lemma, status) {
   off.queueWordState(lemma, status);
   for (const n of wordSpans(lemma)) n.className = `w w-${status}`;
-  if (popup?.lemma === lemma) { popup.delay = null; renderPopup(); }
+  if (popup?.lemma === lemma) { popup.delay = null; popup.priority = null; renderPopup(); }
   syncNow();
 }
 
@@ -531,6 +568,9 @@ off.hooks.onWordState = (r) => {
     for (const n of wordSpans(r.lemma)) n.className = `w w-${r.state}`;
   }
   if (popup?.lemma === r.lemma) {
+    // Only a learning answer that carries a priority shows the control (null = old vocab API, writes off, or not learning).
+    popup.priority = r.state === "learning" && Number.isInteger(r.priority) ? { value: r.priority, source: r.priority_source } : null;
+    if (popup.priority) armPriorityHide();
     popup.delay = r.delay?.delayed ? `Pushed back: needs ${r.delay.required_days} days (was ${r.delay.previous})` : null;
     renderPopup();
   }
@@ -1104,7 +1144,7 @@ function deleteLines(info) {
 }
 
 /** Filter and search state of the Words page: kept while the page redraws (the poll, the cached copy, an action). */
-const WORDS_UI = { segment: null, q: "", open: new Set(), last: null };
+const WORDS_UI = { segment: null, q: "", band: null, sort: null, open: new Set(), last: null };
 const CARD_SHORT = ["", "Lrn", "Rev", "Rel"];
 
 /** The short text at the end of a row: the nearest due ("3d", "now"), the queue place or a reason. */
@@ -1188,6 +1228,7 @@ async function renderWords() {
     const issue = issueText(w);
     const eta = etaText(w);
     const ui = WORDS_UI;
+    const prios = hasPriorities(d);
     const li = el("li", { class: `word-row${w.base ? " word-variant" : ""}${ui.open.has(w.lemma) ? " open" : ""}`, "data-lemma": w.lemma, "data-seg": e.segment },
       el("button", { type: "button", class: "word-main", "aria-expanded": ui.open.has(w.lemma) ? "true" : "false", onclick: () => {
         const open = li.classList.toggle("open");
@@ -1200,6 +1241,7 @@ async function renderWords() {
           el("span", { class: "word-lemma", text: w.base ?? w.lemma }),
           el("span", { class: "muted word-en", text: w.base ? `(${w.sense_gloss ?? w.english})` : w.english }),
           w.cards.map((c) => el("span", { class: `word-badge ${c.suspended ? "c-off" : CARD_CLASS[c.state]}`, "data-kind": c.kind, title: `${c.kind}: ${c.suspended ? "off" : CARD_STATES[c.state]}`, text: c.suspended ? `${c.kind === "spelling" ? "S" : "L"} off` : `${c.kind === "spelling" ? "S" : "L"}${c.state === 0 ? "" : ` ${CARD_SHORT[c.state]}`}` })),
+          prios && priorityOf(w) !== null ? el("span", { class: "word-prio", title: `Priority ${priorityOf(w)}${w.priority_source === "auto" ? " (automatic)" : ""}`, text: `P${priorityOf(w)}` }) : null,
           el("span", { class: "word-short muted", text: shortWhere(w, d.now) })),
         searching ? el("span", { class: "word-where muted", text: whereText(e, d.now, { cardStates: CARD_STATES, dueText, genText }) }) : null,
         // A word the newest run failed on says why right in the list (without opening it): "Failed: Gemini's free daily limit reached, resumes tomorrow".
@@ -1217,6 +1259,9 @@ async function renderWords() {
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
           issue ? el("span", { class: "word-issue", text: issue }) : null,
           sensesBlock(w, d)),
+        // The same non-blocking control as after adding a word; a separate meaning (variant) has no priority of its own.
+        prios && !w.base && priorityOf(w) !== null ? priorityControl({ lemma: w.lemma, value: priorityOf(w), source: w.priority_source,
+          onSet: (n) => setRowPriority(w, () => api.setPriority(w.lemma, n)), onAuto: () => setRowPriority(w, () => api.resetPriority(w.lemma)) }) : null,
         el("div", { class: "word-actions" },
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
           w.in_malmun && w.state !== "suspended" ? el("button", { type: "button", class: "word-suspend", onclick: () => wordAct(w.lemma, "suspend") }, "Suspend") : null,
@@ -1271,6 +1316,11 @@ async function renderWords() {
     const chips = el("div", { class: "words-chips", id: "words-chips" }, [{ id: "all", label: "All" }, ...SEGMENTS].map((sg) =>
       el("button", { type: "button", class: "words-chip", "data-seg": sg.id, onclick: () => (sg.id === "all" ? (ui.segment = null, ui.q = "", refresh(), searchBox.value = "") : toggleSeg(sg.id)) },
         sg.label, el("b", { text: ` ${sg.id === "all" ? counts.total : counts[sg.id]}` }))));
+    // Sort / filter by priority: only when the vocab API sends priorities.
+    const prioBar = hasPriorities(d) ? el("div", { class: "words-chips words-prio-bar", id: "words-prio-bar" },
+      el("button", { type: "button", class: "words-chip", id: "words-sort-prio", onclick: () => { ui.sort = ui.sort ? null : "priority"; refresh(); } }, "Sort by priority"),
+      PRIORITY_BANDS.map((b) => el("button", { type: "button", class: "words-chip", "data-band": b.id, onclick: () => { ui.band = ui.band === b.id ? null : b.id; refresh(); } }, b.label))) : null;
+    if (!prioBar) { ui.sort = null; ui.band = null; }
     const list = el("ul", { class: "words", id: "words-list" });
     const count = el("p", { class: "muted", id: "words-count" });
     /** Redraws what depends on the filter: the donut, legend and chips highlight, and the list. */
@@ -1281,7 +1331,11 @@ async function renderWords() {
       for (const b of legend.querySelectorAll(".words-legend-item")) b.setAttribute("aria-pressed", String(!searching && ui.segment === b.dataset.seg));
       for (const b of chips.querySelectorAll(".words-chip")) b.setAttribute("aria-pressed", String(!searching && (b.dataset.seg === "all" ? !ui.segment : ui.segment === b.dataset.seg)));
       clear.hidden = !ui.q;
-      const rows = filterRows(d, { segment: ui.segment, q: ui.q });
+      if (prioBar) {
+        prioBar.querySelector("#words-sort-prio").setAttribute("aria-pressed", String(!searching && ui.sort === "priority"));
+        for (const b of prioBar.querySelectorAll("[data-band]")) b.setAttribute("aria-pressed", String(!searching && ui.band === b.dataset.band));
+      }
+      const rows = filterRows(d, { segment: ui.segment, q: ui.q, band: ui.band, sort: ui.sort });
       count.textContent = searching ? `${rows.length} match${rows.length === 1 ? "" : "es"} for “${ui.q.trim()}”` : ui.segment ? `${rows.length} ${SEGMENTS.find((x) => x.id === ui.segment).label.toLowerCase()}` : `${rows.length} words`;
       list.replaceChildren(...(rows.length ? rows.map((e) => row(e, d, searching)) : [el("li", { class: "words-empty muted", id: "words-empty", text: searching ? `No word matches “${ui.q.trim()}”. It may not be learning in your vocab yet.` : "Nothing here." })]));
     }
@@ -1294,11 +1348,21 @@ async function renderWords() {
       note ? el("p", { class: "banner", id: "words-note", text: note }) : null,
       el("section", { class: "words-top", id: "words-top" }, donutBox, legend),
       chips,
+      prioBar,
       el("div", { class: "words-searchbar" }, searchBox, clear),
       count, list,
     ].filter(Boolean));
     refresh();
     if (hadFocus) { searchBox.focus(); try { searchBox.setSelectionRange(caret, caret); } catch {} }
+  };
+  /** Changes a learning word's priority from its detail: the answer updates the row and the cached copy; a failure keeps the old value and shows a short error. */
+  const setRowPriority = async (w, call) => {
+    try {
+      const r = await call();
+      w.learn_priority = r.priority;
+      w.priority_source = r.priority_source;
+      if (WORDS_UI.last) { api.setPref("words", JSON.stringify(WORDS_UI.last.d)); draw(WORDS_UI.last.d, WORDS_UI.last.note); }
+    } catch (e) { priorityFail(e); }
   };
   /** Move to front / suspend / unsuspend, online only. Then the batch is refreshed when nothing is waiting to be sent. */
   const wordAct = async (lemma, action) => {

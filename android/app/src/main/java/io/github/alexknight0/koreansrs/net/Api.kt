@@ -7,6 +7,7 @@ import io.github.alexknight0.koreansrs.model.Event
 import io.github.alexknight0.koreansrs.model.ExtraNewResponse
 import io.github.alexknight0.koreansrs.model.MalmunJson
 import io.github.alexknight0.koreansrs.model.Overview
+import io.github.alexknight0.koreansrs.model.PriorityResult
 import io.github.alexknight0.koreansrs.model.ReviewsRequest
 import io.github.alexknight0.koreansrs.model.ReviewsResponse
 import io.github.alexknight0.koreansrs.model.SentenceWords
@@ -74,6 +75,10 @@ interface MalmunApi {
     suspend fun getOverview(): Overview
     suspend fun getWords(): WordsPage // the Words page: learning words in groups
     suspend fun runSync() // "Run now": 409 already running, 503 not set up on the Worker
+    /** PUT /words/:lemma/priority (1..10, source "user"); 502 = the vocab API has no priorities (nothing changed). */
+    suspend fun setPriority(lemma: String, priority: Int): PriorityResult = throw UnsupportedOperationException()
+    /** DELETE /words/:lemma/priority: back to the automatic priority. */
+    suspend fun resetPriority(lemma: String): PriorityResult = throw UnsupportedOperationException()
     suspend fun wordFront(lemma: String) // move to the front of the new-card queue
     suspend fun audio(path: String): ByteArray
 }
@@ -133,6 +138,10 @@ class HttpMalmunApi(
     override suspend fun getOverview(): Overview = get("/overview")
     override suspend fun getWords(): WordsPage = get("/words")
     override suspend fun runSync() { call("/sync/run", "POST") }
+    override suspend fun setPriority(lemma: String, priority: Int): PriorityResult =
+        MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/priority", "PUT", """{"priority":$priority}""")))
+    override suspend fun resetPriority(lemma: String): PriorityResult =
+        MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/priority", "DELETE")))
     override suspend fun wordFront(lemma: String) { call("/words/${q(lemma)}/front", "POST") }
     override suspend fun audio(path: String): ByteArray = call(path)
 

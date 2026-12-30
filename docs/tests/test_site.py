@@ -536,6 +536,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_hide_answer_spelling(browser, base, info, errors)
     test_extra_menu_and_banner(browser, base, info, errors)
     test_split_fix(browser, base, info, errors)
+    test_priority(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -2011,6 +2012,111 @@ def test_word_delete(browser, base, info, admin, errors):
             check(page.locator('.word-row[data-lemma="지울둘"]').count() == 1, "other words stay")
         page.screenshot(path=f"{shots}/web-delete-done-{scheme}.png")
         ctx.close()
+
+
+def test_priority(browser, base, info, admin, errors):
+    """Learning-word priority: the Words page shows it (badge, sort, bands, one-tap control), the word popup shows the control after adding a word,
+    and everything is hidden for a vocab API without priorities. Only the FAKE vocab API is written."""
+    ctl = info["ctl"]
+    os.makedirs(SHOTS, exist_ok=True)
+    get_json(ctl + "/vocab-no-priority/off")
+    get_json(ctl + "/vocab-reset", method="POST", body={})
+    for lemma in ("삽", "고르다", "파다"):
+        get_json(ctl + "/vocab-set/" + urllib.parse.quote(lemma) + "/learning")
+    get_json(ctl + "/vocab-priority/" + urllib.parse.quote("삽") + "/9")
+    get_json(ctl + "/vocab-priority/" + urllib.parse.quote("파다") + "/2")
+    admin("/admin/vocab-refresh", "POST", {})
+    puts = lambda: [c for c in get_json(ctl + "/vocab-calls") if c["method"] in ("PUT", "DELETE") and "/priority" in c["path"]]
+    for scheme in ("light", "dark"):
+        for lemma, n in (("삽", 9), ("파다", 2), ("고르다", 5)):  # (the same start in both colour schemes)
+            get_json(ctl + "/vocab-priority/" + urllib.parse.quote(lemma) + f"/{n}" + ("/auto" if lemma == "고르다" else ""))
+        admin("/admin/vocab-refresh", "POST", {})
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.emulate_media(color_scheme=scheme)
+        page.goto(base + "#words")
+        page.wait_for_selector("#words-list .word-row", timeout=15000)
+        badge = lambda lemma: page.inner_text(f'.word-row[data-lemma="{lemma}"] .word-prio')
+        check(badge("삽") == "P9" and badge("파다") == "P2" and badge("고르다") == "P5", f"priority ({scheme}): every learning row shows its priority")
+        check(page.locator("#words-prio-bar").count() == 1, f"priority ({scheme}): sort and band chips are shown")
+        page.click("#words-sort-prio")
+        order = page.eval_on_selector_all("#words-list .word-row", "es => es.map(e => e.dataset.lemma)")
+        check(order[0] == "삽" and order.index("고르다") < order.index("파다"), f"priority ({scheme}): sort puts the highest first {order}")
+        page.click('[data-band="high"]')
+        check(page.eval_on_selector_all("#words-list .word-row", "es => es.map(e => e.dataset.lemma)") == ["삽"], f"priority ({scheme}): the High band shows only 삽")
+        page.click('[data-band="high"]')
+        page.click('.word-row[data-lemma="파다"] .word-main')
+        ctrl = '.word-row[data-lemma="파다"] .prio'
+        check(page.inner_text(ctrl + " .prio-label") == "Priority 2" and page.locator(ctrl + " .prio-auto").count() == 0 and page.locator(ctrl + " .prio-reset").count() == 1,
+              f"priority ({scheme}): a user value has no auto label and offers Auto")
+        page.click('.word-row[data-lemma="고르다"] .word-main')
+        check("auto" in page.inner_text('.word-row[data-lemma="고르다"] .prio-label'), f"priority ({scheme}): the default is labelled auto")
+        if scheme == "light":
+            page.screenshot(path=f"{SHOTS}/priority-web-words.png", full_page=True)
+        page.click(ctrl + ' [data-n="7"]')
+        page.wait_for_function("document.querySelector('.word-row[data-lemma=\"파다\"] .word-prio').textContent === 'P7'")
+        check(any(c["method"] == "PUT" and c["path"].startswith("/words/") and c["body"].get("priority") == 7 for c in puts()), f"priority ({scheme}): one tap sent PUT priority 7 {puts()[-1:]}")
+        check(page.locator('.word-row[data-lemma="파다"].open').count() == 1, f"priority ({scheme}): the row stays open after a change")
+        page.click(ctrl + " .prio-reset")
+        page.wait_for_function("document.querySelector('.word-row[data-lemma=\"파다\"] .prio-auto')")
+        check(puts()[-1]["method"] == "DELETE", f"priority ({scheme}): Auto sends DELETE")
+        # a refused change keeps the old value and says so
+        page.route("**/words/*/priority", lambda r: r.fulfill(status=502, content_type="application/json", body='{"error":"The vocab API has no priorities."}', headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "*", "Access-Control-Allow-Headers": "*"}) if r.request.method != "OPTIONS" else r.fulfill(status=204, headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "*", "Access-Control-Allow-Headers": "*"}))
+        page.click(ctrl + ' [data-n="3"]')
+        page.wait_for_function("!document.getElementById('toast').hidden")
+        check("Couldn't change" in page.inner_text("#toast") and page.inner_text(ctrl + " .prio-label").startswith("Priority 5"), f"priority ({scheme}): a failed change shows a short error and keeps the value ({page.inner_text('#toast')!r})")
+        page.unroute("**/words/*/priority")
+        ctx.close()
+    # an old vocab API (no priorities in /words): nothing about priority is shown
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    def strip(route):
+        if route.request.method != "GET": return route.continue_()
+        d = route.fetch().json()
+        for g in ("studying", "next", "waiting", "problems"):
+            for w in d[g]: w.pop("learn_priority", None); w.pop("priority_source", None)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(d), headers={"Access-Control-Allow-Origin": "*"})
+    page.route("**/words", strip)
+    page.goto(base + "#words")
+    page.wait_for_selector("#words-list .word-row", timeout=15000)
+    page.click("#words-list .word-main >> nth=0")
+    check(page.locator(".word-prio, .prio, #words-prio-bar").count() == 0, "priority: an old vocab API shows no priority badge, control or sort")
+    ctx.close()
+
+    # Adding a word from the word popup (Learning): the control appears next to the answer, default labelled auto, one tap changes it
+    get_json(ctl + "/vocab-set/" + urllib.parse.quote("별") + "/unknown")
+    admin("/admin/vocab-refresh", "POST", {})
+    for scheme in ("light", "dark"):
+        ctx = popup_context(browser, base, info, viewport={"width": 420, "height": 800})
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_selector("#show", timeout=20000)
+        page.click("#show")
+        page.wait_for_selector("#ans-ko .w")
+        b = word_box(page, "별")
+        page.mouse.move((b["l"] + b["r"]) / 2, (b["t"] + b["b"]) / 2)
+        page.wait_for_selector("#word-card")
+        check(page.locator("#word-card .prio").count() == 0, f"priority add ({scheme}): no control before the word is added")
+        page.click('#word-card [data-status="learning"]')
+        page.wait_for_selector("#word-card .prio")
+        check(page.inner_text("#word-card .prio-label").startswith("Priority 5") and "auto" in page.inner_text("#word-card .prio-label") and page.locator("#word-card .prio-chip").count() == 10,
+              f"priority add ({scheme}): the default (5, auto) and ten chips appear after adding")
+        check(page.get_attribute('#word-card [data-status="learning"]', "aria-pressed") == "true", f"priority add ({scheme}): adding took one tap and never waited for the control")
+        page.screenshot(path=f"{SHOTS}/priority-web-add.png" if scheme == "light" else f"{SHOTS}/priority-web-add-dark.png")
+        page.click('#word-card .prio-chip[data-n="8"]')
+        page.wait_for_function("document.querySelector('#word-card .prio-label')?.textContent === 'Priority 8'")
+        check(any(c["method"] == "PUT" and c["path"].startswith("/words/") and c["body"].get("priority") == 8 for c in puts()), f"priority add ({scheme}): tapping 8 sent PUT priority 8")
+        # an old vocab API answers the state change without a priority: no control
+        page.route("**/words/*/state", lambda r: r.fulfill(status=200, content_type="application/json", headers={"Access-Control-Allow-Origin": "*"},
+                   body=json.dumps({"lemma": "별", "status": "learning", "applied": True, "state": "learning", "delay": None, "priority": None, "priority_source": None})))
+        page.click('#word-card [data-status="unknown"]')
+        page.click('#word-card [data-status="learning"]')
+        page.wait_for_timeout(600)
+        check(page.locator("#word-card .prio").count() == 0, f"priority add ({scheme}): no control when the vocab API sends no priority")
+        ctx.close()
+        get_json(ctl + "/vocab-set/" + urllib.parse.quote("별") + "/unknown")
+        admin("/admin/vocab-refresh", "POST", {})
 
 
 def batch_cards(admin):

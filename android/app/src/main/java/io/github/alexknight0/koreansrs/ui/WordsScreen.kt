@@ -176,7 +176,8 @@ private fun WordsBody(c: Controller, p: WordsPage) {
     val dark = isSystemInDarkTheme()
     val counts = segmentCounts(p)
     val searching = c.wordsQuery.isNotBlank()
-    val rows = filterRows(p, c.wordsSegment, c.wordsQuery)
+    val prios = hasPriorities(p)
+    val rows = filterRows(p, c.wordsSegment, c.wordsQuery, if (prios) c.wordsBand else null, prios && c.wordsSortPriority)
     val listState = rememberLazyListState()
     // Auto refresh while a run is running and the app is in the foreground (each refresh reads D1: the free plan's daily read budget);
     // this screen leaves the composition when the user goes elsewhere, which stops it.
@@ -200,6 +201,7 @@ private fun WordsBody(c: Controller, p: WordsPage) {
                 p.sync?.let { s -> RunPanel(c, s, p.now) }
                 WordsSummary(c, counts, dark)
                 WordsChips(c, counts, searching, dark)
+                if (prios) PriorityBar(c.wordsSortPriority, c.wordsBand, { c.toggleSortPriority() }, { c.pickBand(it) }, !searching)
                 OutlinedTextField(
                     value = c.wordsQuery, onValueChange = { c.searchWords(it) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("words-search"),
@@ -217,7 +219,7 @@ private fun WordsBody(c: Controller, p: WordsPage) {
         if (rows.isEmpty()) item(key = "empty") {
             Text(if (searching) "No word matches “${c.wordsQuery.trim()}”. It may not be learning in your vocab yet." else "Nothing here.", Modifier.padding(8.dp).testTag("words-empty"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        items(rows, key = { it.row.lemma }) { e -> WordItem(c, p, e, p.now, e.row.lemma in c.wordsOpen, searching) { c.toggleWordOpen(e.row.lemma) } }
+        items(rows, key = { it.row.lemma }) { e -> WordItem(c, p, e, p.now, e.row.lemma in c.wordsOpen, searching, prios) { c.toggleWordOpen(e.row.lemma) } }
     }
 }
 
@@ -347,7 +349,7 @@ private fun SpellingOffBadge(kind: String = "spelling") {
 }
 
 @Composable
-private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expanded: Boolean, searching: Boolean, onTap: () -> Unit) {
+private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expanded: Boolean, searching: Boolean, showPrio: Boolean, onTap: () -> Unit) {
     val w = e.row
     val dark = isSystemInDarkTheme()
     val busy = c.wordBusy == w.lemma
@@ -365,6 +367,8 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                 Text(en, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 for (card in w.cards) CardBadge(card, dark)
                 if (w.spellingOff && w.cards.none { it.kind == "spelling" }) SpellingOffBadge() // (an older Worker lists no card for it)
+                if (showPrio && w.learnPriority != null) Text("P${w.learnPriority}", Modifier.clip(RoundedCornerShape(8.dp)).background(Pal.a2.copy(alpha = 0.25f)).padding(horizontal = 5.dp).testTag("word-prio-${w.lemma}"),
+                    color = Pal.accentText, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(shortWhere(w, now), Modifier.widthIn(min = 28.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
             if (searching) Text(whereText(e, now), Modifier.padding(start = 15.dp).testTag("word-where-${w.lemma}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -395,6 +399,8 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                     issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                     SensesBlock(c, p, w)
                 }
+                // The same non-blocking control as after adding a word (a separate meaning has no priority of its own).
+                if (showPrio && w.base == null && w.learnPriority != null) PriorityControl(w.lemma, w.learnPriority, w.prioritySource, { c.wordPriority(w.lemma, it) }, Modifier.padding(top = 6.dp))
                 val suspended = w.state == "suspended"
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (w.inMalmun && !suspended) Button({ c.wordFront(w.lemma) }, Modifier.weight(1f).testTag("word-front"), enabled = !busy) { Text("Move to front") }
