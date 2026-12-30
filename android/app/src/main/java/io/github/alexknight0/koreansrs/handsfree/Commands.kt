@@ -4,7 +4,7 @@ package io.github.alexknight0.koreansrs.handsfree
 enum class Command { STOP, ENGLISH, GOOD, AGAIN, UNDO, REPEAT, EXIT }
 
 /** Longer utterances are speech (the user talking, a TV), not a command. */
-private const val MAX_TOKENS = 4
+private const val MAX_TOKENS = 5
 
 /** Phrases (as whole words, anywhere in the utterance) that beat the single-word table: "play again" is not Again. */
 private val PHRASES: List<Pair<List<String>, Command>> = listOf(
@@ -30,7 +30,8 @@ private val STRICT: Map<String, Command> =
 
 /** Common mis-hearings of a command. Only counted when the whole utterance is that one word ("could you" is not Good). */
 private val LOOSE: Map<String, Command> =
-    words(Command.GOOD, "could gut") + words(Command.AGAIN, "fell file fall no gain") + words(Command.STOP, "stock stuff")
+    words(Command.GOOD, "could gut god goat") + words(Command.AGAIN, "fell file fall no gain") + words(Command.STOP, "stock stuff") +
+        words(Command.ENGLISH, "ingles inglis england") + words(Command.REPEAT, "repeats repeated replace")
 
 internal fun tokens(text: String): List<String> =
     text.lowercase().map { if (it.isLetter() || it == '\'') it else ' ' }.joinToString("").split(' ').filter { it.isNotEmpty() }
@@ -46,8 +47,27 @@ fun parseOne(text: String): Command? {
     val found = t.mapNotNull { STRICT[it] }.toSet()
     if (found.size == 1) return found.first()
     if (found.size > 1) return null // "good again": two commands, so none
-    if (t.size == 1) return LOOSE[t[0]]
+    if (t.size == 1) return LOOSE[t[0]] ?: fuzzy(t[0])
     return null
+}
+
+/** A single long word one letter away from exactly one command word ("englsh", "repeet", "resum"): the recognizer's usual
+ *  slips on a short command. Only words of 6+ letters, so short ones ("great" / "treat") are never guessed. */
+private fun fuzzy(w: String): Command? {
+    if (w.length < 6) return null
+    val hits = STRICT.filter { (k, _) -> k.length >= 6 && editsAtMostOne(w, k) }.values.toSet()
+    return hits.singleOrNull()
+}
+
+private fun editsAtMostOne(a: String, b: String): Boolean {
+    if (kotlin.math.abs(a.length - b.length) > 1) return false
+    var i = 0; var j = 0; var edits = 0
+    while (i < a.length && j < b.length) {
+        if (a[i] == b[j]) { i++; j++; continue }
+        if (++edits > 1) return false
+        when { a.length > b.length -> i++; a.length < b.length -> j++; else -> { i++; j++ } }
+    }
+    return edits + (a.length - i) + (b.length - j) <= 1
 }
 
 /** The command in the recognizer's alternatives (best first): the first alternative that holds one wins. */

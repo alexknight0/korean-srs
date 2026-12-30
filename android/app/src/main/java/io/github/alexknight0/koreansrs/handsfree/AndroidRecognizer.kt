@@ -36,6 +36,9 @@ class AndroidRecognizer(private val ctx: Context) : CommandListener {
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        // Bias the recognizer towards the command words (API 33+; ignored by older ones): it then picks "repeat" over "re peak".
+        if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
+            arrayListOf("stop", "english", "good", "again", "wrong", "undo", "repeat", "resume", "play", "exit"))
         // Hints (a recognizer may ignore them): a longer silence before it gives up means fewer restarts, and fewer start/stop sounds.
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)

@@ -45,6 +45,21 @@ class CommandParserTest {
         assertNull(p("no way home"))
     }
 
+    @Test fun oneLetterOffLongWordsAreGuessed() {
+        assertEquals(Command.ENGLISH, p("englsh"))
+        assertEquals(Command.REPEAT, p("repeet"))
+        assertEquals(Command.REPEAT, p("resumed"))
+        assertEquals(Command.REPEAT, p("restar"))
+        assertNull(p("treat"), "short words are never guessed")
+        assertNull(p("englsh class today now"), "a guess is only made for a single word")
+        assertNull(p("repeating")) // (two letters away)
+    }
+
+    @Test fun fiveWordUtterancesStillCount() {
+        assertEquals(Command.REPEAT, p("okay please repeat that one"))
+        assertNull(p("this is a long sentence now"))
+    }
+
     @Test fun phrasesBeatWords() {
         assertEquals(Command.EXIT, p("stop listening"))
         assertEquals(Command.STOP, p("stop"))
