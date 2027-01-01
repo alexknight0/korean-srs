@@ -29,6 +29,8 @@ import { startRun, finishRun, currentRunId, stage as reportStage } from './progr
 import { classify, classifiedError, tagSource, noteFailure, readFailure } from './failures.mjs';
 import { wordsBody, skippedNote } from './snapshot.mjs';
 import { byPriority } from './priority.mjs';
+import { meaningTerms } from '../server/src/meanings.js';
+import { findRivals } from './rivals.mjs';
 
 const RETRY_MS = Number(process.env.MALMUN_RETRY_MS) || 3000; // (wait before trying a dropped connection again; the tests set it to 1)
 const BASE = process.env.KOREAN_SRS_URL || 'https://korean-srs.alexknight0.workers.dev';
@@ -47,6 +49,11 @@ const PER_WORD = 15;
 const FAILURE_FILE = process.env.MALMUN_FAILURE_FILE || path.join(os.tmpdir(), `malmun-failure-${process.pid}.json`);
 // A word in Malmun that was never checked for senses (the pool says senses null); variants and '#' keys have none.
 const needsUpgrade = (w) => w.senses === null && !w.base && !w.lemma.includes('#') && !w.lemma.includes(':');
+// Stored dictionary rivals of a word (words.rivals) that are missing or were made for other terms than the word's current ones
+// (its English or senses changed); variants and '#'/':' keys have none.
+const termsOf = (w) => meaningTerms(w.english, w.senses, { variant: !!w.base });
+const needsRivals = (w) => !w.base && !w.lemma.includes('#') && !w.lemma.includes(':') && (!w.rivals || w.rivals.for !== termsOf(w).join('|'));
+const MAX_RIVALS_PER_RUN = 150;
 
 async function call(url, tok, init = {}) {
   for (let attempt = 0; ; attempt++) {
@@ -76,6 +83,9 @@ if (opt.check) {
   return;
 }
 const inMalmun = new Set(pool.words.map((w) => w.lemma));
+// Words a dictionary rival is plausible for without being looked up in the level list: what Alex learns or knows, and Malmun's words.
+let liked = null;
+const likedWords = () => (liked ??= new Set([...snap.learning, ...(snap.known ?? []), ...inMalmun]));
 // When each word was marked (newest first); the snapshot alone has no times. Also the user's own note on a word
 // (vocab API `note`, written by korean-dict's "Add word / phrase"): what it means, e.g. 텅장 "empty bank account, slang".
 const markedAt = new Map();
@@ -98,7 +108,7 @@ const needShares = pool.words.some((w) => w.status === 'learning' && needsShares
 const newVariants = variantWords(snap.variants, inMalmun);
 info(`learning ${snap.learning.length}, not in Malmun ${todo.length}, learning variants not in Malmun ${newVariants.length}, taking up to ${max}`);
 // Cheap exit: nothing to add and no learning word below PER_WORD sentences needs neither the dictionary nor Kiwi.
-if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !needShares && !pool.words.some(needsUpgrade)) { info('no new words'); return; }
+if (!opt['dry-run'] && (max === 0 || (!todo.length && !newVariants.length)) && !needSentences && !needShares && !pool.words.some(needsUpgrade) && !pool.words.some((w) => needsRivals(w) && !needsUpgrade(w))) { info('no new words'); return; }
 
 if (!opt['dry-run']) { await startRun({ planned: Math.min(todo.length + newVariants.length, max) + needSentences }); noteFailure(FAILURE_FILE, { runId: currentRunId() }); }
 let softFailure = null; // a failure that did not stop the run (Gemini could not give a word its English): the run still ends as failed, with this reason
@@ -134,7 +144,10 @@ for (const lemma of todo) {
   // A dictionary word with several common senses is spread over them: its English prompt lists them (plan D3).
   const senses = await sensesFor(via, lemma, dict);
   if (senses.length) english = joinedEnglish(senses);
-  words.push({ lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning', senses });
+  // `english` stays the FULL list (answer page, popup, Words page); the prompt's shortlist of meanings is chosen at serve time (server/src/meanings.js).
+  const w = { lemma, english: english || '(dry run)', origin, deck: 'vocab-api learning', senses };
+  if (!opt['dry-run']) w.rivals = await findRivals({ lemma, terms: termsOf(w), dict, liked: likedWords() });
+  words.push(w);
   say(`  ${lemma} | ${english || '(Gemini, not asked in a dry run)'} [${via}${senses.length ? `, ${senses.length} senses` : ''}]${origin ? ` | ${origin.replace(/\n/g, ' / ')}` : ''}`);
 }
 // One-off: words already in Malmun that were never checked for senses (senses null). A word this tool added from the
@@ -153,6 +166,18 @@ for (const w of pool.words.filter(needsUpgrade)) {
 if (upgrades.length) {
   const res = await call(`${BASE}/admin/words`, token, { method: 'POST', body: wordsBody(upgrades, snap) });
   info(`checked ${upgrades.length} existing words for senses, ${upgrades.filter((u) => u.senses.length).length} spread${skippedNote(res)}`);
+}
+// One-off: words already in Malmun whose dictionary rivals are missing or stale (at most MAX_RIVALS_PER_RUN a run). Only `rivals`
+// is sent with the word's current english and senses, so nothing else about the word changes.
+const rivalWords = [];
+for (const w of pool.words.filter((x) => needsRivals(x) && !needsUpgrade(x))) { // (a word still to be checked for senses waits: the upgrade above changes its english)
+  if (opt['dry-run'] || rivalWords.length >= MAX_RIVALS_PER_RUN) break;
+  dict ??= openDict();
+  rivalWords.push({ lemma: w.lemma, english: w.english, ...(w.senses ? { senses: w.senses } : {}), rivals: await findRivals({ lemma: w.lemma, terms: termsOf(w), dict, liked: likedWords() }) });
+}
+if (rivalWords.length) {
+  const res = await call(`${BASE}/admin/words`, token, { method: 'POST', body: wordsBody(rivalWords, snap) });
+  info(`stored dictionary rivals for ${rivalWords.length} existing words${skippedNote(res)}`);
 }
 if (opt['dry-run']) { info(`dry run: ${words.length} would be added`); return; }
 if (words.length) {

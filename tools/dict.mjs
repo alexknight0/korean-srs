@@ -14,6 +14,8 @@ const ENTRY_SHARDS = 4096, HANJA_SHARDS = 32;
 const MAX_MEANINGS = 8, MAX_DEFS = 2, MAX_DEF = 400, MAX_MEANING_SPELLINGS = 4;
 export { MAX_MEANING_SPELLINGS };
 export const MAX_SPREAD_SENSES = 4;
+const EN_STOPWORDS = new Set('a an the of to in on at by for from with and or as be is are was it its one\'s someone something somebody sb sth'.split(' '));
+const LEVELS = { 초급: 1, 중급: 2, 고급: 3 };
 const HAN = /\p{Script=Han}/u;
 const MAX_HANJA_SPELLINGS = 2, MAX_HANJA_CHARS = 8, MAX_MEANING = 60, MAX_GLOSS = 120;
 
@@ -124,5 +126,20 @@ export function openDict({ dir = DICT_DATA, fetchFn = fetch, lib = getLib() } = 
     }
     return out.length >= 2 ? out : [];
   }
-  return { lookup, gloss, hanja, hanjaOf, meanings, spreadSenses, posForTag: (tag) => lib.posForTag(tag) };
+  /** English -> Korean, as korean-dict data.js english(): the rows [english part, key, display] of the shard en/<first 3 letters of the
+   *  longest content token of `term`> (a missing shard -> []), 기초사전 rows only (a 4th element marks 우리말샘), best first.
+   *  -> [{ en, key }]. Used to find other words a prompt's meaning could also mean (tools/rivals.mjs). */
+  async function englishRows(term) {
+    const tokens = (String(term).toLowerCase().match(/[a-z]+/g) || []).filter((t) => t.length >= 2 && !EN_STOPWORDS.has(t));
+    if (!tokens.length) return [];
+    const longest = tokens.reduce((a, b) => (b.length > a.length ? b : a));
+    const rows = await shard('en', longest.slice(0, 3)).catch(() => []);
+    return (Array.isArray(rows) ? rows : []).filter((r) => !r[3]).map((r) => ({ en: r[0], key: r[1] }));
+  }
+  /** Learner level of a dictionary key: 1 초급, 2 중급, 3 고급, 0 none (the lowest level over its entries). */
+  async function level(key) {
+    const lv = ((await lookup(key))?.kr ?? []).map((e) => LEVELS[e.level] ?? 0).filter(Boolean);
+    return lv.length ? Math.min(...lv) : 0;
+  }
+  return { lookup, gloss, hanja, hanjaOf, meanings, spreadSenses, englishRows, level, posForTag: (tag) => lib.posForTag(tag) };
 }
