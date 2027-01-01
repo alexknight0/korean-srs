@@ -8,6 +8,8 @@ import { senseShares, customSense, glossMatches } from "../src/words.js";
 import { dictMeanings, entryShardName, dictKey } from "../src/wordinfo.js";
 import { stateOf } from "../src/vocab.js";
 import { chunkAt, validateFix, applyFixes } from "../src/split.js";
+import { spellingPrompt } from "../src/spellprompt.js";
+import { MAX_SHOWN, MAX_SHOWN_HARD, splitMeanings, meaningTerms, shownText } from "../src/meanings.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
 import { buildQueue, dayKey, nextDayStart, dayStart, learnPriority, NEUTRAL_PRIORITY } from "../src/queue.js";
 import { DEFAULTS } from "../src/settings.js";
@@ -759,4 +761,69 @@ test("dictMeanings: one meaning per English gloss with pos, definition and origi
 test("entryShardName matches tools/dict.mjs (same FNV-1a, 4096 shards)", async () => {
   const tools = await import("../../tools/dict.mjs");
   for (const w of ["사가", "주머니", "사과", "a b"]) assert.equal(entryShardName(dictKey(w)), tools.entryShardName(tools.dictKey(w)));
+});
+
+// ---------- spelling prompt: which meanings are shown, and a hint that is unambiguous for them ----------
+
+test("해석-style ambiguity: a rival only the dictionary knows (stored rivals, not in Malmun's pool) still gets a separating hint", () => {
+  const terms = ["interpretation", "translation"];
+  const card = { id: "해석:spelling", reps: 0, lemma: "해석", english: "interpretation, translation", senses: null, base: null,
+    rivals: JSON.stringify({ for: terms.join("|"), r: [{ k: "번역", t: [1] }] }) };
+  const pool = [{ lemma: "해석", english: "interpretation, translation" }]; // 번역 is NOT in Malmun
+  const p = spellingPrompt(card, pool, 1, { partial: true });
+  assert.deepEqual(p.rivals, ["번역"]);
+  assert.ok(p.hint, "a hint is needed: 해석 and 번역 share a syllable count and the gloss 'translation'");
+  assert.equal(isUnambiguous("해석", ["번역"], p.hint.shown, p.hint.initials ?? []), true);
+  assert.equal(p.unresolved, false);
+});
+
+test("meaningTerms / shownText: the shortlist of a word's meanings", () => {
+  assert.equal(MAX_SHOWN, 2); assert.equal(MAX_SHOWN_HARD, 3);
+  assert.deepEqual(splitMeanings("apple (red, green); pear / plum, Pear"), ["apple (red, green)", "pear", "plum"]);
+  const four = "interpretation; comprehension; explanation; analysis";
+  const t4 = meaningTerms(four, null);
+  assert.equal(shownText(t4, 2, four), "interpretation; comprehension");
+  assert.equal(shownText(meaningTerms("interpretation, translation", null), 2, "interpretation, translation"), "interpretation, translation"); // kept as stored
+  assert.equal(shownText(meaningTerms("Shovel (tool)", null), 2, "Shovel (tool)"), "Shovel (tool)");
+  assert.equal(shownText(meaningTerms("be broken; be smashed; be broken; be violated", null), 2, "x"), "be broken; be smashed");
+  // 해석: one term per sense first
+  const senses = [{ g: "interpretation; comprehension; explanation" }, { g: "interpretation; analysis" }];
+  assert.deepEqual(meaningTerms("interpretation; comprehension; explanation; analysis", senses).slice(0, 2), ["interpretation", "analysis"]);
+  // shares: biggest sense first, a sense under 10 last
+  const shared = [{ g: "rare one", share: 5 }, { g: "small", share: 30 }, { g: "big", share: 65 }];
+  assert.deepEqual(meaningTerms("rare one; small; big", shared), ["big", "small", "rare one"]);
+  assert.deepEqual(meaningTerms("a; b", [{ g: "a", share: 50 }, { g: "b" }]), ["a", "b"]); // a missing share: dictionary order
+  assert.deepEqual(meaningTerms("apple (fruit)", null, { variant: true }), ["apple (fruit)"]);
+  assert.deepEqual(meaningTerms("apple; pear", null, { variant: true }), ["apple; pear"]);
+});
+
+test("spelling prompt: shown meanings decide the rivals, and a hint that cannot separate widens the prompt", () => {
+  const mk = (over) => ({ id: "c:spelling", reps: 0, lemma: "가나", english: "alpha; beta; gamma; delta", senses: null, base: null, rivals: null, ...over });
+  // (c) shown vs hidden: a pool word that matches only a hidden meaning is no rival
+  const hidden = spellingPrompt(mk(), [{ lemma: "다라", english: "delta" }], 1);
+  assert.deepEqual(hidden.rivals, []); assert.equal(hidden.english, "alpha; beta");
+  const shown = spellingPrompt(mk(), [{ lemma: "다라", english: "beta" }], 1);
+  assert.deepEqual(shown.rivals, ["다라"]); assert.ok(shown.hint);
+  // stored rivals only count while they overlap a shown term
+  const stale = (t) => JSON.stringify({ for: "alpha|beta|gamma|delta", r: [{ k: "마바", t }] });
+  assert.deepEqual(spellingPrompt(mk({ rivals: stale([3]) }), [], 1).rivals, []);
+  assert.deepEqual(spellingPrompt(mk({ rivals: stale([1]) }), [], 1).rivals, ["마바"]);
+  // (e) rivals made for other terms are ignored
+  assert.deepEqual(spellingPrompt(mk({ rivals: JSON.stringify({ for: "old", r: [{ k: "마바", t: [0] }] }) }), [], 1).rivals, []);
+  // (d) one syllable: rival 고 shares the initial (partial) and a whole syllable may not be shown, so the text has to separate
+  const one = { id: "g:spelling", reps: 0, lemma: "가", english: "alpha; beta", senses: null, base: null, rivals: null };
+  const none = spellingPrompt(one, [{ lemma: "고", english: "alpha" }], 1, { partial: true });
+  assert.equal(none.hint, null); assert.equal(none.english, "alpha; beta (not 고)"); assert.equal(none.unresolved, false);
+  // an alternate pair avoids the rival: 가 vs 고 (alpha only): pair beta+gamma has no rival
+  const pair = spellingPrompt({ ...one, english: "alpha; beta; gamma" }, [{ lemma: "고", english: "alpha" }], 1, { partial: true });
+  assert.equal(pair.english, "beta; gamma"); assert.deepEqual(pair.rivals, []);
+  // the third meaning is shown when every pair has the rival
+  const third = spellingPrompt({ ...one, english: "alpha; beta; gamma" }, [{ lemma: "고", english: "alpha" }, { lemma: "구", english: "beta" }, { lemma: "기", english: "beta" }], 1, { partial: true });
+  assert.equal(third.unresolved, true); // three rivals left, even all three meanings cannot separate them: flagged, still served
+  assert.equal(third.english, "alpha; beta");
+  // a variant's gloss stays verbatim even when it cannot be separated
+  const v = spellingPrompt({ ...one, base: "가", lemma: "가#x1", english: "alpha" }, [{ lemma: "고", english: "alpha" }], 1, { partial: true });
+  assert.equal(v.english, "alpha"); assert.equal(v.unresolved, true);
+  // a card with two or fewer terms keeps its English verbatim
+  assert.equal(spellingPrompt({ ...one, english: "Shovel (tool)" }, [], 1).english, "Shovel (tool)");
 });

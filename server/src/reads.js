@@ -87,7 +87,7 @@ export async function loadSentenceCounts(db) {
 
 // ---------- words and cards ----------
 
-const WORD_COLS = "rowid AS _r, lemma, english, origin, deck, state, reason, priority, vocab_priority, priority_source, created_at, base, sense, sense_gloss, sense_detail, senses";
+const WORD_COLS = "rowid AS _r, lemma, english, origin, deck, state, reason, priority, vocab_priority, priority_source, created_at, base, sense, sense_gloss, sense_detail, senses, rivals";
 const wordKey = (v) => v.lemma, cardKey = (v) => v.id;
 
 const deckCopy = syncedCopy({
@@ -119,7 +119,7 @@ const deckCopy = syncedCopy({
     for (const c of cards) { const w = wordBy.get(c.lemma); if (w) joined.push({ ...c, wstate: c.suspended ? "suspended" : w.state }); }
     const queueRows = cards.filter((c) => wordBy.get(c.lemma) && wordBy.get(c.lemma).state !== "suspended")
       .map((c, i) => ({ c, i })).sort((a, b) => rank.get(a.c.lemma) - rank.get(b.c.lemma) || a.i - b.i)
-      .map(({ c }) => { const w = wordBy.get(c.lemma); return { ...c, word_state: w.state, english: w.english, origin: w.origin, word_created: w.created_at, senses: w.senses, front: w.priority, learn_priority: w.vocab_priority }; });
+      .map(({ c }) => { const w = wordBy.get(c.lemma); return { ...c, word_state: w.state, english: w.english, origin: w.origin, word_created: w.created_at, senses: w.senses, base: w.base, rivals: w.rivals, front: w.priority, learn_priority: w.vocab_priority }; });
     return { words, cards, queueRows, joined, poolOrder: new Map(byPool.map((w, i) => [w.lemma, i])) };
   },
   dump: (s) => ({ words: dumpMap(s.words), cards: dumpMap(s.cards) }),

@@ -109,6 +109,7 @@ test("copies follow every kind of change made by SQL, from memory and from the s
     ["spelling off (cards.suspended)", "UPDATE cards SET suspended = 1 WHERE id = 'w10:spelling'"],
     ["spelling on again", "UPDATE cards SET suspended = 0 WHERE id = 'w10:spelling'; UPDATE cards SET suspended = 1 WHERE id = 'w11:spelling'"],
     ["word suspend and priority", "UPDATE words SET state = 'suspended' WHERE lemma = 'w8'; UPDATE words SET priority = 9 WHERE lemma = 'w20'"],
+    ["word rivals", "UPDATE words SET rivals = '{\"for\":\"e3\",\"r\":[{\"k\":\"가\",\"t\":[0]}]}' WHERE lemma = 'w3'"],
     ["word and cards added", "INSERT INTO words (lemma, english, created_at) VALUES ('nw', 'n', 1); INSERT INTO cards (id, lemma, kind) VALUES ('nw:spelling', 'nw', 'spelling')"],
     ["word and cards deleted", "DELETE FROM cards WHERE lemma = 'w9'; DELETE FROM words WHERE lemma = 'w9'"],
     ["review added (out of time order)", `INSERT INTO reviews (id, card_id, kind, rating, at, received_at) VALUES ('r99', 'w6:spelling', 'review', 3, ${now - 5 * 3_600_000 - 1}, ${now})`],

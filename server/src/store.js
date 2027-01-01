@@ -2,7 +2,8 @@
 
 import { HttpError } from "./http.js";
 import { replay, preview } from "./fsrs.js";
-import { confusable, hashString, hintFor, seededRng } from "./hints.js";
+import { confusable, hashString, seededRng } from "./hints.js";
+import { spellingPrompt } from "./spellprompt.js";
 import { decide } from "./known.js";
 import { shortGloss } from "./chat.js";
 import { applyFixes, chunkAt, chunksOf, validateFix } from "./split.js";
@@ -326,11 +327,11 @@ export async function overview(env, settings) {
 const MAX_ALTS = 20;
 
 /** The base strings a spelling card's hint must tell apart from: pool words (rows with lemma and english) whose
- *  English is confusable with the card's. Words of the same base (the word and its variants) are never rivals:
+ *  English is confusable with the card's (`shown`, default the card's whole English: the prompt passes the meanings it shows). Words of the same base (the word and its variants) are never rivals:
  *  they share one spelling and the English prompt tells them apart. */
-export function spellingRivals(card, pool) {
+export function spellingRivals(card, pool, shown = card.english) {
   const ko = baseOf(card.lemma);
-  return pool.filter((p) => baseOf(p.lemma) !== ko && confusable(card.english, p.english)).map((p) => baseOf(p.lemma));
+  return pool.filter((p) => baseOf(p.lemma) !== ko && confusable(shown, p.english)).map((p) => baseOf(p.lemma));
 }
 
 /** Round-robin over the senses (first appearance order), keeping each sense's own order: a card that comes back
@@ -408,9 +409,9 @@ export async function buildBatch(env, settings, limit = 30, kind = null) {
       // The answer to type is the base lemma. A word and its variants share one spelling, so they are never each
       // other's rivals (the English prompt tells them apart); rivals and the hint work on base strings.
       const ko = baseOf(c.lemma);
-      const rivals = spellingRivals(c, pool);
-      const hint = hintFor(ko, rivals, seededRng(hashString(`${c.id}#${c.reps}`)), { partial: settings.partial_hints });
-      out.push({ ...base, prompt: { english: c.english, ko, origin: c.origin, hint } });
+      // The prompt shows a shortlist of the word's meanings (src/meanings.js); the card's own `english` stays the full list.
+      const sp = spellingPrompt(c, pool, hashString(`${c.id}#${c.reps}`), { partial: settings.partial_hints });
+      out.push({ ...base, prompt: { english: sp.english, ko, origin: c.origin, hint: sp.hint } });
     } else {
       const full = texts.get(pickedFor.get(c.id));
       if (!full) continue;
@@ -689,6 +690,15 @@ function cleanSenses(list, lemma) {
   return JSON.stringify(list.map((x) => ({ g: x.g.trim(), ...(x.d ? { d: x.d } : {}), ...(Number.isInteger(x.share) ? { share: x.share } : {}) })));
 }
 
+/** Checks `rivals` of a word: null or {for, r:[{k, t:[0..15]}]} (at most 16 rivals, each t at most 8 term indexes). Returns the JSON to store. */
+function cleanRivals(v, lemma) {
+  if (v === null) return null;
+  const okT = (t) => Array.isArray(t) && t.length <= 8 && t.every((i) => Number.isInteger(i) && i >= 0 && i <= 15);
+  if (!v || typeof v !== "object" || typeof v.for !== "string" || v.for.length > 400 || !Array.isArray(v.r) || v.r.length > 16
+    || !v.r.every((x) => x && typeof x.k === "string" && x.k.trim() && x.k.length <= 100 && !/[#:]/.test(x.k) && okT(x.t))) throw new HttpError(400, `bad rivals for ${lemma}`);
+  return JSON.stringify({ for: v.for, r: v.r.map((x) => ({ k: x.k.normalize("NFC").trim(), t: x.t })) });
+}
+
 /** Words to study. An ordinary word has a plain lemma (no ':' or '#'); `senses` [{g, d?}] lists the senses a
  *  dictionary-derived word spreads over (omitted = unchanged, null = none). A variant has base, sense, sense_gloss
  *  (and optionally sense_detail), and its lemma must be '<base>#<sense>'. */
@@ -722,14 +732,17 @@ export async function upsertWords(db, words, snapshotAt = null) {
     } else if (lemma.includes("#")) throw new HttpError(400, `bad lemma ${lemma}`);
     const sensesSet = w.senses !== undefined ? 1 : 0;
     const senses = sensesSet ? cleanSenses(w.senses, lemma) : null;
+    const rivalsSet = w.rivals !== undefined ? 1 : 0;
+    const rivals = rivalsSet ? cleanRivals(w.rivals, lemma) : null;
     const goneAt = deleted.get(lemma);
     if (goneAt !== undefined && (snapshotAt === null || snapshotAt <= goneAt)) { skipped++; continue; }
     if (goneAt !== undefined) stmts.push(q(db, "DELETE FROM deleted_words WHERE lemma = ?1", lemma)); // a real re-add
-    stmts.push(q(db, `INSERT INTO words (lemma, english, origin, deck, state, created_at, base, sense, sense_gloss, sense_detail, senses) VALUES (?1, ?2, ?3, ?4, 'new', ?5, ?6, ?7, ?8, ?9, ?10)
+    stmts.push(q(db, `INSERT INTO words (lemma, english, origin, deck, state, created_at, base, sense, sense_gloss, sense_detail, senses, rivals) VALUES (?1, ?2, ?3, ?4, 'new', ?5, ?6, ?7, ?8, ?9, ?10, ?12)
       ON CONFLICT (lemma) DO UPDATE SET english = excluded.english, origin = COALESCE(excluded.origin, origin), deck = COALESCE(excluded.deck, deck),
         base = COALESCE(excluded.base, base), sense = COALESCE(excluded.sense, sense), sense_gloss = COALESCE(excluded.sense_gloss, sense_gloss),
-        sense_detail = COALESCE(excluded.sense_detail, sense_detail), senses = CASE WHEN ?11 = 1 THEN excluded.senses ELSE senses END`,
-    lemma, w.english.trim(), w.origin ?? null, w.deck ?? null, now, base, sense, gloss, detail, senses, sensesSet));
+        sense_detail = COALESCE(excluded.sense_detail, sense_detail), senses = CASE WHEN ?11 = 1 THEN excluded.senses ELSE senses END,
+        rivals = CASE WHEN ?13 = 1 THEN excluded.rivals ELSE rivals END`,
+    lemma, w.english.trim(), w.origin ?? null, w.deck ?? null, now, base, sense, gloss, detail, senses, sensesSet, rivals, rivalsSet));
     for (const kind of ["spelling", "listening"]) {
       stmts.push(q(db, "INSERT OR IGNORE INTO cards (id, lemma, kind) VALUES (?1, ?2, ?3)", cardId(lemma, kind), lemma, kind));
     }
@@ -760,7 +773,7 @@ export async function poolForGenerator(env, settings) {
     const valid = (sentences.get(w.lemma) ?? []).filter((s) => validateForServe(s, known));
     const { seen } = seenBy.get(w.lemma);
     out.push({ lemma: w.lemma, english: w.english, deck: w.deck, state: w.state, learn_priority: learnPriority(w),  status: statuses.get(w.lemma) ?? "unknown", valid: valid.length, unseen: valid.filter((s) => !seen.has(s.id)).length, failed: gen.get(w.lemma)?.stage === "failed",
-      base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
+      base: w.base, sense: w.sense, sense_gloss: w.sense_gloss, sense_detail: w.sense_detail, senses: w.senses ? JSON.parse(w.senses) : null, rivals: w.rivals ? JSON.parse(w.rivals) : null, sense_counts: senseCounts.get(w.lemma) ?? {} });
   }
   return { words: out };
 }

@@ -1267,6 +1267,29 @@ async function main() {
   check("variants: an unrelated confusable word still gives a hint, on base strings", r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt.hint?.pattern.includes("_")
     && r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt.ko === "사과", JSON.stringify(r.data.cards.find((c) => c.id === `${VK2}:spelling`).prompt));
 
+  // Spelling prompt shortlist: a word with four meanings shows two (the card keeps the full English); stored rivals round-trip through /admin/pool.
+  const FOUR = "interpretation; comprehension; explanation; analysis";
+  r = await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR, deck: "t", rivals: { for: "interpretation|comprehension|explanation|analysis", r: [{ k: "분석", t: [3] }, { k: "해설", t: [0, 2] }] } }] } });
+  check("rivals: /admin/words accepts rivals", r.status === 200 && r.data.words === 1, JSON.stringify(r.data));
+  SV.vocab.set("풀이", "learning");
+  await SV.call("POST", "/admin/vocab-refresh");
+  r = await SV.call("GET", "/admin/pool");
+  check("rivals: /admin/pool returns them parsed", JSON.stringify(r.data.words.find((x) => x.lemma === "풀이")?.rivals?.r?.map((x) => x.k)) === JSON.stringify(["분석", "해설"]) && r.data.words.find((x) => x.lemma === "사과").rivals === null, JSON.stringify(r.data.words.find((x) => x.lemma === "풀이")));
+  check("rivals: malformed rivals are 400, null clears, omitted keeps",
+    (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR, rivals: { for: "x", r: [{ k: "a#b", t: [0] }] } }] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR, rivals: { for: "x", r: [{ k: "가", t: [16] }] } }] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR, rivals: "no" }] } })).status === 400
+    && (await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR }] } })).status === 200
+    && (await SV.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "풀이").rivals !== null);
+  r = await SV.call("GET", "/sync/batch?kind=spelling&limit=50");
+  const four = r.data.cards.find((c) => c.id === "풀이:spelling");
+  check("prompt shortlist: four meanings are served as two, the card keeps the full English, variants stay verbatim",
+    four?.prompt.english === "interpretation; comprehension" && four.english === FOUR
+    && r.data.cards.find((c) => c.id === `${VK}:spelling`).prompt.english === "apology", JSON.stringify([four?.prompt, four?.english]));
+  await SV.call("POST", "/admin/words", { body: { words: [{ lemma: "풀이", english: FOUR, rivals: null }] } });
+  check("rivals: null clears", (await SV.call("GET", "/admin/pool")).data.words.find((x) => x.lemma === "풀이").rivals === null);
+  SV.vocab.set("풀이", "ignored"); await SV.call("POST", "/admin/vocab-refresh"); // (out of the way of the counts below)
+
   // Sentences: a variant's sentences carry the sense, lemma = key, lemmas hold the base word.
   const vs = (id, lemma, sense, extra = {}) => ({ id, lemma, ko: `${id} 사과 먹다`, en: `en ${id}`, lemmas: ["사과", "먹다"], voice: "Leda", ...(sense ? { sense } : {}), ...extra });
   const vWords = { segs: [[0, 3, VK], [4, 6, "먹다"]], glosses: { [VK]: { en: "apology", base: "사과", meanings: [{ g: "apology" }] }, 먹다: { en: "to eat" } } };
