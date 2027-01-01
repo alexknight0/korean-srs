@@ -103,3 +103,49 @@ test("priorities: bands filter, rows with none are in no band, a search ignores 
   assert.equal(PRIORITY_BANDS.length, 3);
   assert.deepEqual(filterRows(p, { q: "학습", band: "high", sort: "priority" }).map((e) => e.row.lemma), filterRows(p, { q: "학습" }).map((e) => e.row.lemma));
 });
+
+import { popupData, glossMatches, variantFor, meaningAction, senseRows, learningLabel, learnMessage, stopConfirmText } from "../words-view.js";
+
+test("popupData: route data wins, the sentence data is the fallback, priority only while learning", () => {
+  const remote = { en: "info", hanja: [{ sp: "情報" }], meanings: [{ g: "a" }, { g: "b" }], state: "learning", priority: 7, priority_source: "user" };
+  const local = { en: "local", meanings: [{ g: "only local" }], state: "learning" };
+  const both = popupData(local, remote);
+  assert.deepEqual([both.en, both.meanings.length, both.priority, both.priority_source, both.remote], ["info", 2, 7, "user", true]);
+  const off = popupData(local, null);
+  assert.deepEqual([off.meanings.map((m) => m.g), off.priority, off.remote], [["only local"], null, false]);
+  assert.equal(popupData({ state: "known" }, remote).priority, null);
+  assert.equal(popupData(null, null).state, "unknown");
+  assert.equal(popupData(null, { ...remote, state: "known" }).state, "known");
+});
+
+test("glossMatches is the Worker's rule (case-insensitive, or one is a ;-part of the other)", () => {
+  assert.ok(glossMatches("Apple", "apple") && glossMatches("pocket; money", "pocket") && glossMatches("pocket", "pocket; money"));
+  assert.ok(!glossMatches("pocket", "pock") && !glossMatches("", "") && !glossMatches("to eat", "eat"));
+});
+
+test("variantFor: a learning variant beats a stopped one", () => {
+  const vs = [{ key: "a#1", gloss: "news", status: "unknown" }, { key: "a#2", gloss: "News", status: "learning" }];
+  assert.equal(variantFor("news", vs).key, "a#2");
+  assert.equal(variantFor("news", vs.slice(0, 1)).key, "a#1");
+  assert.equal(variantFor("other", vs), null);
+});
+
+test("meaningAction: learn, learning, or hidden (offline, a separate meaning's own popup)", () => {
+  const learning = { g: "pocket", variant: { key: "인포#kr1.1", status: "learning", priority: 7, priority_source: "user" } };
+  assert.deepEqual(meaningAction({ g: "news" }, "인포", true), { kind: "learn" });
+  assert.deepEqual(meaningAction(learning, "인포", true), { kind: "learning", key: "인포#kr1.1", priority: 7, source: "user" });
+  assert.deepEqual(meaningAction({ g: "old", variant: { key: "x#1", status: "unknown" } }, "인포", true), { kind: "learn" });
+  assert.equal(meaningAction({ g: "news" }, "인포", false).kind, "hidden");
+  assert.equal(meaningAction(learning, "인포#kr1.1", true).kind, "hidden");
+});
+
+test("senseRows and the labels", () => {
+  const vs = [{ key: "사과#c1", gloss: "apology", status: "learning", priority: 6, priority_source: "auto" }];
+  const rows = senseRows(["apple", "apology"], vs, true);
+  assert.deepEqual(rows.map((r) => r.action.kind), ["learn", "learning"]);
+  assert.ok(senseRows(["apple"], vs, false).every((r) => r.action.kind === "hidden"));
+  assert.equal(learningLabel(6), "Learning · Priority 6"); assert.equal(learningLabel(null), "Learning");
+  assert.ok(learnMessage("done").includes("next sync") && learnMessage("failed").includes("nothing changed") && learnMessage("offline").includes("online"));
+  assert.equal(learnMessage(undefined), ""); assert.equal(learnMessage("busy"), "");
+  assert.ok(stopConfirmText("news").includes("“news”") && stopConfirmText("news").includes("kept"));
+});

@@ -2,7 +2,7 @@
 // 6 words, their sentences and tiny silent mp3s, then prints one line `READY {json}` and keeps running.
 // Used by docs/tests/test_site.py (Playwright). Nothing here ever reaches the real vocab API or Anki.
 // A small control server (JSON over HTTP) lets the test read the fake vocab API's calls: GET /vocab-calls,
-// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, /vocab-priority/<lemma>/<1-10>[/auto] (a learning word's priority; bumps the feed), /vocab-no-priority/on|off (an old API without priorities), /vocab-default/<lemma>/<n>, GET /vocab-delays, GET /gemini-calls,
+// POST /vocab-reset, /vocab-probable/<lemma> (known by reviews), /vocab-set/<lemma>/<status>, /vocab-fail-delete/on|off, /vocab-priority/<lemma>/<1-10>[/auto] (a learning word's priority; bumps the feed), /vocab-no-priority/on|off (an old API without priorities), /vocab-fail-put/on|off (every vocab PUT answers 500: a failed Learn this meaning / state change), /vocab-default/<lemma>/<n>, GET /vocab-delays, GET /gemini-calls,
 // POST /gemini-throttle, /gemini-slow (the first piece of each answer comes after 4 s), /gemini-reset. Usage: node test/fixture.mjs <path-to-silent.mp3>
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -12,6 +12,8 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { entryShardName } from "../src/wordinfo.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "fixture-api-token";
@@ -184,12 +186,29 @@ const geminiVars = realGemini
   ? ["--var", `GEMINI_API_KEY:${readFileSync(join(process.env.HOME, "Documents/gemini-api-key.txt"), "utf8").trim()}`]
   : ["--var", "GEMINI_API_KEY:fake-gemini-key", "--var", `GEMINI_URL:http://127.0.0.1:${geminiPort}`];
 
+// ---- fake korean-dict data: GET /words/:lemma/info falls back to its shards for a word no sentence has meanings for ----
+// 삽 (two meanings: the Learn this meaning buttons), 삼 and 삽질 (real words a wrong answer can be: the typed text is tappable); anything else is 404 (not a word).
+const DICT = {
+  삽: { kr: [{ id: 1, w: "삽", hom: 1, pos: "명사", origin: "鍤", senses: [{ def: "땅을 파는 도구.", en: [["shovel", "A tool for digging."]] }] },
+    { id: 2, w: "삽", hom: 2, pos: "의존 명사", senses: [{ def: "삽으로 한 번 뜬 분량.", en: [["shovelful", "An amount picked up in one go with a shovel."]] }] }] },
+  삼: { kr: [{ id: 3, w: "삼", hom: 1, pos: "수사", origin: "三", senses: [{ def: "둘에 하나를 더한 수.", en: [["three", "The number after two."]] }] }] },
+  삽질: { kr: [{ id: 4, w: "삽질", hom: 1, pos: "명사", senses: [{ def: "삽으로 땅을 파는 일.", en: [["digging", "The act of digging with a shovel."]] }] }] },
+};
+const dictShards = new Map();
+for (const [w, e] of Object.entries(DICT)) { const n = entryShardName(w); dictShards.set(n, { ...(dictShards.get(n) ?? {}), [w]: e }); }
+const dictPort = await freePort();
+const dictServer = createServer((req, res) => {
+  const m = req.url.match(/^\/e\/([0-9a-f]{3})\.json\.gz$/), data = m && dictShards.get(m[1]);
+  if (!data) { res.statusCode = 404; return res.end("no"); }
+  res.end(gzipSync(Buffer.from(JSON.stringify(data))));
+}).listen(dictPort, "127.0.0.1");
+
 const state = mkdtempSync(join(tmpdir(), "korean-srs-fixture-"));
 execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "korean-srs", "--local", "--persist-to", state], { cwd: root, stdio: "pipe" });
 const port = await freePort();
 const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state,
   "--var", `API_TOKEN:${TOKEN}`, "--var", `JWKS_URL:http://127.0.0.1:${jwksPort}/`, "--var", "VOCAB_API_TOKEN:fake-vocab-token",
-  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch", ...geminiVars,
+  "--var", `VOCAB_API:http://127.0.0.1:${vocabPort}`, "--var", "VOCAB_WRITE:on", "--var", "VOCAB_VIA:fetch", "--var", `DICT_URL:http://127.0.0.1:${dictPort}/`, ...geminiVars,
   // FIXTURE_D1_FAIL=1: the Worker obeys the test-only header x-d1-fail (see src/d1stats.js); failproxy.mjs sets it for screenshots of the D1 limit.
   ...(process.env.FIXTURE_D1_FAIL === "1" ? ["--var", "D1_STATS:1"] : [])],
 { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -199,6 +218,7 @@ dev.stderr.on("data", (d) => (log += d));
 function cleanup() {
   try { process.kill(-dev.pid, "SIGKILL"); } catch {}
   jwks.close();
+  dictServer.close();
   rmSync(state, { recursive: true, force: true });
 }
 process.on("SIGTERM", () => { cleanup(); process.exit(0); });
@@ -260,6 +280,7 @@ const ctl = createServer((req, res) => {
   }
   if (req.url.startsWith("/vocab-no-priority/")) { vocab.noPriority = req.url.endsWith("/on"); return res.end("{}"); } // an API without priorities (404 on its routes, no fields)
   if (req.url.startsWith("/vocab-default/")) { const [l, n] = req.url.slice(15).split("/").map(decodeURIComponent); vocab.defaults.set(l, Number(n)); return res.end("{}"); }
+  if (req.url.startsWith("/vocab-fail-put/")) { vocab.failPut = req.url.endsWith("/on"); return res.end("{}"); } // every vocab PUT answers 500 (on) or works (off)
   if (req.url.startsWith("/vocab-fail-delete/")) { vocab.failDelete = req.url.endsWith("/on"); return res.end("{}"); } // the vocab API's DELETE answers 500 (on) or works (off)
   if (req.url === "/vocab-delays") return res.end(JSON.stringify(vocab.delays));
   if (req.url === "/vocab-reset") { vocab.calls.length = 0; vocab.delays.length = 0; return res.end("{}"); }

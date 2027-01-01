@@ -153,3 +153,70 @@ export function wordsFailureNote(e, hasCopy, now = Date.now()) {
   const msg = String(e.message || "Something went wrong").replace(/\.?$/, ".");
   return hasCopy ? `${msg} This is the last copy.` : msg;
 }
+
+// ------------------------------------------------------------------ word popup data (pure; the same rules as android ui/WordSheetData.kt)
+
+/** What the word popup shows, merged from the sentence's own word data (`local`, listening; works offline) and GET /words/:lemma/info
+ *  (`remote`; its meanings, priority and variants win). Either may be null. */
+export function popupData(local, remote) {
+  const routeMeanings = remote?.meanings ?? [];
+  const state = local?.state ?? remote?.state ?? "unknown";
+  return {
+    en: remote?.en || local?.en || "",
+    hanja: remote?.hanja?.length ? remote.hanja : local?.hanja ?? [],
+    meanings: routeMeanings.length ? routeMeanings : local?.meanings ?? [],
+    state,
+    base: local?.base ?? remote?.base ?? null,
+    priority: state === "learning" && Number.isInteger(remote?.priority) ? remote.priority : null,
+    priority_source: remote?.priority_source ?? null,
+    remote: !!remote,
+  };
+}
+
+const norm = (t) => String(t ?? "").normalize("NFC").trim().toLowerCase();
+const parts = (t) => norm(t).split(/\s*;\s*/).filter(Boolean);
+/** Is the variant with gloss `variantGloss` the meaning `gloss`? Equal ignoring case, or one is a `;`-part of the other (the Worker's rule). */
+export function glossMatches(gloss, variantGloss) {
+  const a = norm(gloss), b = norm(variantGloss);
+  if (!a || !b) return false;
+  return a === b || parts(a).includes(b) || parts(b).includes(a);
+}
+
+/** The variant studying `gloss` (a learning one wins over a stopped one), or null. */
+export function variantFor(gloss, variants) {
+  const hits = (variants ?? []).filter((v) => glossMatches(gloss, v.gloss));
+  return hits.find((v) => v.status === "learning") ?? hits[0] ?? null;
+}
+
+/** What a meaning offers in the popup of `lemma`: {kind: "hidden"} (offline, or a separate meaning's own popup), {kind: "learn"},
+ *  or {kind: "learning", key, priority, source}. */
+export function meaningAction(m, lemma, remote) {
+  if (!remote || String(lemma).includes("#")) return { kind: "hidden" };
+  const v = m.variant;
+  return v && v.status === "learning" ? { kind: "learning", key: v.key, priority: v.priority ?? null, source: v.priority_source ?? null } : { kind: "learn" };
+}
+
+/** The Senses rows of a word's detail: each gloss against the base's variants. */
+export function senseRows(glosses, variants, remote) {
+  return glosses.map((gloss) => {
+    const v = variantFor(gloss, variants);
+    return { gloss, action: !remote ? { kind: "hidden" } : v?.status === "learning" ? { kind: "learning", key: v.key, priority: v.priority ?? null, source: v.priority_source ?? null } : { kind: "learn" } };
+  });
+}
+
+/** "Learning · Priority 5" (no priority known: just "Learning"). */
+export const learningLabel = (priority) => (Number.isInteger(priority) ? `Learning · Priority ${priority}` : "Learning");
+
+/** The line under a meaning after Learn was tapped (state: done | failed | offline | off | busy | undefined). */
+export function learnMessage(state) {
+  switch (state) {
+    case "done": return "Added. Sentences and cards are made on the next sync (a few minutes).";
+    case "offline": return "You need to be online to add a meaning. Tap to try again.";
+    case "off": return "Word changes are switched off on the server.";
+    case "failed": return "Couldn't save, nothing changed. Tap to try again.";
+    default: return "";
+  }
+}
+
+/** The confirmation of "Stop studying". */
+export const stopConfirmText = (gloss) => `Stop studying “${gloss}”? Its cards and history are kept; you can learn it again any time.`;

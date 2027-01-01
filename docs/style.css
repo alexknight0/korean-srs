@@ -224,6 +224,19 @@ button:disabled { opacity: 0.45; cursor: default; }
 .wc-buttons button { flex: 1; padding: 0.35rem 0.2rem; font-size: 0.85rem; }
 .wc-buttons button[aria-pressed=true] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
 .wc-note { font-size: 0.8rem; color: var(--warn); }
+/* Learn this meaning / Learning · Priority N / Stop studying (under a meaning in the popup and in the Words page Senses block) */
+.wc-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-top: 0.25rem; }
+.wc-learn { padding: 0.25rem 0.7rem; font-size: 0.85rem; }
+.wc-studied-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.wc-studied { font-size: 0.85rem; font-weight: 600; color: var(--accent); }
+.wc-stop, .wc-prio-change { padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+.wc-learn-note { font-size: 0.8rem; }
+.wc-learn-note.ok { color: var(--accent); }
+.wc-learn-note.err { color: var(--danger); }
+.wc-stop-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.8rem; padding: 0.35rem 0.5rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.wc-stop-confirm span { flex: 1 1 100%; }
+.prio-collapsible .prio-change { margin-left: auto; padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+.prio-only { padding: 0; }
 .en-line { font-size: 1.1rem; color: var(--muted); overflow-wrap: anywhere; }
 .origin { font-size: 0.85rem; color: var(--muted); max-width: 30rem; white-space: pre-line; overflow-wrap: anywhere; }
 .diff { font-size: 1.6rem; min-height: 1.6em; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.5; }
@@ -238,6 +251,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .answer-panel.bad .ap-verdict { color: var(--danger); }
 .answer-panel.ok .diff { font-size: 2.4rem; font-weight: 700; color: var(--good); }
 .answer-panel.ok .diff .d-ok { color: var(--good); }
+.ap-hint { font-size: 0.75rem; text-align: center; }
+.answer-panel .w.tap { text-decoration: underline dotted var(--muted); text-underline-offset: 0.25em; } /* the answer (and a typed real word) opens the word popup */
 .ap-row { display: grid; grid-template-columns: 5.2rem 1fr; align-items: baseline; gap: 0.6rem; text-align: left; }
 .ap-row:has(.ap-label:empty) { grid-template-columns: 1fr; text-align: center; }
 .ap-label { font-size: 0.75rem; color: var(--muted); text-align: right; }

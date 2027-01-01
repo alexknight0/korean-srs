@@ -537,6 +537,7 @@ def test_all(browser, base, info, admin, batch, vocab_calls):
     test_extra_menu_and_banner(browser, base, info, errors)
     test_split_fix(browser, base, info, errors)
     test_priority(browser, base, info, admin, errors)
+    test_wordsheet(browser, base, info, admin, errors)
 
     # ---------------------------------------------------------------- gate: signed out, 403
     ctx = new_context(browser, base, info, user=None)
@@ -798,7 +799,7 @@ def test_words_page(browser, base, info, admin, errors):
         check("apple: 3 sentences, 3 with audio · 92% of use" in senses and "apology: 1 sentence, 1 with audio · 8% of use, no new sentences" in senses and "old sense: 0 sentences, 0 with audio" in senses and "old sense: 0 sentences, 0 with audio ·" not in senses,
               f"each sense shows its share beside its sentence count (none before it was estimated; under 10% says no new sentences): {senses!r}")
         page.locator('.word-row[data-lemma="사과"]').screenshot(path=f"{new_shots}/shares-web-{label}.png")
-        check("separate meaning of 사과: to say sorry" in page.inner_text('.word-row[data-lemma="사과#kr1.1"] .word-sense') and page.locator('.word-row[data-lemma="삽"] .word-senses').count() == 0, "a variant names its base, a plain word has no senses block")
+        check("separate meaning of 사과: to say sorry" in page.inner_text('.word-row[data-lemma="사과#kr1.1"] .word-sense') and page.locator('.word-row[data-lemma="달"] .word-senses').count() == 0, "a variant names its base, a plain word has no senses block")
         page.screenshot(path=f"{shots}/words-condensed-web-{label}-expanded.png")
         page.set_viewport_size({"width": vp["width"], "height": 1900})  # the page scrolls inside the window: make it tall to see all rows
         page.screenshot(path=f"{shots}/words-condensed-web-{label}-full.png")
@@ -1254,6 +1255,7 @@ def test_word_popup(browser, base, info, admin, errors):
     b = word_box(page, "별")
     check(r[0] >= b["b"] and r[1] <= 480 and r[2] > r[3], f"popup: in a short window the card is below the word, inside the screen and its meanings scroll {r} word bottom {b['b']}")
     foot = page.eval_on_selector("#word-card .wc-foot", "e => e.getBoundingClientRect().bottom")
+    page.wait_for_selector("#word-card .wc-learn")  # (the popup is drawn again when the info route answers: scroll after that)
     page.eval_on_selector("#word-card .wc-body", "e => { e.scrollTop = 60; }")
     page.click('#word-card [data-status="known"]')  # a state change must not scroll the meanings back to the top
     check(page.eval_on_selector("#word-card .wc-body", "e => e.scrollTop") > 0, "popup: a state change keeps the scroll position of the meanings")
@@ -2117,6 +2119,200 @@ def test_priority(browser, base, info, admin, errors):
         ctx.close()
         get_json(ctl + "/vocab-set/" + urllib.parse.quote("별") + "/unknown")
         admin("/admin/vocab-refresh", "POST", {})
+
+
+def test_wordsheet(browser, base, info, admin, errors):
+    """The word popup on a checked spelling card (the answer, and a typed real word), the priority row, and "Learn this meaning" / Stop studying.
+    The Worker is the local fixture with a FAKE vocab API and a fake korean-dict (삽, 삼, 삽질 are words there; nothing else is). Nothing real is written."""
+    ctl = info["ctl"]
+    os.makedirs(SHOTS, exist_ok=True)
+    q = urllib.parse.quote
+    get_json(ctl + "/vocab-no-priority/off")
+    get_json(ctl + "/vocab-fail-put/off")
+    get_json(ctl + "/vocab-reset", method="POST", body={})
+    get_json(ctl + "/vocab-set/" + q("삽") + "/learning")
+    get_json(ctl + "/vocab-priority/" + q("삽") + "/5/auto")
+    get_json(ctl + "/vocab-set/" + q("삼") + "/unknown")
+    admin("/admin/vocab-refresh", "POST", {})
+    calls = lambda: get_json(ctl + "/vocab-calls")
+    vput = lambda: [c for c in calls() if c["method"] == "PUT" and c["path"].startswith("/variants/")]
+    wput = lambda: [c for c in calls() if c["method"] == "PUT" and c["path"].startswith("/words/")]
+
+    def until(page, fn, tries=60):
+        """True once fn() is true (answers are sent to the vocab API in the background)."""
+        for _ in range(tries):
+            if fn(): return True
+            page.wait_for_timeout(100)
+        return fn()
+
+    def answer(page, typed):
+        page.wait_for_selector("#typed", timeout=20000)
+        type_and_check(page, typed)
+
+    seen_keys = []
+    for scheme in ("light", "dark"):
+        if seen_keys:  # the second colour scheme starts with the meaning not studied (stopped through the Worker like the Stop button does)
+            admin(f"/words/{q('삽#' + seen_keys[-1])}/state", "POST", {"status": "unknown"})
+        start_prio = 5 if not seen_keys else 7  # (a stopped meaning keeps its own priority in the vocab API)
+        get_json(ctl + "/vocab-reset", method="POST", body={})
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        mock_batch(ctx, {"cards": [spelling_card("삽", "shovel", "삽")]})
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        shot = lambda name: page.screenshot(path=f"{SHOTS}/wordsheet-web-{scheme}-{name}.png")
+        # --- correct answer: the answer is tappable and opens the same popup as on listening cards
+        answer(page, "삽")
+        check("Correct" in page.inner_text("#verdict") and page.locator("#diff-answer.w.tap").count() == 1, f"wordsheet ({scheme}): the correct answer is a tappable word")
+        check("meaning" in page.inner_text("#ap-hint"), f"wordsheet ({scheme}): a small line says to tap it")
+        page.click("#diff-answer")
+        page.wait_for_selector("#word-card .wc-meaning")
+        page.wait_for_function("document.querySelectorAll('#word-card .wc-meaning').length === 2")
+        card = page.inner_text("#word-card")
+        check("shovel" in card and "shovelful" in card and "A tool for digging" in card and "鍤" in card, f"wordsheet ({scheme}): the popup has the dictionary meanings, definitions and origin {card!r}")
+        check(page.locator("#word-card .wc-ask").count() == 0, f"wordsheet ({scheme}): no Ask AI on a spelling answer (there is no sentence)")
+        check(page.locator("#word-card [data-status]").count() == 3 and page.get_attribute('#word-card [data-status="learning"]', "aria-pressed") == "true", f"wordsheet ({scheme}): Known / Learning / Unknown with the current state pressed")
+        check(page.get_attribute("#word-card .wc-dict", "href").endswith("#w=%EC%82%BD"), f"wordsheet ({scheme}): the Dictionary link")
+        shot("answer-popup")
+        # --- the permanent priority row of a learning word
+        check(page.inner_text("#word-card .prio-label").startswith("Priority 5") and "auto" in page.inner_text("#word-card .prio-label") and page.locator("#word-card .prio-chip").count() == 0,
+              f"wordsheet ({scheme}): a learning word has its Priority row (auto), chips closed")
+        page.click("#word-card .prio-change")
+        check(page.locator("#word-card .prio-chip").count() == 10, f"wordsheet ({scheme}): Change shows the ten chips")
+        shot("priority-row")
+        page.click('#word-card .prio-chip[data-n="8"]')
+        page.wait_for_function("document.querySelector('#word-card .prio-label')?.textContent.startsWith('Priority 8')")
+        check(any(c["path"] == "/words/삽/priority" and c["body"].get("priority") == 8 for c in calls() if c["method"] == "PUT"), f"wordsheet ({scheme}): one tap sent PUT priority 8")
+        page.click("#word-card .prio-reset")
+        page.wait_for_function("document.querySelector('#word-card .prio-label')?.textContent.startsWith('Priority 5')")
+        check(any(c["method"] == "DELETE" and c["path"] == "/words/삽/priority" for c in calls()), f"wordsheet ({scheme}): Auto resets it")
+        # --- state buttons work as on listening cards
+        page.click('#word-card [data-status="known"]')
+        page.wait_for_function("document.querySelector('#word-card .prio') === null")
+        check(until(page, lambda: any(c["path"] == "/words/삽" and c["body"].get("status") == "known" for c in wput())), f"wordsheet ({scheme}): Known was sent to the vocab API")
+        page.click('#word-card [data-status="learning"]')
+        page.wait_for_selector("#word-card .prio")
+        check(page.locator("#word-card .prio-label").count() == 1, f"wordsheet ({scheme}): Learning brings the priority row back")
+        # --- Learn this meaning (the second meaning)
+        li = "#word-card .wc-meaning >> nth=1"
+        check(page.locator("#word-card .wc-learn").count() == 2, f"wordsheet ({scheme}): every meaning not yet studied has Learn this meaning")
+        get_json(ctl + "/vocab-reset", method="POST", body={})
+        page.click(li + " >> .wc-learn")
+        page.wait_for_selector(li + " >> .wc-studied")
+        puts = vput()
+        if not seen_keys:
+            check(len(puts) == 1 and puts[0]["path"].startswith("/variants/삽/c") and puts[0]["body"]["gloss"] == "shovelful" and puts[0]["body"]["custom"] == 1 and puts[0]["body"]["source"] == "korean-srs" and puts[0]["body"]["status"] == "learning" and "priority" not in puts[0]["body"],
+                  f"wordsheet ({scheme}): one PUT /variants/삽/<sense> like korean-dict's {puts}")
+        else:  # the same meaning again (stopped before): the same variant is set to learning, not a second one
+            check(len(puts) == 1 and puts[0]["path"] == f"/variants/삽/{seen_keys[-1]}" and puts[0]["body"]["status"] == "learning" and "gloss" not in puts[0]["body"],
+                  f"wordsheet ({scheme}): learning a stopped meaning again re-activates its variant {puts}")
+        check(page.inner_text(li + " >> .wc-studied") == f"Learning · Priority {start_prio}" and "next sync" in page.inner_text(li + " >> .wc-learn-note") and page.locator(li + " >> .wc-learn").count() == 0,
+              f"wordsheet ({scheme}): the meaning shows Learning · Priority {start_prio} and says when sentences come ({page.inner_text(li)!r})")
+        shot("learn-meaning")
+        key = puts[0]["path"].split("/")[-1]
+        page.click(li + " >> .wc-prio-change")
+        n = 7 if scheme == "light" else 9
+        page.click(li + f" >> .prio-chip[data-n=\"{n}\"]")
+        page.wait_for_function(f"document.querySelector('#word-card .wc-meaning:nth-child(2) .wc-studied')?.textContent === 'Learning · Priority {n}'")
+        check(until(page, lambda: any(c["path"] == f"/variants/삽/{key}" and c["body"].get("priority") == n for c in vput())), f"wordsheet ({scheme}): the meaning's own priority goes to PUT /variants")
+        check(page.locator(li + " >> .prio-reset").count() == 0, f"wordsheet ({scheme}): a meaning has no Auto reset")
+        # --- Stop studying: a confirmation first
+        page.click(li + " >> .wc-stop")
+        check("Stop studying “shovelful”?" in page.inner_text(li + " >> .wc-stop-confirm"), f"wordsheet ({scheme}): Stop studying asks first")
+        page.click(li + " >> .wc-stop-no")
+        check(page.locator(li + " >> .wc-stop-confirm").count() == 0 and page.locator(li + " >> .wc-studied").count() == 1, f"wordsheet ({scheme}): Cancel keeps it")
+        page.click(li + " >> .wc-stop")
+        page.click(li + " >> .wc-stop-yes")
+        page.wait_for_selector(li + " >> .wc-learn")
+        check(until(page, lambda: any(c["path"] == f"/variants/삽/{key}" and c["body"].get("status") == "unknown" for c in vput())), f"wordsheet ({scheme}): stopping sent status unknown (not a delete)")
+        check(not any(c["method"] == "DELETE" for c in calls()), f"wordsheet ({scheme}): nothing was deleted, so it can be learned again")
+        # --- a failing vocab API: a message, nothing changes
+        get_json(ctl + "/vocab-fail-put/on")
+        page.click(li + " >> .wc-learn")
+        page.wait_for_selector(li + " >> .wc-learn-note")
+        check("nothing changed" in page.inner_text(li + " >> .wc-learn-note") and page.locator(li + " >> .wc-learn").count() == 1 and page.locator(li + " >> .wc-studied").count() == 0,
+              f"wordsheet ({scheme}): a failed Learn says so and stays a button ({page.inner_text(li)!r})")
+        get_json(ctl + "/vocab-fail-put/off")
+        page.click(li + " >> .wc-learn")
+        page.wait_for_selector(li + " >> .wc-studied")
+        check(page.locator(li + " >> .wc-studied").count() == 1, f"wordsheet ({scheme}): Learn again works (same variant: {len(set(c['path'] for c in vput() if c['body'].get('gloss')))} path)")
+        seen_keys.append(key)
+        ctx.close()
+
+        # --- a wrong answer: the typed text is tappable only when it is a real word
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        mock_batch(ctx, {"cards": [spelling_card("삽", "shovel", "삽")]})
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        answer(page, "삼")
+        check("Not quite" in page.inner_text("#verdict"), f"wordsheet ({scheme}): a wrong answer page")
+        page.wait_for_selector("#diff-typed.w.tap", timeout=10000)
+        page.click("#diff-typed")
+        page.wait_for_selector("#word-card .wc-meaning")
+        check(page.inner_text("#word-card .wc-lemma") == "삼" and "three" in page.inner_text("#word-card") and page.locator("#word-card .prio").count() == 0,
+              f"wordsheet ({scheme}): tapping a typed real word opens its popup (삼: three, not learning so no priority)")
+        shot("typed-word-popup")
+        page.click('#word-card [data-status="learning"]')
+        page.wait_for_selector("#word-card .prio")
+        check(until(page, lambda: any(c["path"] == "/words/삼" and c["body"].get("status") == "learning" for c in wput())), f"wordsheet ({scheme}): a typed word can be marked Learning")
+        page.click('#word-card [data-status="unknown"]')
+        page.mouse.click(5, 5)
+        page.wait_for_selector("#word-card", state="detached")
+        page.click("#diff-answer")
+        page.wait_for_selector("#word-card .wc-meaning")
+        check(page.inner_text("#word-card .wc-lemma") == "삽", f"wordsheet ({scheme}): the answer still opens its own popup")
+        page.keyboard.press("h")  # (the popup covers the button; the key does the same)
+        page.wait_for_selector("#typed")
+        check(page.locator("#word-card").count() == 0, f"wordsheet ({scheme}): Hide answer closes the popup")
+        ctx.close()
+
+        ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+        mock_batch(ctx, {"cards": [spelling_card("삽", "shovel", "삽")]})
+        page = open_app(ctx, base, errors)
+        page.emulate_media(color_scheme=scheme)
+        answer(page, "샵샵샵")
+        page.wait_for_timeout(800)
+        check(page.locator("#diff-typed.tap").count() == 0 and page.locator("#diff-typed.w").count() == 0, f"wordsheet ({scheme}): a typed non-word is plain text")
+        page.click("#diff-typed")
+        page.wait_for_timeout(300)
+        check(page.locator("#word-card").count() == 0, f"wordsheet ({scheme}): tapping a non-word does nothing")
+        ctx.close()
+
+    # --- offline / failing info route: the answer still opens a popup, with the state buttons and no Learn buttons
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    mock_batch(ctx, {"cards": [spelling_card("삽", "shovel", "삽")]})
+    ctx.route("**/words/*/info", lambda r: r.abort())
+    page = open_app(ctx, base, errors)
+    answer(page, "삽")
+    page.click("#diff-answer")
+    page.wait_for_selector("#word-card")
+    check("No meaning found" in page.inner_text("#word-card") and page.locator("#word-card [data-status]").count() == 3 and page.locator("#word-card .wc-learn").count() == 0,
+          f"wordsheet: without the info route the popup shows 'No meaning found' and the state buttons, no Learn buttons ({page.inner_text('#word-card')!r})")
+    ctx.close()
+
+    # --- the Words page: Learn buttons per meaning of an open row; a variant row has the priority control (no Auto)
+    vkey = seen_keys[-1]  # (the meaning made above is learning again)
+    admin("/admin/words", "POST", {"words": [{"lemma": f"삽#{vkey}", "english": "shovelful", "base": "삽", "sense": vkey, "sense_gloss": "shovelful", "deck": "fixture"}]})
+    admin("/admin/vocab-refresh", "POST", {})
+    ctx = new_context(browser, base, info, viewport={"width": 390, "height": 844})
+    page = open_app(ctx, base, errors)
+    page.goto(base + "#words")
+    page.wait_for_selector('#words-list .word-row[data-lemma="삽"]', timeout=15000)
+    page.click('.word-row[data-lemma="삽"] .word-main')
+    page.wait_for_selector('.word-row[data-lemma="삽"] .word-meaning-line', timeout=10000)
+    lines = page.eval_on_selector_all('.word-row[data-lemma="삽"] .word-meaning-line', "es => es.map(e => [e.dataset.gloss, !!e.querySelector('.wc-learn'), !!e.querySelector('.wc-studied')])")
+    check(lines == [["shovel", True, False], ["shovelful", False, True]], f"words page: each meaning of a word with several has Learn this meaning or Learning {lines}")
+    page.screenshot(path=f"{SHOTS}/wordsheet-web-words-senses.png", full_page=True)
+    page.click('.word-row[data-lemma="삽"] .word-meaning-line >> nth=0 >> .wc-learn')
+    page.wait_for_selector('.word-row[data-lemma="삽"] .word-meaning-line >> nth=0 >> .wc-studied')
+    check(any(c["body"].get("gloss") == "shovel" for c in vput()), "words page: Learn this meaning on a row made the variant")
+    page.click('.word-row[data-lemma="삽"] .word-meaning-line >> nth=0 >> .wc-stop')
+    page.click('.word-row[data-lemma="삽"] .word-meaning-line >> nth=0 >> .wc-stop-yes')
+    page.wait_for_selector('.word-row[data-lemma="삽"] .word-meaning-line >> nth=0 >> .wc-learn')
+    vrow = f'.word-row[data-lemma="삽#{vkey}"]'
+    page.wait_for_selector(vrow)
+    page.click(vrow + " .word-main")
+    check(page.locator(vrow + " .prio").count() == 1 and page.locator(vrow + " .prio-reset").count() == 0, "words page: a variant row has the priority control without Auto")
+    ctx.close()
 
 
 def batch_cards(admin):

@@ -6,7 +6,7 @@ import * as api from "./api.js";
 import * as off from "./offline.js";
 import { grade, diff, normalize, renderDiff } from "./typein.js";
 import { KINDS, addCounts, dayTotals, addDays, lastDays, futureRange, heatLevel, barScale, fmtDuration, fmtPct, binLabels, binsFor, avgMemory, trueRetention, timeNote, timeAvailable, hourlyFor } from "./stats.js";
-import { SEGMENTS, PRIORITY_BANDS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote, priorityOf, hasPriorities } from "./words-view.js";
+import { SEGMENTS, PRIORITY_BANDS, segmentCounts, filterRows, donutArcs, whereText, wordsFailureNote, priorityOf, hasPriorities, popupData, meaningAction, senseRows, learningLabel, learnMessage, stopConfirmText } from "./words-view.js";
 import { editsFor } from "./split-fix.js";
 import { hintCanvas } from "./hint-glyph.js";
 import { renderMarkdown, chatTurns, readChatStream, packChats, unpackChats } from "./chat.js";
@@ -282,7 +282,10 @@ function renderSpelling(card, area, dock) {
     dock.append(tools, input, el("button", { id: "check", type: "button", class: "primary", onclick: checkSpelling, onpointerdown: (e) => e.preventDefault(), text: "Check" }));
     requestAnimationFrame(() => { input.focus({ preventScroll: true }); const n = input.value.length; input.setSelectionRange(n, n); });
   } else {
-    area.append(answerPanel(R.typed, p.ko, R.correct));
+    area.append(answerPanel(R.typed, p.ko, R.correct, card.lemma));
+    fetchWordInfo(card.lemma);
+    const tw = typedWordOf(R.typed, p.ko, card.lemma);
+    if (tw) fetchWordInfo(tw);
     if (p.origin) area.append(originView(p.origin));
     dock.append(el("button", { id: "hide-answer", type: "button", class: "hide-btn", title: "Hide the answer again (key h)", onclick: hideSpelling, text: "Hide answer" }), ratingRow(card, R.correct ? 3 : 1));
   }
@@ -291,6 +294,7 @@ function renderSpelling(card, area, dock) {
 /** Hide answer on a checked spelling card: back to typing, with what was typed still in the box. */
 function hideSpelling() {
   if (R.phase !== "answered" || R.card?.kind !== "spelling") return;
+  closePopup();
   R.phase = "ask";
   renderReview();
 }
@@ -307,18 +311,71 @@ function onSpellingOff() {
 
 /** The checked answer, as in Anki's type-in cards but tidier: right = the word in green with a tick; wrong = what you
  *  typed (wrong letters struck through) above the answer (missing letters marked); nothing typed = just the answer. */
-function answerPanel(typed, answer, correct) {
+function answerPanel(typed, answer, correct, lemma = answer) {
   const d = renderDiff(diff(typed, answer));
   d.typed.id = "diff-typed"; d.answer.id = "diff-answer";
+  // The answer opens the word popup (a tap, or the mouse over it); the typed text does too when it is a different real word (markTypedWord, once its lookup is in).
+  d.answer.classList.add("w", "tap"); d.answer.dataset.lemma = lemma;
+  const tw = typedWordOf(typed, answer, lemma);
+  if (tw) d.typed.dataset.typedWord = tw;
+  const hint = el("div", { class: "ap-hint muted", id: "ap-hint", text: "Tap the word for its meaning" });
+  let panel;
   if (correct) {
-    return el("div", { class: "answer-panel ok", id: "answer-panel" },
-      el("div", { class: "ap-verdict", id: "verdict", text: "✓ Correct" }), d.answer);
+    panel = el("div", { class: "answer-panel ok", id: "answer-panel" },
+      el("div", { class: "ap-verdict", id: "verdict", text: "✓ Correct" }), d.answer, hint);
+  } else {
+    const row = (label, node) => el("div", { class: "ap-row" }, el("span", { class: "ap-label", text: label }), node);
+    panel = el("div", { class: "answer-panel" + (typed ? " bad" : ""), id: "answer-panel" },
+      el("div", { class: "ap-verdict", id: "verdict", text: typed ? "✗ Not quite" : "Answer" }),
+      typed ? row("You typed", d.typed) : null,
+      row(typed ? "Answer" : "", d.answer), hint);
   }
-  const row = (label, node) => el("div", { class: "ap-row" }, el("span", { class: "ap-label", text: label }), node);
-  return el("div", { class: "answer-panel" + (typed ? " bad" : ""), id: "answer-panel" },
-    el("div", { class: "ap-verdict", id: "verdict", text: typed ? "✗ Not quite" : "Answer" }),
-    typed ? row("You typed", d.typed) : null,
-    row(typed ? "Answer" : "", d.answer));
+  markTypedWord(panel);
+  return panel;
+}
+
+/** What was typed, when it can be a different real word (NFC, trimmed, 1-60 characters, not the answer); else null. */
+function typedWordOf(typed, answer, lemma) {
+  const t = String(typed ?? "").normalize("NFC").trim();
+  return t && t.length <= 60 && t !== answer && t !== lemma ? t : null;
+}
+/** The typed text is tappable only once the info route says it is a real word (found); a non-word stays plain text and a tap does nothing. */
+function markTypedWord(root = document) {
+  const n = root.querySelector?.("#diff-typed");
+  const w = n?.dataset.typedWord;
+  const found = !!w && wordInfoCache.get(w)?.found === true;
+  if (!n) return;
+  n.classList.toggle("w", found); n.classList.toggle("tap", found);
+  if (found) n.dataset.lemma = w; else delete n.dataset.lemma;
+}
+
+// ------------------------------------------------------------------ word info by lemma (the popup on spelling answers, Learn this meaning)
+/** lemma -> GET /words/:lemma/info answer (meanings, state, priority, variants). Kept for the session; a fetch is repeated each time the word is looked at. */
+const wordInfoCache = new Map();
+const infoLoading = new Set();
+/** Fetches the info of `lemma` in the background: repaints what shows it (the popup, the typed word on the answer, the Words page). Offline or failing = nothing. */
+async function fetchWordInfo(lemma) {
+  if (!lemma || lemma.length > 60 || infoLoading.has(lemma) || navigator.onLine === false) return;
+  infoLoading.add(lemma);
+  try { wordInfoCache.set(lemma, await api.getWordInfo(lemma)); infoArrived(lemma); }
+  catch (e) { if (e.kind === "unauthorized" || e.kind === "forbidden") authProblem(e); }
+  finally { infoLoading.delete(lemma); }
+}
+/** The cached info of `lemma` changed: redraw everything that shows it. */
+function infoArrived(lemma) {
+  markTypedWord();
+  if (popup && (popup.lemma === lemma || baseOf(popup.lemma) === lemma)) renderPopup();
+  WORDS_UI.refreshSenses?.(lemma); // (only that row's Senses block: the rest of the list stays as it is)
+}
+/** Patches the cached info of `lemma` at once (a tap shows before the server answers). */
+function patchInfo(lemma, f) { const i = wordInfoCache.get(lemma); if (i) { f(i); } }
+/** Patches the variant with key `key` everywhere in the cached infos (its row in a base word's list and the meaning that shows it). */
+function patchVariant(key, f) {
+  if (!key.includes("#")) return;
+  for (const i of wordInfoCache.values()) {
+    for (const v of i.variants ?? []) if (v.key === key) f(v);
+    for (const m of i.meanings ?? []) if (m.variant?.key === key) f(m.variant);
+  }
 }
 
 /** A word's origin note (e.g. "금 (金): Gold"), every hanja character a link to its page in Alex's dictionary,
@@ -370,7 +427,7 @@ function renderListening(card, area, dock) {
 
 // ------------------------------------------------------------------ word popup (listening card, answer showing)
 const STATE_LABEL = { known: "Known", probable: "Probably known (reviews)", learning: "Learning", unknown: "Unknown", ignored: "Ignored" };
-let popup = null; // {lemma, node, anchor, delay}
+let popup = null; // {lemma, node, anchor, delay, priority?, prioOpen?}
 let popupCloseTimer = 0;
 let lastPointer = "mouse";
 
@@ -402,6 +459,72 @@ function wordSpans(lemma) {
   return [...document.querySelectorAll("#ans-ko .w")].filter((n) => n.dataset.lemma === lemma);
 }
 
+/** What the popup of `lemma` shows: the sentence's own data (listening) merged with the info route's (spelling answers have only the route's). */
+function popupInfo(lemma) {
+  const local = R.card?.prompt?.words?.[lemma] ?? null;
+  const remote = wordInfoCache.get(lemma) ?? null;
+  return { d: popupData(local, remote), local };
+}
+
+// "Learn this meaning": state per "<base>|<gloss>": busy | done | failed | offline | off.
+const learnState = new Map();
+const learnKey = (base, gloss) => `${base}|${gloss}`;
+async function learnMeaning(base, gloss, pos, detail) {
+  const k = learnKey(base, gloss);
+  if (learnState.get(k) === "busy") return;
+  learnState.set(k, "busy"); redrawMeanings();
+  try {
+    const r = await api.learnMeaning(base, gloss, pos, detail);
+    learnState.set(k, r.applied === false ? "off" : "done");
+    if (r.applied !== false) {
+      for (const [l, i] of wordInfoCache) {
+        if (l !== base && i.base !== base) continue;
+        for (const m of i.meanings ?? []) if (m.g === gloss && r.variant) m.variant = r.variant;
+        i.variants = [...(i.variants ?? []).filter((v) => v.key !== r.lemma), ...(r.variant ? [r.variant] : [])];
+      }
+      fetchWordInfo(base); // (the server's view replaces the local patch)
+    }
+  } catch (e) {
+    if (e.kind === "unauthorized" || e.kind === "forbidden") authProblem(e);
+    learnState.set(k, e.kind === "network" ? "offline" : "failed");
+  }
+  redrawMeanings();
+}
+/** "Stop studying" a meaning: the variant goes to unknown (the same queued change as the Unknown button; cards and history stay). */
+function stopMeaning(key) {
+  changeWord(key, "unknown");
+  for (const [k, v] of learnState) if (v === "done") learnState.delete(k);
+  redrawMeanings();
+}
+const redrawMeanings = () => { if (popup) renderPopup(); WORDS_UI.redraw?.(); };
+
+/** The Learn / Learning part under one meaning (popup and Words page): a button, or the label with Change and "Stop studying" (an inline confirmation), and a line about the last tap. */
+function meaningActions(lemma, gloss, pos, detail, action, ui = {}) {
+  const base = baseOf(lemma);
+  if (action.kind === "hidden") return null;
+  const msg = (state, cls) => (learnMessage(state) ? el("div", { class: `wc-learn-note ${cls}`, text: learnMessage(state) }) : null);
+  if (action.kind === "learn") {
+    const st = learnState.get(learnKey(base, gloss));
+    return el("div", { class: "wc-actions" },
+      el("button", { type: "button", class: "wc-learn", disabled: st === "busy" ? true : null, onclick: () => learnMeaning(base, gloss, pos, detail), text: st === "busy" ? "Adding…" : "Learn this meaning" }),
+      msg(st, st === "done" ? "ok" : "err"));
+  }
+  const confirming = ui.confirm === action.key;
+  const st = learnState.get(learnKey(base, gloss));
+  return el("div", { class: "wc-actions", "data-variant": action.key },
+    el("div", { class: "wc-studied-row" },
+      el("span", { class: "wc-studied", text: learningLabel(action.priority) }),
+      Number.isInteger(action.priority) ? el("button", { type: "button", class: "wc-prio-change", onclick: () => ui.toggleChips?.(action.key), text: ui.chips === action.key ? "Done" : "Change" }) : null,
+      el("button", { type: "button", class: "wc-stop", onclick: () => ui.ask?.(action.key), text: "Stop studying" })),
+    ui.chips === action.key && Number.isInteger(action.priority) ? priorityControl({ lemma: action.key, value: action.priority, source: action.source, canReset: false, chipsOnly: true,
+      onSet: (n) => changePriority(action.key, () => api.setPriority(action.key, n)) }) : null,
+    confirming ? el("div", { class: "wc-stop-confirm" },
+      el("span", { text: stopConfirmText(gloss) }),
+      el("button", { type: "button", class: "wc-stop-yes", onclick: () => { ui.ask?.(null); stopMeaning(action.key); }, text: "Stop" }),
+      el("button", { type: "button", class: "wc-stop-no", onclick: () => ui.ask?.(null), text: "Cancel" })) : null,
+    msg(st, "ok"));
+}
+
 function positionPopup() {
   if (!popup) return;
   const r = popup.anchor.getBoundingClientRect();
@@ -430,16 +553,18 @@ const extLink = (cls, href, text, title) => el("a", { class: cls, href, target: 
 const POS_NAMES = { "n.": "noun", "pron.": "pronoun", "v.": "verb", "adj.": "adjective", "adv.": "adverb", "aux. v.": "auxiliary verb", "aux. adj.": "auxiliary adjective",
   "det.": "determiner", "num.": "numeral", "interj.": "interjection", "conj.": "conjunction", "part.": "particle", "suf.": "suffix", "pref.": "prefix" };
 
-function meaningsView(info) {
+function meaningsView(info, lemma) {
   const ms = info.meanings ?? [];
-  if (!ms.length) return el("div", { class: "wc-en", text: info.en || "No meaning found" });
+  if (!ms.length) return el("div", { class: "wc-en", text: info.en || (info.remote ? "No meaning found" : "No meaning found (offline)") });
+  const ui = { confirm: popup?.confirm, chips: popup?.chips, ask: (k) => { if (popup) { popup.confirm = k; renderPopup(); } }, toggleChips: (k) => { if (popup) { popup.chips = popup.chips === k ? null : k; renderPopup(); } } };
   return el("ol", { class: "wc-meanings" }, ms.map((m) => el("li", { class: "wc-meaning" },
     el("div", { class: "wc-mtop" },
       el("span", { class: "wc-mg", text: m.g }),
       m.p ? el("span", { class: "wc-mp", text: m.p, title: POS_NAMES[m.p] ?? m.p }) : null),
     (m.d ?? []).length || m.h ? el("div", { class: "wc-mbody" },
       (m.d ?? []).length ? el("ul", { class: "wc-mdefs" }, m.d.map((d) => el("li", { text: d }))) : null,
-      m.h ? hanjaOfMeaning(m.h, info.hanja ?? []) : null) : null)));
+      m.h ? hanjaOfMeaning(m.h, info.hanja ?? []) : null) : null,
+    meaningActions(lemma, m.g, m.p ?? "", (m.d ?? [])[0] ?? "", meaningAction(m, lemma, info.remote), ui))));
 }
 
 /** The hanja of one meaning: its spelling and a row per character; a spelling with no character details (a loanword's
@@ -461,8 +586,8 @@ function hanjaView(h) {
 
 function renderPopup() {
   if (!popup || !R.card) return;
-  const info = R.card.prompt.words?.[popup.lemma];
-  if (!info) return closePopup();
+  const { d: info, local } = popupInfo(popup.lemma);
+  if (!local && !popup.fromAnswer) return closePopup();
   const online = navigator.onLine !== false;
   const btn = (status, label) => el("button", {
     type: "button", "data-status": status, "aria-pressed": String(info.state === status),
@@ -477,17 +602,21 @@ function renderPopup() {
       info.base && info.en ? el("div", { class: "muted wc-sense", text: `separate meaning: ${info.en}` }) : null),
     extLink("wc-dict", dictLink(popup.lemma), "Dictionary ↗", `Open ${baseOf(popup.lemma)} in the dictionary`));
   const body = el("div", { class: "wc-body" }, ...[
-    meaningsView(info),
+    meaningsView(info, popup.lemma),
     ...((info.meanings ?? []).length ? [] : (info.hanja ?? []).map(hanjaView)), // with a meaning list the hanja are inside the meanings
   ].filter(Boolean));
   const foot = el("div", { class: "wc-foot" }, ...[
     // The pressed Known / Learning / Unknown button already says the state; only probably known and ignored have none.
     info.state === "probable" || info.state === "ignored" ? el("div", { class: `wc-state w-${info.state}`, text: STATE_LABEL[info.state] ?? info.state }) : null,
     el("div", { class: "wc-buttons" }, btn("known", "Known"), btn("learning", "Learning"), btn("unknown", "Unknown")),
-    R.card.prompt.sentenceId ? el("button", { type: "button", class: "wc-ask", disabled: online ? null : true, onclick: () => openChat(popup.anchor) }, "✦ Ask AI") : null,
+    R.card.prompt.sentenceId && local ? el("button", { type: "button", class: "wc-ask", disabled: online ? null : true, onclick: () => openChat(popup.anchor) }, "✦ Ask AI") : null,
     popup.delay ? el("div", { class: "wc-note wc-delay", text: popup.delay }) : null,
-    // After the word was added as learning: its priority (the vocab API's default, "auto") with one-tap change. Hidden by itself after a while; hidden for an old vocab API.
-    popup.priority && info.state === "learning" ? priorityControl({ lemma: popup.lemma, value: popup.priority.value, source: popup.priority.source,
+    // Just after the word was added as learning: its priority (the vocab API's default, "auto") with all ten chips, for a while. Otherwise a learning word always has its
+    // "Priority N" row (Change opens the chips). Hidden for an old vocab API; a separate meaning has no automatic reset.
+    popup.priority && info.state === "learning" ? priorityControl({ lemma: popup.lemma, value: popup.priority.value, source: popup.priority.source, canReset: !popup.lemma.includes("#"),
+      onSet: (n) => changePriority(popup.lemma, () => api.setPriority(popup.lemma, n)), onAuto: () => changePriority(popup.lemma, () => api.resetPriority(popup.lemma)) })
+    : info.state === "learning" && Number.isInteger(info.priority) ? priorityControl({ lemma: popup.lemma, value: info.priority, source: info.priority_source, canReset: !popup.lemma.includes("#"),
+      collapsible: true, open: !!popup.prioOpen, onToggle: () => { popup.prioOpen = !popup.prioOpen; renderPopup(); },
       onSet: (n) => changePriority(popup.lemma, () => api.setPriority(popup.lemma, n)), onAuto: () => changePriority(popup.lemma, () => api.resetPriority(popup.lemma)) }) : null,
   ].filter(Boolean));
   const scrolled = popup.node.querySelector(".wc-body")?.scrollTop ?? 0; // a re-render (a state change) must not jump back to the top
@@ -507,9 +636,10 @@ function openPopup(anchor) {
   node.addEventListener("pointerenter", () => clearTimeout(popupCloseTimer));
   node.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") scheduleClose(); });
   document.body.append(node);
-  popup = { lemma, node, anchor, delay };
+  popup = { lemma, node, anchor, delay, fromAnswer: !!anchor.closest("#answer-panel") };
   anchor.dataset.open = "";
   renderPopup();
+  fetchWordInfo(lemma); // (meanings, priority and the Learn buttons come from the info route; the popup is already usable without)
 }
 
 function scheduleClose() {
@@ -519,16 +649,19 @@ function scheduleClose() {
 
 /** The learning-priority control: "Priority 7" (with a small "auto" while the value is the computed default) and ten chips 1..10, one tap each; "Auto" puts
  *  it back to the computed default. Never modal. `onSet(n)` / `onAuto()` return promises; a failure keeps the old value (the caller toasts). */
-function priorityControl({ lemma, value, source, onSet, onAuto }) {
+function priorityControl({ lemma, value, source, onSet, onAuto, canReset = true, collapsible = false, open = true, onToggle = null, chipsOnly = false }) {
   const busy = (b, on) => { b.disabled = on; };
-  const box = el("div", { class: "prio", "data-lemma": lemma, "data-source": source ?? "" },
+  const chips = () => el("span", { class: "prio-chips", role: "group", "aria-label": "Priority 1 to 10" }, Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+    el("button", { type: "button", class: "prio-chip", "data-n": n, "aria-pressed": String(n === value), text: String(n),
+      onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onSet(n); } finally { busy(b, false); } } })));
+  if (chipsOnly) return el("div", { class: "prio prio-only", "data-lemma": lemma, "data-source": source ?? "" }, chips());
+  const shown = !collapsible || open;
+  return el("div", { class: "prio" + (collapsible ? " prio-collapsible" : ""), "data-lemma": lemma, "data-source": source ?? "" },
     el("span", { class: "prio-label" }, `Priority ${value}`, source === "auto" ? el("span", { class: "prio-auto muted", text: " auto" }) : null),
-    el("span", { class: "prio-chips", role: "group", "aria-label": "Priority 1 to 10" }, Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
-      el("button", { type: "button", class: "prio-chip", "data-n": n, "aria-pressed": String(n === value), text: String(n),
-        onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onSet(n); } finally { busy(b, false); } } }))),
-    source === "user" ? el("button", { type: "button", class: "prio-reset", title: "Use the automatic priority again", text: "Auto",
-      onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onAuto(); } finally { busy(b, false); } } }) : null);
-  return box;
+    shown ? chips() : null,
+    source === "user" && canReset && shown ? el("button", { type: "button", class: "prio-reset", title: "Use the automatic priority again", text: "Auto",
+      onclick: async (ev) => { const b = ev.currentTarget; busy(b, true); try { await onAuto(); } finally { busy(b, false); } } }) : null,
+    collapsible ? el("button", { type: "button", class: "prio-change", onclick: onToggle, text: open ? "Done" : "Change" }) : null);
 }
 
 /** A short message for a failed priority change; the old value stays. */
@@ -542,7 +675,10 @@ const PRIORITY_SHOWN_MS = 12_000;
 async function changePriority(lemma, call) {
   try {
     const r = await call();
-    if (popup?.lemma === lemma && popup.priority) { popup.priority = { value: r.priority, source: r.priority_source }; armPriorityHide(); renderPopup(); }
+    patchInfo(lemma, (i) => { i.priority = r.priority; i.priority_source = r.priority_source; });
+    patchVariant(lemma, (v) => { v.priority = r.priority; v.priority_source = r.priority_source; });
+    if (popup?.lemma === lemma && popup.priority) { popup.priority = { value: r.priority, source: r.priority_source }; armPriorityHide(); }
+    redrawMeanings();
   } catch (e) { priorityFail(e); }
 }
 function armPriorityHide() {
@@ -555,7 +691,10 @@ function armPriorityHide() {
 function changeWord(lemma, status) {
   off.queueWordState(lemma, status);
   for (const n of wordSpans(lemma)) n.className = `w w-${status}`;
-  if (popup?.lemma === lemma) { popup.delay = null; popup.priority = null; renderPopup(); }
+  patchInfo(lemma, (i) => { i.state = status; if (status !== "learning") { i.priority = null; i.priority_source = null; } });
+  patchVariant(lemma, (v) => { v.status = status; if (status !== "learning") { v.priority = null; v.priority_source = null; } });
+  if (popup?.lemma === lemma) { popup.delay = null; popup.priority = null; }
+  redrawMeanings();
   syncNow();
 }
 
@@ -566,6 +705,8 @@ off.hooks.onWordState = (r) => {
     off.setWordState(r.lemma, r.state);
     if (R.card) for (const p of [R.card.prompt, ...(R.card.prompt.alts ?? [])]) if (p.words?.[r.lemma]) p.words[r.lemma].state = r.state;
     for (const n of wordSpans(r.lemma)) n.className = `w w-${r.state}`;
+    patchInfo(r.lemma, (i) => { i.state = r.state; if (r.state === "learning" && Number.isInteger(r.priority)) { i.priority = r.priority; i.priority_source = r.priority_source; } else if (r.state !== "learning") { i.priority = null; i.priority_source = null; } });
+    if (r.state === "learning" && Number.isInteger(r.priority)) patchVariant(r.lemma, (v) => { v.priority = r.priority; v.priority_source = r.priority_source; });
   }
   if (popup?.lemma === r.lemma) {
     // Only a learning answer that carries a priority shows the control (null = old vocab API, writes off, or not learning).
@@ -577,7 +718,7 @@ off.hooks.onWordState = (r) => {
 };
 
 // Mouse: hover opens, leaving closes (unless the pointer moved onto the card). Touch: tap toggles, a tap elsewhere closes.
-const answerWord = (t) => (t instanceof Element ? t.closest("#ans-ko .w") : null);
+const answerWord = (t) => (t instanceof Element ? t.closest("#ans-ko .w, #answer-panel .w") : null);
 document.addEventListener("pointerover", (e) => {
   const w = answerWord(e.target);
   if (w && e.pointerType === "mouse") { clearTimeout(popupCloseTimer); openPopup(w); }
@@ -1144,7 +1285,7 @@ function deleteLines(info) {
 }
 
 /** Filter and search state of the Words page: kept while the page redraws (the poll, the cached copy, an action). */
-const WORDS_UI = { segment: null, q: "", band: null, sort: null, open: new Set(), last: null };
+const WORDS_UI = { segment: null, q: "", band: null, sort: null, open: new Set(), last: null, confirm: null, chips: null, redraw: null, refreshSenses: null };
 const CARD_SHORT = ["", "Lrn", "Rev", "Rel"];
 
 /** The short text at the end of a row: the nearest due ("3d", "now"), the queue place or a reason. */
@@ -1234,7 +1375,7 @@ async function renderWords() {
         const open = li.classList.toggle("open");
         li.querySelector(".word-detail").hidden = !open;
         li.querySelector(".word-main").setAttribute("aria-expanded", String(open));
-        if (open) ui.open.add(w.lemma); else ui.open.delete(w.lemma);
+        if (open) { ui.open.add(w.lemma); if (!w.base && !wordInfoCache.has(w.lemma)) fetchWordInfo(w.lemma); } else ui.open.delete(w.lemma);
       } },
         el("span", { class: "word-top" },
           el("i", { class: "word-dot", title: SEGMENTS.find((x) => x.id === e.segment).label }),
@@ -1259,8 +1400,8 @@ async function renderWords() {
           w.gen ? el("span", { class: "word-gen", "data-stage": w.gen.stage, text: genText(w.gen) }) : null,
           issue ? el("span", { class: "word-issue", text: issue }) : null,
           sensesBlock(w, d)),
-        // The same non-blocking control as after adding a word; a separate meaning (variant) has no priority of its own.
-        prios && !w.base && priorityOf(w) !== null ? priorityControl({ lemma: w.lemma, value: priorityOf(w), source: w.priority_source,
+        // The same non-blocking control as after adding a word; a separate meaning (variant) has its own priority but no automatic reset.
+        prios && priorityOf(w) !== null ? priorityControl({ lemma: w.lemma, value: priorityOf(w), source: w.priority_source, canReset: !w.base,
           onSet: (n) => setRowPriority(w, () => api.setPriority(w.lemma, n)), onAuto: () => setRowPriority(w, () => api.resetPriority(w.lemma)) }) : null,
         el("div", { class: "word-actions" },
           canFront ? el("button", { type: "button", class: "word-front", onclick: () => wordAct(w.lemma, "front") }, "Move to front") : null,
@@ -1278,12 +1419,22 @@ async function renderWords() {
   /** Secondary "Senses" block of a word's detail: sentences per sense of a spread word, or the separate meanings (variants) of a base word. */
   const sensesBlock = (w, d) => {
     const variants = w.base ? [] : allRows(d).filter((r) => r.base === w.lemma);
-    if (!w.senses && !variants.length) return null;
+    // The word's meanings by lemma (the info route): with them each meaning can be learned on its own ("Learn this meaning").
+    // Only for an open row (the fetch happens when it opens).
+    if (!w.base && WORDS_UI.open.has(w.lemma) && !wordInfoCache.has(w.lemma)) fetchWordInfo(w.lemma);
+    const info = w.base ? null : wordInfoCache.get(w.lemma) ?? null;
+    // A spread word lists its own senses; any other word with several meanings lists the dictionary's.
+    const glosses = w.senses ? w.senses.items.map((i) => i.gloss) : (info?.meanings ?? []).length > 1 ? info.meanings.map((m) => m.g) : [];
+    if (!w.senses && !variants.length && !glosses.length) return null;
+    const rows = new Map(senseRows(glosses, info?.variants ?? [], !!info).map((r) => [r.gloss, r.action]));
+    const ui = { confirm: WORDS_UI.confirm, chips: WORDS_UI.chips, ask: (k) => { WORDS_UI.confirm = k; WORDS_UI.redraw(); }, toggleChips: (k) => { WORDS_UI.chips = WORDS_UI.chips === k ? null : k; WORDS_UI.redraw(); } };
+    const actions = (gloss) => (rows.get(gloss) ? meaningActions(w.lemma, gloss, "", "", rows.get(gloss), ui) : null);
     return el("div", { class: "word-senses" },
       el("span", { class: "muted word-senses-title", text: "Senses" }),
       w.senses ? el("ul", {}, [
-        ...w.senses.items.map((i) => el("li", { class: "word-sense-line", "data-gloss": i.gloss, text: `${i.gloss}: ${i.n} sentence${i.n === 1 ? "" : "s"}, ${i.audio} with audio${shareNote(i.share)}` })),
+        ...w.senses.items.map((i) => el("li", { class: "word-sense-line", "data-gloss": i.gloss }, `${i.gloss}: ${i.n} sentence${i.n === 1 ? "" : "s"}, ${i.audio} with audio${shareNote(i.share)}`, actions(i.gloss))),
         w.senses.unassigned.n ? el("li", { class: "word-sense-line", "data-gloss": "", text: `unassigned (older sentences): ${w.senses.unassigned.n}, ${w.senses.unassigned.audio} with audio` }) : null]) : null,
+      !w.senses && glosses.length ? el("ul", {}, glosses.map((g) => el("li", { class: "word-sense-line word-meaning-line", "data-gloss": g }, g, actions(g)))) : null,
       variants.length ? el("ul", {}, variants.map((v) => el("li", { class: "word-sense-line word-sense-variant", "data-gloss": v.sense_gloss ?? v.english },
         el("a", { href: "#words", onclick: (ev) => { ev.preventDefault(); jumpTo(v.lemma); } }, `separate: ${v.sense_gloss ?? v.english}`),
         ` · ${v.cards.map((c) => `${c.kind === "spelling" ? "S" : "L"} ${CARD_STATES[c.state]}`).join(", ") || "no cards"} · ${v.sentences.servable} sent.`))) : null);
@@ -1300,6 +1451,16 @@ async function renderWords() {
   /** Words page, drawn from a GET /words answer. The donut, chips and search only redraw the list part (filter state is in WORDS_UI). */
   const draw = (d, note) => {
     WORDS_UI.last = { d, note };
+    WORDS_UI.redraw = () => { if (WORDS_UI.last && box.isConnected) draw(WORDS_UI.last.d, WORDS_UI.last.note); };
+    // The info route answered for a word of the list: redraw just its Senses block in place (Learn this meaning buttons).
+    WORDS_UI.refreshSenses = (lemma) => {
+      const w = WORDS_UI.last && allRows(WORDS_UI.last.d).find((r) => r.lemma === lemma);
+      const li = w && [...box.querySelectorAll(".word-row")].find((r) => r.dataset.lemma === lemma);
+      if (!li) return;
+      const fresh = sensesBlock(w, WORDS_UI.last.d);
+      const old = li.querySelector(".word-senses");
+      if (old && fresh) old.replaceWith(fresh); else if (old) old.remove(); else if (fresh) li.querySelector(".word-info")?.append(fresh);
+    };
     const ui = WORDS_UI;
     const c = d?.counts;
     if (!d) return;

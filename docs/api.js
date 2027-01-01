@@ -88,6 +88,10 @@ export const getOverview = () => request("/overview");
 export const getWords = () => request("/words");
 /** "Run now": asks the Worker to start the sentence/audio generation run. 409 already running, 503 not set up. */
 export const runSync = () => request("/sync/run", { method: "POST" });
+/** What the word popup shows for a word by lemma (GET /words/:lemma/info): {found, source, en, hanja, meanings:[{g,p?,d?,h?,variant?}], state, priority, priority_source, variants}. */
+export const getWordInfo = (lemma) => request(`/words/${q(lemma)}/info`);
+/** "Learn this meaning" (POST /words/:base/variants): makes the variant in the vocab API. Resolves {lemma, sense, status, applied, priority, priority_source, variant}. */
+export const learnMeaning = (base, gloss, pos, detail) => request(`/words/${q(base)}/variants`, { method: "POST", body: { gloss, ...(pos ? { pos } : {}), ...(detail ? { detail } : {}) } });
 /** Moves a word to the front of the new-card queue. Resolves {lemma, priority}. */
 export const wordFront = (lemma) => request(`/words/${q(lemma)}/front`, { method: "POST" });
 export const createDevice = (label) => request("/devices", { method: "POST", body: { label } });
