@@ -8,6 +8,9 @@ import { createServer } from "node:http";
 import { createServer as netServer } from "node:net";
 import { generateKeyPairSync, createSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import { entryShardName } from "../src/wordinfo.js";
+import { customSense } from "../src/words.js";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,8 +80,12 @@ v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.
   v.noVariants = false; // plays an old API that answers 404 to /variants
   v.setVariant = (lemma, sense, gloss, status = "learning", extra = {}) => {
     v.ver++;
-    v.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now() });
+    v.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now(),
+      ...(extra.priority ? { priority: extra.priority, priority_source: "user" } : {}) });
   };
+  // A variant's priority as the API lists it: a learning variant carries one (its own, else the base word's default, source auto).
+  v.variantView = (r) => { const { priority, priority_source, ...rest } = r;
+    return { ...rest, ...(!v.noPriority && r.status === "learning" ? { priority: priority ?? v.defaultFor(r.lemma), priority_source: priority_source ?? "auto" } : {}) }; };
   v.puts = () => v.calls.filter((c) => c.method === "PUT");
   v.deletes = () => v.calls.filter((c) => c.method === "DELETE");
   v.server = createServer((req, res) => {
@@ -97,7 +104,7 @@ v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.
       const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
       if (vr) { // the variants routes of the vocab API (new in word-senses); `noVariants` plays an old API that answers 404
         if (v.noVariants) { res.statusCode = 404; return res.end("{}"); }
-        if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...v.variants.values()], now: Date.now() }));
+        if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...v.variants.values()].map(v.variantView), now: Date.now() }));
         const key = vr[1] && `${decodeURIComponent(vr[1])}#${decodeURIComponent(vr[2])}`;
         if (key && req.method === "PUT") {
           if (v.failPut) { res.statusCode = 500; return res.end("{}"); }
@@ -105,8 +112,10 @@ v.view = (r) => (r.probable ? { status: "known", via: "reviews" } : { status: r.
           if (!cur && !b.gloss) { res.statusCode = 400; return res.end("{}"); }
           v.ver++;
           v.variants.set(key, { ...(cur ?? { lemma: decodeURIComponent(vr[1]), sense: decodeURIComponent(vr[2]), detail: null, pos: null, custom: 0, status: "learning" }),
-            ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), source: b.source ?? "test", updated_at: Date.now() });
-          return res.end(JSON.stringify({ applied: true, variant: v.variants.get(key), now: Date.now() }));
+            ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), ...(b.custom !== undefined ? { custom: b.custom } : {}),
+            ...(b.detail ? { detail: b.detail } : {}), ...(b.pos ? { pos: b.pos } : {}),
+            ...(Number.isInteger(b.priority) ? { priority: b.priority, priority_source: "user" } : {}), source: b.source ?? "test", updated_at: Date.now() });
+          return res.end(JSON.stringify({ applied: true, variant: v.variantView(v.variants.get(key)), now: Date.now() }));
         }
         if (key && req.method === "DELETE") {
           if (!v.variants.delete(key)) { res.statusCode = 404; return res.end("{}"); }
@@ -202,6 +211,27 @@ gh.server = createServer((req, res) => {
 gh.port = await freePort();
 gh.server.listen(gh.port, "127.0.0.1");
 
+// ---------- fake korean-dict data (GET /words/:lemma/info falls back to its shards) ----------
+// One gzip shard holds 사가 (two 국어 homonyms) and one holds the plain-JSON word 주머니; everything else is 404.
+const dict = { calls: [] };
+const DICT_ENTRIES = {
+  사가: { kr: [{ id: 1, w: "사가", hom: 1, pos: "명사", origin: "史家", senses: [{ def: "역사를 쓰는 사람.", en: [["historian", "A person who writes history."]] }] },
+    { id: 2, w: "사가", hom: 2, pos: "명사", origin: "私家", senses: [{ def: "개인의 집.", en: [["private house", "A house owned by a person."]] }, { def: "없음" }] }] },
+  주머니: { kr: [{ id: 3, w: "주머니", hom: 1, pos: "명사", senses: [{ def: "물건을 넣는 것.", en: [["pocket", "A small bag sewn into clothes."]] }] }] },
+};
+dict.shards = new Map();
+for (const [w, e] of Object.entries(DICT_ENTRIES)) { const n = entryShardName(w); dict.shards.set(n, { ...(dict.shards.get(n) ?? {}), [w]: e }); }
+dict.server = createServer((req, res) => {
+  dict.calls.push(req.url);
+  const m = req.url.match(/^\/e\/([0-9a-f]{3})\.json\.gz$/);
+  const data = m && dict.shards.get(m[1]);
+  if (!data) { res.statusCode = 404; return res.end("no"); }
+  const json = Buffer.from(JSON.stringify(data));
+  res.end(m[1] === entryShardName("주머니") ? json : gzipSync(json)); // (the Worker takes gzip and plain JSON)
+});
+dict.port = await freePort();
+dict.server.listen(dict.port, "127.0.0.1");
+
 // ---------- Worker instances ----------
 const state = mkdtempSync(join(tmpdir(), "korean-srs-"));
 const STATE_ROOT = state; // (main() has a helper of its own called state)
@@ -267,6 +297,7 @@ function cleanup() {
   jwks.close();
   gem.server.close();
   gh.server.close();
+  dict.server.close();
   rmSync(state, { recursive: true, force: true });
 }
 
@@ -1861,7 +1892,16 @@ async function main() {
     for (const b of bad) badStatuses.push((await prio("우선가", b)).status);
     check("priority: an out-of-range, fractional, text or missing priority is 400 and never reaches the vocab API", badStatuses.every((x) => x === 400) && PR.vocab.calls.length === 0, JSON.stringify(badStatuses));
     check("priority: a bad at is 400", (await prio("우선가", { priority: 5, at: "x" })).status === 400);
-    check("priority: a variant key has no priority of its own (400)", (await prio("우선가#뜻", { priority: 5 })).status === 400);
+    // A meaning (variant) keeps a priority of its own in the vocab API: PUT goes to /variants/<base>/<sense>; there is no reset route.
+    PR.vocab.setVariant("우선가", "뜻", "meaning", "learning"); PR.vocab.calls.length = 0;
+    await PR.call("POST", "/admin/vocab-refresh");
+    r = await prio("우선가#뜻", { priority: 8 });
+    const pv = PR.vocab.calls.find((c) => c.method === "PUT" && c.path === `/variants/${e("우선가")}/${e("뜻")}`);
+    check("priority: a variant's PUT goes to PUT /variants/<base>/<sense> {priority, source} and answers user priority",
+      r.status === 200 && pv?.body.priority === 8 && pv.body.source === "korean-srs" && r.data.priority === 8 && r.data.priority_source === "user" && !PR.vocab.calls.some((c) => c.path.endsWith("/priority")), JSON.stringify([r.data, pv]));
+    check("priority: a variant has no automatic reset (400, nothing sent)", (await PR.call("DELETE", `/words/${e("우선가#뜻")}/priority`)).status === 400);
+    PR.vocab.variants.get("우선가#뜻").priority = 3; PR.vocab.variants.get("우선가#뜻").priority_source = "user";
+    await PR.call("POST", "/admin/vocab-refresh");
     const dev = (await PR.call("POST", "/devices", { body: { label: "pr" } })).data;
     check("priority: a device token may set and reset it; no token is 401",
       (await prio("우선가", { priority: 6 }, { token: dev.token })).status === 200 && (await PR.call("DELETE", `/words/${e("우선가")}/priority`, { token: dev.token })).status === 200
@@ -1900,6 +1940,106 @@ async function main() {
       (await prow("우선다"))?.learn_priority === null && (await prow("우선나"))?.learn_priority === null
       && (await spellingOrder()).join() === "우선가,우선나,우선다,우선라,옛말", JSON.stringify(await spellingOrder()));
     PR.vocab.noPriority = false;
+  }
+
+  // ---------- word popup data by lemma (GET /words/:lemma/info) and "learn this meaning" (POST /words/:base/variants) ----------
+  {
+    const WI = await startInstance("WI", "on", [`DICT_URL:http://127.0.0.1:${dict.port}/`, `GITHUB_API:http://127.0.0.1:${gh.port}`, "GITHUB_DISPATCH_TOKEN:fake-dispatch-token"]);
+    const e = encodeURIComponent;
+    const info = (lemma, o = {}) => WI.call("GET", `/words/${e(lemma)}/info`, o);
+    const learnM = (base, body, o = {}) => WI.call("POST", `/words/${e(base)}/variants`, { body, ...o });
+    const dev = (await WI.call("POST", "/devices", { body: { label: "wi" } })).data;
+    WI.vocab.set("나", "known"); WI.vocab.set("먹다", "known");
+    WI.vocab.set("인포", "learning"); Object.assign(WI.vocab.rows.get("인포"), { priority: 7, priority_source: "user" });
+    WI.vocab.set("사가", "known");
+    WI.vocab.setVariant("인포", "kr1.1", "pocket", "learning");
+    await WI.call("POST", "/admin/words", { body: { words: [{ lemma: "인포", english: "info; news", deck: "t" }] } });
+    const iw = { segs: [[0, 2, "인포"], [3, 5, "먹다"]], glosses: { 인포: { en: "info", hanja: [{ sp: "情報", ch: [["情", "정", "feeling"]] }],
+      meanings: [{ g: "info", p: "n.", d: ["Facts."], h: "情報" }, { g: "pocket; money", p: "n." }, { g: "news" }] }, 먹다: { en: "to eat" } } };
+    await WI.call("POST", "/admin/sentences", { body: { sentences: [{ id: "wi1", lemma: "인포", ko: "인포 먹다", en: "x", lemmas: ["인포", "먹다"], voice: "Leda", words: iw }] } });
+    await WI.call("POST", "/admin/vocab-refresh");
+    let r = await info("인포");
+    check("info: a word with sentence data answers its glosses, hanja, meanings, state and priority (source sentence)", r.status === 200 && r.data.found && r.data.source === "sentence"
+      && r.data.en === "info" && r.data.hanja[0].sp === "情報" && r.data.meanings.length === 3 && r.data.state === "learning" && r.data.priority === 7 && r.data.priority_source === "user" && r.data.base === null, JSON.stringify(r.data));
+    check("info: a meaning that matches a variant's gloss carries the variant (a ;-part of the meaning counts)", r.data.meanings[1].variant?.key === "인포#kr1.1" && r.data.meanings[1].variant.status === "learning"
+      && r.data.meanings[1].variant.priority === 5 && !r.data.meanings[0].variant && !r.data.meanings[2].variant && r.data.variants.length === 1 && r.data.variants[0].key === "인포#kr1.1", JSON.stringify(r.data.meanings));
+    r = await info("사가");
+    check("info: a lemma with no sentence reads the korean-dict shard (gzip): gloss, pos, definition and origin of each sense", r.data.source === "dictionary" && r.data.found && r.data.state === "known"
+      && r.data.meanings.length === 2 && r.data.meanings[0].g === "historian" && r.data.meanings[0].p === "명사" && r.data.meanings[0].d[0].startsWith("A person") && r.data.meanings[0].h === "史家"
+      && r.data.meanings[1].g === "private house" && r.data.en === "historian; private house" && r.data.priority === null, JSON.stringify(r.data));
+    r = await info("주머니");
+    check("info: a plain-JSON shard works too", r.data.source === "dictionary" && r.data.meanings[0].g === "pocket" && r.data.state === "unknown" && r.data.found, JSON.stringify(r.data));
+    const before = dict.calls.length;
+    await info("주머니"); await info("사가");
+    check("info: a shard is fetched once per isolate", dict.calls.length === before, JSON.stringify(dict.calls.slice(before)));
+    r = await info("없는말이다");
+    check("info: text that is nowhere is found:false, 200", r.status === 200 && r.data.found === false && r.data.meanings.length === 0 && r.data.state === "unknown" && r.data.priority === null && r.data.source === null, JSON.stringify(r.data));
+    r = await info("인포#kr1.1");
+    check("info: a variant key gives base, its own state and priority and its one meaning", r.data.base === "인포" && r.data.state === "learning" && r.data.priority === 5 && r.data.meanings.length === 1 && r.data.meanings[0].g === "pocket"
+      && r.data.meanings[0].variant.key === "인포#kr1.1", JSON.stringify(r.data));
+    check("info: a device token may read it; no token is 401; a long lemma is 400", (await info("인포", { token: dev.token })).status === 200 && (await info("인포", { token: null })).status === 401 && (await info("가".repeat(61))).status === 400);
+
+    // --- learn this meaning ---
+    WI.vocab.calls.length = 0; const gh0 = gh.calls.length;
+    r = await learnM("인포", { gloss: "news" }, { token: dev.token });
+    const put = WI.vocab.puts().find((c) => c.path === `/variants/${e("인포")}/${e(customSense("news"))}`);
+    check("learn meaning: one PUT /variants/<base>/<c-sense> {status learning, gloss, custom 1, source korean-srs, at}, no priority when none was chosen",
+      r.status === 200 && r.data.applied === true && r.data.lemma === `인포#${customSense("news")}` && put?.body.status === "learning" && put.body.gloss === "news" && put.body.custom === 1
+      && put.body.source === "korean-srs" && !("at" in put.body) && !("priority" in put.body) && WI.vocab.puts().length === 1, JSON.stringify([r.data, put]));
+    check("learn meaning: the answer has the API's default priority (auto) and the variant", r.data.priority === 5 && r.data.priority_source === "auto" && r.data.variant.gloss === "news" && r.data.variant.custom === true && r.data.status === "learning", JSON.stringify(r.data));
+    check("learn meaning: a new learning variant starts the sentence workflow (one dispatch)", gh.calls.length === gh0 + 1 && gh.calls.at(-1).body.event_type === "new-learning-words", String(gh.calls.length - gh0));
+    r = await info("인포");
+    check("info: the new variant shows on its meaning (learning, priority) and in the list", r.data.meanings[2].variant?.key === `인포#${customSense("news")}` && r.data.meanings[2].variant.status === "learning" && r.data.meanings[2].variant.priority === 5 && r.data.variants.length === 2, JSON.stringify(r.data.meanings));
+    WI.vocab.calls.length = 0;
+    r = await learnM("인포", { gloss: "News" });
+    check("learn meaning: the same gloss again (any case) is the same variant, not a second one", r.status === 200 && r.data.lemma === `인포#${customSense("news")}` && WI.vocab.variants.size === 2 && !WI.vocab.puts()[0].body.gloss, JSON.stringify([r.data, WI.vocab.puts()]));
+    WI.vocab.calls.length = 0;
+    r = await learnM("인포", { gloss: "pocket; money", priority: 9 });
+    const put2 = WI.vocab.puts()[0];
+    check("learn meaning: a gloss matching a korean-dict variant (kr1.1 'pocket' vs the meaning 'pocket; money') reuses it and keeps its gloss; a chosen priority is sent (source user)",
+      r.status === 200 && r.data.lemma === "인포#kr1.1" && put2.path === `/variants/${e("인포")}/kr1.1` && !put2.body.gloss && put2.body.priority === 9 && r.data.priority === 9 && r.data.priority_source === "user", JSON.stringify([r.data, put2]));
+    // stop studying = the existing state route with unknown; the meaning is then "not studied" and Learn brings it back
+    r = await WI.call("POST", `/words/${e(`인포#${customSense("news")}`)}/state`, { token: dev.token, body: { status: "unknown" } });
+    check("stop studying: POST /words/<variant>/state unknown makes the variant unknown in the cache (PUT /variants status unknown), the words row and review data are untouched",
+      r.status === 200 && r.data.status === "unknown" && WI.vocab.variants.get(`인포#${customSense("news")}`).status === "unknown" && !WI.vocab.calls.some((c) => c.method === "DELETE"), JSON.stringify(r.data));
+    r = await info("인포");
+    check("info: a stopped meaning reports variant.status unknown with no priority (clients show Learn again)", r.data.meanings[2].variant?.status === "unknown" && r.data.meanings[2].variant.priority === null, JSON.stringify(r.data.meanings[2]));
+    WI.vocab.calls.length = 0;
+    r = await learnM("인포", { gloss: "news" });
+    check("learn meaning: learning it again re-activates the same variant", r.status === 200 && r.data.lemma === `인포#${customSense("news")}` && WI.vocab.variants.size === 2 && (await info("인포")).data.meanings[2].variant.status === "learning", JSON.stringify(r.data));
+    // the variant's own priority edits reach the cache
+    r = await WI.call("PUT", `/words/${e(`인포#${customSense("news")}`)}/priority`, { token: dev.token, body: { priority: 2 } });
+    check("learn meaning: the variant's priority can be edited, and info shows it", r.status === 200 && (await info(`인포#${customSense("news")}`)).data.priority === 2 && (await info("인포")).data.meanings[2].variant.priority === 2, JSON.stringify(r.data));
+    // an incremental refresh brings a priority change made elsewhere to the variant
+    Object.assign(WI.vocab.variants.get("인포#kr1.1"), { priority: 1, priority_source: "user" }); WI.vocab.ver++;
+    await WI.call("POST", "/admin/vocab-refresh");
+    check("variants: the refresh takes the vocab API's variant priority into the cache", (await info("인포#kr1.1")).data.priority === 1 && (await info("인포#kr1.1")).data.priority_source === "user");
+    // validation
+    WI.vocab.calls.length = 0;
+    const badBodies = [{}, { gloss: "" }, { gloss: "  " }, { gloss: "x".repeat(121) }, { gloss: 5 }, { gloss: "ok", detail: "d".repeat(301) }, { gloss: "ok", pos: "p".repeat(21) }, { gloss: "ok", priority: 11 }, { gloss: "ok", priority: 2.5 }, { gloss: "ok", at: "x" }];
+    const st = []; for (const b of badBodies) st.push((await learnM("인포", b)).status);
+    check("learn meaning: bad bodies are 400 and nothing reaches the vocab API", st.every((x) => x === 400) && WI.vocab.calls.length === 0, JSON.stringify(st));
+    check("learn meaning: a base with # or over 60 characters is 400; no token is 401", (await learnM("a#b", { gloss: "x" })).status === 400 && (await learnM("가".repeat(61), { gloss: "x" })).status === 400 && (await learnM("인포", { gloss: "x" }, { token: null })).status === 401);
+    // the vocab API fails: 502, nothing changes
+    WI.vocab.failPut = true;
+    const nVar = WI.vocab.variants.size;
+    r = await learnM("인포", { gloss: "brand new meaning" });
+    WI.vocab.failPut = false;
+    check("learn meaning: when the vocab API fails the answer is 502 and no variant appears anywhere", r.status === 502 && WI.vocab.variants.size === nVar
+      && !(await info("인포")).data.variants.some((v) => v.gloss === "brand new meaning"), JSON.stringify(r.data));
+    // tombstone: a deleted word is not brought back by an old change
+    await WI.call("POST", `/admin/words`, { body: { words: [{ lemma: "지운말", english: "gone", deck: "t" }] } });
+    WI.vocab.set("지운말", "learning"); await WI.call("POST", "/admin/vocab-refresh");
+    await WI.call("DELETE", `/words/${e("지운말")}`);
+    const tomb = Date.now();
+    check("learn meaning: a deleted word (tombstone) answers 404 to an old or missing at", (await learnM("지운말", { gloss: "gone" })).status === 404 && (await learnM("지운말", { gloss: "gone", at: tomb - 5000 })).status === 404);
+    r = await learnM("지운말", { gloss: "gone", at: Date.now() + 1 });
+    check("learn meaning: a newer at brings it back and clears the tombstone", r.status === 200 && r.data.applied && (await learnM("지운말", { gloss: "gone" })).status === 200, JSON.stringify(r.data));
+    // VOCAB_WRITE off (instance B): dry run
+    B.vocab.calls.length = 0;
+    r = await B.call("POST", `/words/${e("드라이")}/variants`, { body: { gloss: "dry meaning" } });
+    check("learn meaning: with VOCAB_WRITE off it is a dry run, nothing is sent and nothing changes", r.status === 200 && r.data.applied === false && r.data.dry === true && B.vocab.calls.length === 0 && B.vocab.variants.size === 0, JSON.stringify(r.data));
+    check("info: every vocab call of the WI instance went to the fake", WI.vocab.calls.every((c) => c.auth === `Bearer ${VOCAB_TOKEN}`));
   }
   {
     // VOCAB_WRITE off (instance B): a priority edit is a dry run, nothing is sent

@@ -187,6 +187,28 @@ the new status is `learning`, the Worker also calls the vocab API's delay (push 
 ```
 `delay` is `null` when nothing was pushed back (a failed delay after a successful write also gives `null`). With `VOCAB_WRITE` off: `{ "lemma", "status", "applied": false, "dry": true, "state": <current>, "delay": null }` and nothing changes.
 
+### `GET /words/:lemma/info` (device)
+What the word popup shows for a word looked up by lemma (`:lemma` URL-encoded, at most 60 characters; a variant key `사과#c1a2b` works). Always 200:
+```json
+{ "lemma": "사가", "base": null, "found": true, "source": "sentence" | "dictionary" | null, "en": "historian; private house", "hanja": [],
+  "meanings": [{ "g": "historian", "p": "명사", "d": ["A person who writes history."], "h": "史家",
+                 "variant": { "key": "사가#c1a2b", "sense": "c1a2b", "status": "learning", "priority": 5, "priority_source": "auto" } }],
+  "state": "known", "priority": null, "priority_source": null,
+  "variants": [{ "key": "사가#c1a2b", "sense": "c1a2b", "gloss": "historian", "status": "learning", "priority": 5, "priority_source": "auto", "custom": true }] }
+```
+Data order: the glosses (`words.glosses[lemma]`) of the newest active sentence made for that lemma (`source: "sentence"`); else the korean-dict data shard (`DICT_URL`, public static data; each 국어 homonym sense with an English gloss becomes a meaning: `g` first English word, `p` part of speech, `d` English definition, `h` origin; `source: "dictionary"`; a shard that cannot be fetched counts as no entry, never a 5xx). `found` is false when there are no meanings, no English and no vocab row (clients then show plain text). `state` and `priority` come from one `vocab_cache` row (priority only for a learning word). A meaning carries `variant` when a variant of the base has the same gloss (case-insensitive, or one is a `;`-part of the other); a variant with status `unknown` means "stopped, not studied". For a variant key the answer has `base`, and `meanings` is that one meaning. `variants` lists every variant of the base. Only indexed single-row reads on D1 (never the whole vocab table).
+
+### `POST /words/:base/variants` (device)
+"I want to learn this meaning". Body `{ "gloss": "news" (1-120), "detail"?: (<= 300), "pos"?: (<= 20), "priority"?: 1..10, "at"?: <ms> }` (400 otherwise, or a `base` with `#` / over 60 characters). The sense id is korean-dict's id of a meaning of your own, `c<fnv1a(gloss NFC trimmed) base 36>` (made only here), so korean-dict lists and can remove it. A variant of the base with a matching gloss (also `kr<id>.<n>` ones made in korean-dict) is reused, not duplicated. Calls the vocab API like korean-dict's addVariant: `PUT /variants/<base>/<sense>?lang=ko {status:"learning", gloss, custom:1, source:"korean-srs", detail?, pos?, priority?, at?}` (a reused variant gets no gloss). Synchronous: the vocab API failing is 502 with nothing changed; a deleted word/meaning (tombstone) is 404 unless `at` is newer (then the tombstone is cleared); `VOCAB_WRITE` off is `{applied:false, dry:true}`. On success `variant_cache` and `vocab_cache` follow the answer and the workflow is dispatched like for a new learning word; cards and sentences come from the normal sync.
+```json
+{ "lemma": "사가#c1a2b", "sense": "c1a2b", "status": "learning", "applied": true, "priority": 5, "priority_source": "auto",
+  "variant": { "key": "사가#c1a2b", "sense": "c1a2b", "gloss": "news", "status": "learning", "priority": 5, "priority_source": "auto", "custom": true } }
+```
+Stopping a meaning is `POST /words/<variant key>/state {"status":"unknown"}` (the variant stays in the vocab API with status unknown; cards, sentences and reviews are kept; learning it again re-activates it).
+
+### Variant priority
+A variant keeps a priority of its own in the vocab API (`GET /variants` rows carry `priority`, `priority_source`); the Worker caches it in `vocab_cache` and the new-card queue sorts by it. `PUT /words/<variant key>/priority {priority}` is sent as `PUT /variants/<base>/<sense>?lang=ko {priority, source, at?}`; `DELETE /words/<variant key>/priority` is 400 (`a meaning has no automatic reset`).
+
 ### `POST /sentences/:id/bad` (device)
 Removes a sentence from serving. Response `{ "id": "sa1", "status": "bad" }`; 404 if unknown.
 

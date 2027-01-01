@@ -1,7 +1,7 @@
 // Link to Alex's vocab API: a local copy of the effective known/learning/ignored status (vocab_cache),
 // and the status writes (through status_outbox). Writes are real only when VOCAB_WRITE is 'on'.
 
-import { baseOf, isVariantKey, senseIdOf } from "./words.js";
+import { baseOf, customSense, glossMatches, isVariantKey, senseIdOf } from "./words.js";
 import { purgeLocal } from "./delete.js";
 import { newestSeqs, rowsByKey, syncedCopy } from "./cache.js";
 
@@ -92,7 +92,8 @@ async function refreshVariants(env) {
     const list = (await res.json()).variants;
     if (!Array.isArray(list)) return { skipped: "bad answer" };
     const rows = list.map((v) => ({ key: `${v.lemma}#${v.sense}`, base: v.lemma, sense: v.sense, gloss: v.gloss, detail: v.detail ?? null,
-      pos: v.pos ?? null, custom: v.custom ? 1 : 0, status: v.status, updated_at: v.updated_at ?? null }));
+      pos: v.pos ?? null, custom: v.custom ? 1 : 0, status: v.status, updated_at: v.updated_at ?? null,
+      priority: v.priority, priority_source: v.priority_source }));
     const keys = rows.map((r) => r.key);
     const live = rows.filter((r) => r.status !== "unknown");
     const stmts = [];
@@ -112,7 +113,9 @@ async function refreshVariants(env) {
     // vocab_cache: a variant with status unknown is not cached (like an unknown word).
     stmts.push(db.prepare("DELETE FROM vocab_cache WHERE via = 'variant' AND lemma NOT IN (SELECT value FROM json_each(?1))")
       .bind(JSON.stringify(live.map((r) => r.key))));
-    stmts.push(...upsertRows(db, live.map((r) => ({ lemma: r.key, status: r.status, via: "variant" }))));
+    // (a variant keeps a priority of its own in the vocab API: the new-card queue sorts by it, like a word's)
+    stmts.push(...upsertRows(db, live.map((r) => ({ lemma: r.key, status: r.status, via: "variant", priority: r.priority, priority_source: r.priority_source }))));
+    stmts.push(...mirrorPriority(db, live.map((r) => r.key)));
     stmts.push(db.prepare(`UPDATE words SET reason = NULL, state = CASE WHEN EXISTS (SELECT 1 FROM cards c WHERE c.lemma = words.lemma AND c.first_review_at IS NOT NULL)
       THEN 'active' ELSE 'new' END WHERE reason = 'variant removed' AND lemma IN (SELECT value FROM json_each(?1))`).bind(allKeys));
     // Variant words Malmun has that the list no longer shows.
@@ -443,19 +446,24 @@ const PRIORITY_ERRORS = { 400: "priority must be a whole number from 1 to 10" };
  *  priority of its own. With VOCAB_WRITE off nothing is sent (dry). */
 export async function setWordPriority(env, lemma, priority, HttpError, at = null) {
   const db = env.DB;
-  if (isVariantKey(lemma)) throw new HttpError(400, "a variant takes its base word's priority");
+  const variant = isVariantKey(lemma);
+  // A meaning (variant) keeps a priority of its own: PUT /variants/<base>/<sense> {priority}. It has no automatic reset route.
+  if (variant && priority === null) throw new HttpError(400, "a meaning has no automatic reset");
   const cached = await db.prepare("SELECT priority, priority_source FROM vocab_cache WHERE lemma = ?1").bind(lemma).first();
   if (env.VOCAB_WRITE !== "on") return { lemma, priority: cached?.priority ?? null, priority_source: cached?.priority_source ?? null, applied: false, dry: true };
   const fail = (what) => new HttpError(502, `vocab API: ${what} failed`);
   let res;
   try {
-    res = await vocabFetch(env, `${env.VOCAB_API}/words/${encodeURIComponent(lemma)}/priority?lang=ko`, priority === null
+    res = variant
+      ? await vocabFetch(env, writeUrl(env, lemma), { method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ priority, source: SOURCE, ...(at === null ? {} : { at }) }) })
+      : await vocabFetch(env, `${env.VOCAB_API}/words/${encodeURIComponent(lemma)}/priority?lang=ko`, priority === null
       ? { method: "DELETE", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ source: SOURCE, ...(at === null ? {} : { at }) }) }
       : { method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify({ priority, source: SOURCE, ...(at === null ? {} : { at }) }) });
   } catch (err) { console.error(`priority write failed for ${lemma}`, err); throw fail("write"); }
   if (res.status === 400) throw new HttpError(400, PRIORITY_ERRORS[400]);
   if (!res.ok) { console.error(`priority write for ${lemma}: vocab API answered ${res.status}`); throw fail(`write (${res.status})`); }
-  const a = await res.json().catch(() => null);
+  const a0 = await res.json().catch(() => null);
+  const a = variant ? a0?.variant : a0; // (a variant's answer is {applied, variant: {..., priority}})
   const stored = Number.isInteger(a?.priority) ? a.priority : priority; // (a reset needs the API's recomputed default)
   if (!Number.isInteger(stored)) throw fail("write (no priority in the answer)");
   const source = priority === null ? (a?.priority_source === "user" ? "user" : "auto") : "user";
@@ -478,4 +486,47 @@ export async function priorityDefaults(env, HttpError, { lemma = null, lemmas = 
   if (res.status === 404 || res.status === 400) throw new HttpError(res.status, res.status === 404 ? "the vocab API has no priorities" : "bad lemmas");
   if (!res.ok) throw new HttpError(502, `vocab API: priority default failed (${res.status})`);
   return await res.json();
+}
+
+/** "I want to learn this meaning": makes (or brings back) the variant `<base>#<sense>` in the vocab API, the way korean-dict's
+ *  addVariant does: PUT /variants/<base>/<sense>?lang=ko {status learning, gloss, custom 1, source, detail?, pos?, priority?, at}.
+ *  The sense id is korean-dict's id of a meaning of your own (`customSense`), made here only; a meaning whose gloss matches a
+ *  variant the base already has (also one made in korean-dict as kr<id>.<n>) reuses that variant and only sets it to learning.
+ *  `body` is already checked by the route. The vocab API is written synchronously (like the popup's state change): a failure is a
+ *  502 and nothing changes here; with VOCAB_WRITE off nothing is sent or changed (dry). Then the caches follow the answer and
+ *  Malmun picks the variant up like any other (cards and sentences come from the normal sync). */
+export async function learnVariant(env, base, body, HttpError, at = null) {
+  const db = env.DB;
+  const gloss = body.gloss;
+  const existing = (await db.prepare("SELECT key, sense, gloss, status, custom FROM variant_cache WHERE base = ?1").bind(base).all()).results;
+  const hits = existing.filter((v) => glossMatches(gloss, v.gloss));
+  const found = hits.find((v) => v.status === "learning") ?? hits[0];
+  const sense = found?.sense ?? customSense(gloss);
+  const key = `${base}#${sense}`;
+  if (env.VOCAB_WRITE !== "on") return { lemma: key, sense, status: "learning", applied: false, dry: true, priority: null, priority_source: null, variant: null };
+  const fail = (what) => new HttpError(502, `vocab API: ${what} failed`);
+  const put = { status: "learning", source: SOURCE, ...(at === null ? {} : { at }), ...(body.priority ? { priority: body.priority } : {}),
+    ...(found ? {} : { gloss, custom: 1, ...(body.detail ? { detail: body.detail } : {}), ...(body.pos ? { pos: body.pos } : {}) }) };
+  let res;
+  try {
+    res = await vocabFetch(env, writeUrl(env, key), { method: "PUT", headers: { ...authHeaders(env), "Content-Type": "application/json" }, body: JSON.stringify(put) });
+  } catch (err) { console.error(`learn meaning failed for ${key}`, err); throw fail("write"); }
+  if (res.status === 400) throw new HttpError(400, `vocab API refused the meaning (${(await res.text().catch(() => "")).slice(0, 120)})`);
+  if (!res.ok) { console.error(`learn meaning for ${key}: vocab API answered ${res.status}`); throw fail(`write (${res.status})`); }
+  const a = (await res.json().catch(() => null))?.variant ?? {};
+  const pri = Number.isInteger(a.priority) && a.priority >= 1 && a.priority <= 10 ? a.priority : body.priority ?? null;
+  const source = pri === null ? null : a.priority_source === "user" || body.priority ? "user" : "auto";
+  const now = Date.now();
+  const row = { gloss: a.gloss ?? found?.gloss ?? gloss, detail: a.detail ?? body.detail ?? null, pos: a.pos ?? body.pos ?? null, custom: found ? found.custom : 1 };
+  await db.batch([
+    db.prepare("DELETE FROM status_outbox WHERE lemma = ?1 AND sent_at IS NULL").bind(key),
+    db.prepare(`INSERT INTO variant_cache (key, base, sense, gloss, detail, pos, custom, status, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'learning', ?8)
+      ON CONFLICT (key) DO UPDATE SET status = 'learning', updated_at = excluded.updated_at`).bind(key, base, sense, row.gloss, row.detail, row.pos, row.custom, now),
+    db.prepare(`INSERT INTO vocab_cache (lemma, status, via, updated_at, priority, priority_source) VALUES (?1, 'learning', 'variant', ?2, ?3, ?4)
+      ON CONFLICT (lemma) DO UPDATE SET status = 'learning', via = 'variant', updated_at = excluded.updated_at, ${KEEP_PRIORITY}`).bind(key, now, pri, source),
+    ...mirrorPriority(db, [key]),
+  ]);
+  const held = await db.prepare("SELECT priority, priority_source FROM vocab_cache WHERE lemma = ?1").bind(key).first();
+  return { lemma: key, sense, status: "learning", applied: true, priority: held?.priority ?? null, priority_source: held?.priority_source ?? null,
+    variant: { key, sense, gloss: row.gloss, status: "learning", priority: held?.priority ?? null, priority_source: held?.priority_source ?? null, custom: row.custom === 1 } };
 }

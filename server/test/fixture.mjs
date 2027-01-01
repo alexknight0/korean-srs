@@ -59,8 +59,12 @@ vocab.variants = new Map(); // key '<lemma>#<sense>' -> variant row as the vocab
 vocab.noVariants = false;
 vocab.setVariant = (lemma, sense, gloss, status = "learning", extra = {}) => {
   vocab.ver++;
-  vocab.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now() });
+  vocab.variants.set(`${lemma}#${sense}`, { lemma, sense, gloss, detail: extra.detail ?? null, pos: extra.pos ?? null, status, custom: extra.custom ? 1 : 0, source: "test", updated_at: Date.now(),
+    ...(extra.priority ? { priority: extra.priority, priority_source: "user" } : {}) });
 };
+// A variant's priority as the API lists it: a learning variant carries one (its own, else the base word's default, source auto).
+vocab.variantView = (r) => { const { priority, priority_source, ...rest } = r;
+  return { ...rest, ...(!vocab.noPriority && r.status === "learning" ? { priority: priority ?? vocab.defaultFor(r.lemma), priority_source: priority_source ?? "auto" } : {}) }; };
 const vocabPort = await freePort();
 createServer((req, res) => {
   const url = new URL(req.url, "http://x");
@@ -78,7 +82,7 @@ createServer((req, res) => {
     const vr = url.pathname.match(/^\/variants(?:\/([^/]+)\/([^/]+))?$/);
     if (vr) { // the variants routes of the vocab API (new in word-senses); `noVariants` plays an old API that answers 404
       if (vocab.noVariants) { res.statusCode = 404; return res.end("{}"); }
-      if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...vocab.variants.values()], now: Date.now() }));
+      if (!vr[1] && req.method === "GET") return res.end(JSON.stringify({ lang: "ko", variants: [...vocab.variants.values()].map(vocab.variantView), now: Date.now() }));
       const key = vr[1] && `${decodeURIComponent(vr[1])}#${decodeURIComponent(vr[2])}`;
       if (key && req.method === "PUT") {
         if (vocab.failPut) { res.statusCode = 500; return res.end("{}"); }
@@ -86,8 +90,10 @@ createServer((req, res) => {
         if (!cur && !b.gloss) { res.statusCode = 400; return res.end("{}"); }
         vocab.ver++;
         vocab.variants.set(key, { ...(cur ?? { lemma: decodeURIComponent(vr[1]), sense: decodeURIComponent(vr[2]), detail: null, pos: null, custom: 0, status: "learning" }),
-          ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), source: b.source ?? "test", updated_at: Date.now() });
-        return res.end(JSON.stringify({ applied: true, variant: vocab.variants.get(key), now: Date.now() }));
+          ...(b.gloss ? { gloss: b.gloss } : {}), ...(b.status ? { status: b.status } : {}), ...(b.custom !== undefined ? { custom: b.custom } : {}),
+          ...(b.detail ? { detail: b.detail } : {}), ...(b.pos ? { pos: b.pos } : {}),
+          ...(Number.isInteger(b.priority) ? { priority: b.priority, priority_source: "user" } : {}), source: b.source ?? "test", updated_at: Date.now() });
+        return res.end(JSON.stringify({ applied: true, variant: vocab.variantView(vocab.variants.get(key)), now: Date.now() }));
       }
       if (key && req.method === "DELETE") {
         if (!vocab.variants.delete(key)) { res.statusCode = 404; return res.end("{}"); }

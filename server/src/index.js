@@ -9,8 +9,10 @@ import {
   addExtraNew, buildBatch, markBad, moveToFront, wordsPage, poolForGenerator, stats, submitEvents, suspendWord, unsuspendWord, upsertWords,
   overview, sentenceWords, setSpellingOff, saveSplitFix,
 } from "./store.js";
-import { WORD_STATUSES, flushOutbox, loadVocab, priorityDefaults, refreshCache, setWordPriority, setWordState } from "./vocab.js";
+import { WORD_STATUSES, flushOutbox, learnVariant, loadVocab, priorityDefaults, refreshCache, setWordPriority, setWordState } from "./vocab.js";
+import { wordInfo } from "./wordinfo.js";
 import { hashString } from "./hints.js";
+import { customSense } from "./words.js";
 import { createRun, patchRun, putWords } from "./syncruns.js";
 import { TOMBSTONE_KEEP_MS, deleteInfo, deleteWord, tombstonedWithoutWord, tombstones } from "./delete.js";
 import { autoDispatch, maybeDispatch } from "./dispatch.js";
@@ -59,7 +61,7 @@ export default {
 const DEVICE_ROUTES = [
   ["GET", /^\/sync\/batch$/], ["POST", /^\/sync\/reviews$/], ["POST", /^\/cards\/extra-new$/], ["GET", /^\/stats$/], ["GET", /^\/overview$/],
   ["GET", /^\/settings$/], ["PUT", /^\/settings$/], ["GET", /^\/audio\/[^/]+$/], ["POST", /^\/sentences\/[^/]+\/bad$/],
-  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/spelling$/], ["POST", /^\/split-fixes$/], ["POST", /^\/words\/[^/]+\/state$/], ["PUT", /^\/words\/[^/]+\/priority$/], ["DELETE", /^\/words\/[^/]+\/priority$/], ["GET", /^\/priority-default$/], ["POST", /^\/priority-defaults$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
+  ["POST", /^\/words\/[^/]+\/(suspend|unsuspend|known)$/], ["POST", /^\/words\/[^/]+\/spelling$/], ["POST", /^\/split-fixes$/], ["POST", /^\/words\/[^/]+\/state$/], ["PUT", /^\/words\/[^/]+\/priority$/], ["DELETE", /^\/words\/[^/]+\/priority$/], ["GET", /^\/priority-default$/], ["POST", /^\/priority-defaults$/], ["GET", /^\/words$/], ["DELETE", /^\/words\/[^/]+$/], ["GET", /^\/words\/[^/]+\/delete-info$/], ["GET", /^\/words\/[^/]+\/info$/], ["POST", /^\/words\/[^/]+\/variants$/], ["POST", /^\/words\/[^/]+\/front$/], ["POST", /^\/chat$/], ["POST", /^\/sync\/run$/], ["POST", /^\/sentences\/words$/],
 ];
 
 const validPriority = (n) => Number.isInteger(n) && n >= 1 && n <= 10;
@@ -127,6 +129,38 @@ async function route(request, env, url, cors, identity) {
   let m;
   if ((m = pathname.match(/^\/sentences\/([^/]+)\/bad$/)) && method === "POST") {
     return json(await markBad(db, decodeURIComponent(m[1])), 200, cors);
+  }
+
+  // What the word popup shows for a word, by lemma (a variant key works too). Always 200: found=false when nothing is known.
+  if ((m = pathname.match(/^\/words\/([^/]+)\/info$/)) && method === "GET") {
+    const lemma = decodeLemma(m[1]);
+    if (lemma.length > 60) throw new HttpError(400, "bad lemma");
+    return json(await wordInfo(env, lemma), 200, cors);
+  }
+
+  // "I want to learn this meaning": makes the variant <base>#<sense> in the vocab API (see learnVariant). Body {gloss, detail?, pos?, priority?, at?}.
+  if ((m = pathname.match(/^\/words\/([^/]+)\/variants$/)) && method === "POST") {
+    const base = decodeLemma(m[1]);
+    if (base.length > 60 || base.includes("#")) throw new HttpError(400, "bad word");
+    const body = await readJson(request);
+    const text = (v, max, name, required = false) => {
+      if (v === undefined || v === null) { if (required) throw new HttpError(400, `${name} is required`); return null; }
+      const t = typeof v === "string" ? v.normalize("NFC").trim() : "";
+      if ((required && !t) || t.length > max || (typeof v !== "string")) throw new HttpError(400, `${name} must be text of 1-${max} characters`);
+      return t || null;
+    };
+    const gloss = text(body.gloss, 120, "gloss", true), detail = text(body.detail, 300, "detail"), pos = text(body.pos, 20, "pos");
+    if (body.priority !== undefined && body.priority !== null && !validPriority(body.priority)) throw new HttpError(400, "priority must be a whole number from 1 to 10");
+    if (body.at !== undefined && !(Number.isInteger(body.at) && body.at > 0)) throw new HttpError(400, "at must be a time in ms");
+    // Like /state: a deleted word (or meaning) comes back only through a change made after the delete.
+    const key = `${base}#${customSense(gloss)}`;
+    const gone = await tombstones(db, [base, key]);
+    const goneAt = Math.max(0, ...gone.values());
+    if (gone.size && !(body.at > goneAt)) throw new HttpError(404, "no such word");
+    const result = await learnVariant(env, base, { gloss, detail, pos, priority: body.priority ?? null }, HttpError, body.at === undefined ? null : Math.min(body.at, Date.now()));
+    if (gone.size && result.applied) await db.batch([...gone.keys()].map((l) => db.prepare("DELETE FROM deleted_words WHERE lemma = ?1").bind(l)));
+    if (result.applied) await autoDispatch(env); // (never throws)
+    return json(result, 200, cors);
   }
 
   if ((m = pathname.match(/^\/words\/([^/]+)\/delete-info$/)) && method === "GET") {

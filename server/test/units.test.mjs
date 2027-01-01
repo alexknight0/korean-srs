@@ -4,7 +4,8 @@ import { replay, replayTimeline, preview, sortEvents } from "../src/fsrs.js";
 import { confusable, hintFor, initialOf, isUnambiguous, seededRng, glossTokens } from "../src/hints.js";
 import { decide } from "../src/known.js";
 import { validateForServe, pick, checkShape, checkWords } from "../src/sentences.js";
-import { senseShares } from "../src/words.js";
+import { senseShares, customSense, glossMatches } from "../src/words.js";
+import { dictMeanings, entryShardName, dictKey } from "../src/wordinfo.js";
 import { stateOf } from "../src/vocab.js";
 import { chunkAt, validateFix, applyFixes } from "../src/split.js";
 import { baseOf, interleaveSenses, spellingRivals, wordsPrompt } from "../src/store.js";
@@ -726,4 +727,36 @@ test("wordsPrompt applies split fixes and takes the gloss of a fixed lemma from 
   assert.equal(wordsPrompt(raw, new Map(), fixes, "발밑에").words["발밑"].state, "unknown", "state comes from the vocab data at serve time");
   assert.deepEqual(wordsPrompt(raw, new Map()).segs, [[0, 1, "발"], [1, 2, "밑"], [2, 3, "에"]], "no fixes: unchanged");
   assert.deepEqual(wordsPrompt(null, new Map(), fixes, "x"), {});
+});
+
+test("customSense is korean-dict's id of a meaning of your own (FNV-1a of the NFC, trimmed UTF-8 text, base 36)", () => {
+  assert.match(customSense("apology"), /^c[0-9a-z]{1,7}$/);
+  assert.equal(customSense("apology"), customSense("  apology "));
+  assert.equal(customSense("가"), customSense("가".normalize("NFD")), "NFC first");
+  assert.notEqual(customSense("apology"), customSense("Apology"));
+  assert.equal(customSense(""), "c" + (0x811c9dc5).toString(36), "empty text = the FNV offset basis");
+  assert.match(customSense("apology"), /^[a-z0-9._-]{1,40}$/, "a valid sense id for the vocab API");
+});
+
+test("glossMatches: equal ignoring case, or one is a ;-part of the other", () => {
+  assert.ok(glossMatches("Apple", "apple"));
+  assert.ok(glossMatches("pocket; money", "pocket"));
+  assert.ok(glossMatches("pocket", "pocket; money"));
+  assert.ok(!glossMatches("pocket", "pock"));
+  assert.ok(!glossMatches("", ""));
+  assert.ok(!glossMatches("to eat", "eat"));
+});
+
+test("dictMeanings: one meaning per English gloss with pos, definition and origin; senses with no English are skipped", () => {
+  const entry = { kr: [{ pos: "명사", origin: "史家", senses: [{ en: [["historian", "A writer of history."]] }, { def: "no english" }, { en: [["historian", "dup"]] }] },
+    { pos: "동사", senses: [{ en: [["to run", "Go fast."]] }] }] };
+  assert.deepEqual(dictMeanings(entry), [{ g: "historian", p: "명사", d: ["A writer of history."], h: "史家" }, { g: "to run", p: "동사", d: ["Go fast."] }]);
+  assert.deepEqual(dictMeanings(null), []);
+  assert.deepEqual(dictMeanings({ od: [] }), []);
+  assert.equal(dictMeanings({ kr: [{ senses: Array.from({ length: 12 }, (_, i) => ({ en: [[`g${i}`]] })) }] }).length, 8);
+});
+
+test("entryShardName matches tools/dict.mjs (same FNV-1a, 4096 shards)", async () => {
+  const tools = await import("../../tools/dict.mjs");
+  for (const w of ["사가", "주머니", "사과", "a b"]) assert.equal(entryShardName(dictKey(w)), tools.entryShardName(tools.dictKey(w)));
 });

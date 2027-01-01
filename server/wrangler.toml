@@ -14,6 +14,8 @@ VOCAB_API = "https://vocab-api.alexknight0.workers.dev"
 VOCAB_WRITE = "on"
 # Reach the vocab API through the service binding below (see src/vocab.js); tests set this to 'fetch'.
 VOCAB_VIA = "service"
+# Where GET /words/:lemma/info reads korean-dict's public data shards (e/<hex>.json.gz) when no sentence has the word's meanings; tests point it at a fake.
+DICT_URL = "https://alexknight0.github.io/korean-dict/data/"
 
 [[services]]
 binding = "VOCAB_SVC"

@@ -133,3 +133,22 @@ export function groupWords({ learning, words, cards, sentences, now, settings, n
     ...out,
   };
 }
+
+/** Id of a meaning of your own in the vocab API's variants: "c" + base 36 of the 32-bit FNV-1a (UTF-8 bytes) of the NFC, trimmed
+ *  gloss. A copy of `customSense` in korean-dict's vocab.js, so a meaning made here is the same variant korean-dict makes
+ *  ("Add my own meaning") and lists/removes. */
+export function customSense(text) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(String(text).normalize("NFC").trim())) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return "c" + h.toString(36);
+}
+
+const norm = (t) => String(t).normalize("NFC").trim().toLowerCase();
+const parts = (t) => norm(t).split(/\s*;\s*/).filter(Boolean);
+/** Is this variant (its gloss) the meaning `g` of a word? Equal ignoring case, or the variant's gloss is one of the meaning's
+ *  `;`-separated parts (korean-dict's `kr<id>.<n>` variants carry one sense's English), or the other way round. */
+export function glossMatches(meaningGloss, variantGloss) {
+  const a = norm(meaningGloss), b = norm(variantGloss);
+  if (!a || !b) return false;
+  return a === b || parts(a).includes(b) || parts(b).includes(a);
+}
