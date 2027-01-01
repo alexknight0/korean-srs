@@ -43,6 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.alexknight0.koreansrs.model.SyncInfo
 import kotlinx.coroutines.delay
@@ -399,8 +403,8 @@ private fun WordItem(c: Controller, p: WordsPage, e: WordEntry, now: Long, expan
                     issueText(w.issue).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                     SensesBlock(c, p, w)
                 }
-                // The same non-blocking control as after adding a word (a separate meaning has no priority of its own).
-                if (showPrio && w.base == null && w.learnPriority != null) PriorityControl(w.lemma, w.learnPriority, w.prioritySource, { c.wordPriority(w.lemma, it) }, Modifier.padding(top = 6.dp))
+                // The same non-blocking control as after adding a word. A separate meaning has one of its own but no automatic reset.
+                if (showPrio && w.learnPriority != null) PriorityControl(w.lemma, w.learnPriority, w.prioritySource, { c.wordPriority(w.lemma, it) }, Modifier.padding(top = 6.dp), canReset = w.base == null)
                 val suspended = w.state == "suspended"
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (w.inMalmun && !suspended) Button({ c.wordFront(w.lemma) }, Modifier.weight(1f).testTag("word-front"), enabled = !busy) { Text("Move to front") }
@@ -428,12 +432,27 @@ internal fun shareNote(share: Int?): String = if (share == null) "" else " · $s
 @Composable
 private fun SensesBlock(c: Controller, p: WordsPage, w: WordRow) {
     val variants = if (w.base == null) (p.studying + p.next + p.waiting + p.problems).filter { it.base == w.lemma } else emptyList()
-    if (w.senses == null && variants.isEmpty()) return
+    // The word's meanings by lemma (the info route): with them each meaning can be learned on its own ("Learn this meaning").
+    if (w.base == null) LaunchedEffect(w.lemma) { c.loadWordInfo(w.lemma) }
+    val info = c.wordInfo[w.lemma]?.takeIf { w.base == null }
+    // A spread word lists its own senses; any other word with several meanings lists the dictionary's.
+    val glosses = w.senses?.items?.map { it.gloss } ?: info?.meanings?.map { it.g }.orEmpty().takeIf { it.size > 1 }.orEmpty()
+    val rows = senseRows(glosses, info?.variants.orEmpty(), remote = info != null).associateBy { it.gloss }
+    if (w.senses == null && variants.isEmpty() && glosses.isEmpty()) return
+    var stopping by remember { mutableStateOf<Pair<String, String>?>(null) }
+    stopping?.let { (key, gloss) -> StopMeaningDialog(c, key, gloss) { stopping = null } }
     Column(Modifier.testTag("word-senses"), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text("SENSES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        w.senses?.let { s ->
-            for (i in s.items) Text("${i.gloss}: ${i.n} ${if (i.n == 1) "sentence" else "sentences"}, ${i.audio} with audio${shareNote(i.share)}", Modifier.testTag("word-sense-${i.gloss}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val s = w.senses
+        if (s != null) {
+            for (i in s.items) {
+                Text("${i.gloss}: ${i.n} ${if (i.n == 1) "sentence" else "sentences"}, ${i.audio} with audio${shareNote(i.share)}", Modifier.testTag("word-sense-${i.gloss}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                rows[i.gloss]?.let { MeaningActions(c, w.lemma, i.gloss, "", "", it.action) { key -> stopping = key to i.gloss } }
+            }
             if (s.unassigned.n > 0) Text("unassigned (older sentences): ${s.unassigned.n}, ${s.unassigned.audio} with audio", Modifier.testTag("word-sense-unassigned"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else for (g in glosses) {
+            Text(g, Modifier.testTag("word-meaning-$g"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            rows[g]?.let { MeaningActions(c, w.lemma, g, "", "", it.action) { key -> stopping = key to g } }
         }
         for (v in variants) {
             val gloss = v.senseGloss ?: v.english

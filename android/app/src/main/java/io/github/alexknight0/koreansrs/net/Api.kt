@@ -18,6 +18,8 @@ import io.github.alexknight0.koreansrs.model.StateResult
 import io.github.alexknight0.koreansrs.model.SplitFixRequest
 import io.github.alexknight0.koreansrs.model.SplitFixResponse
 import io.github.alexknight0.koreansrs.model.Stats
+import io.github.alexknight0.koreansrs.model.LearnResult
+import io.github.alexknight0.koreansrs.model.WordInfoFull
 import io.github.alexknight0.koreansrs.model.WordsPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,9 +81,16 @@ interface MalmunApi {
     suspend fun setPriority(lemma: String, priority: Int): PriorityResult = throw UnsupportedOperationException()
     /** DELETE /words/:lemma/priority: back to the automatic priority. */
     suspend fun resetPriority(lemma: String): PriorityResult = throw UnsupportedOperationException()
+    /** GET /words/:lemma/info: meanings, state, priority and variants of a word by lemma (the spelling answer popup has no sentence to read them from). */
+    suspend fun getWordInfo(lemma: String): WordInfoFull = throw UnsupportedOperationException()
+    /** POST /words/:base/variants: "Learn this meaning" (creates the variant in the vocab API; 502 = nothing changed). */
+    suspend fun learnMeaning(base: String, gloss: String, pos: String = "", detail: String = ""): LearnResult = throw UnsupportedOperationException()
     suspend fun wordFront(lemma: String) // move to the front of the new-card queue
     suspend fun audio(path: String): ByteArray
 }
+
+@kotlinx.serialization.Serializable
+private data class LearnBody(val gloss: String, val pos: String? = null, val detail: String? = null)
 
 @kotlinx.serialization.Serializable
 private data class SentenceIdsRequest(val ids: List<String>)
@@ -142,6 +151,9 @@ class HttpMalmunApi(
         MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/priority", "PUT", """{"priority":$priority}""")))
     override suspend fun resetPriority(lemma: String): PriorityResult =
         MalmunJson.decodeFromString(String(call("/words/${q(lemma)}/priority", "DELETE")))
+    override suspend fun getWordInfo(lemma: String): WordInfoFull = get("/words/${q(lemma)}/info")
+    override suspend fun learnMeaning(base: String, gloss: String, pos: String, detail: String): LearnResult =
+        MalmunJson.decodeFromString(String(call("/words/${q(base)}/variants", "POST", MalmunJson.encodeToString(LearnBody(gloss, pos.ifEmpty { null }, detail.ifEmpty { null })))))
     override suspend fun wordFront(lemma: String) { call("/words/${q(lemma)}/front", "POST") }
     override suspend fun audio(path: String): ByteArray = call(path)
 

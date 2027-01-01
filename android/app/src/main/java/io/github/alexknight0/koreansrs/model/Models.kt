@@ -102,6 +102,50 @@ fun baseOf(lemma: String): String = lemma.substringBefore('#')
 @Serializable
 data class Meaning(val g: String, val p: String = "", val d: List<String> = emptyList(), val h: String = "")
 
+/** A separate meaning (variant `<word>#<sense>`) of a word as GET /words/:lemma/info lists it. status: learning | known | ignored | unknown (unknown = stopped, not studied). */
+@Serializable
+data class VariantRef(
+    val key: String = "",
+    val sense: String = "",
+    val gloss: String = "",
+    val status: String = "",
+    val priority: Int? = null,
+    @SerialName("priority_source") val prioritySource: String? = null,
+    val custom: Boolean = false,
+)
+
+/** A meaning of the info route: like [Meaning], plus the variant that already studies it (if any). */
+@Serializable
+data class MeaningV(val g: String, val p: String = "", val d: List<String> = emptyList(), val h: String = "", val variant: VariantRef? = null)
+
+/** GET /words/:lemma/info: what the word popup shows for a word looked up by lemma (spelling answers have no sentence data). [found] false = nothing known. */
+@Serializable
+data class WordInfoFull(
+    val lemma: String = "",
+    val base: String? = null,
+    val found: Boolean = false,
+    val source: String? = null,
+    val en: String = "",
+    val hanja: List<HanjaSpelling> = emptyList(),
+    val meanings: List<MeaningV> = emptyList(),
+    val state: String = "unknown",
+    val priority: Int? = null,
+    @SerialName("priority_source") val prioritySource: String? = null,
+    val variants: List<VariantRef> = emptyList(),
+)
+
+/** Answer of POST /words/:base/variants ("Learn this meaning"). [applied] false = writes are switched off on the server. */
+@Serializable
+data class LearnResult(
+    val lemma: String = "",
+    val sense: String = "",
+    val status: String = "learning",
+    val applied: Boolean = true,
+    val priority: Int? = null,
+    @SerialName("priority_source") val prioritySource: String? = null,
+    val variant: VariantRef? = null,
+)
+
 /** What POST /words/:lemma/state returned. [delay] is set when a known-by-reviews word was pushed back. */
 @Serializable
 data class WordDelay(@SerialName("required_days") val requiredDays: Int = 0, val previous: Int = 0, val delayed: Boolean = false)

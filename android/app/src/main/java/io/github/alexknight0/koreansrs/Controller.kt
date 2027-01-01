@@ -18,6 +18,8 @@ import io.github.alexknight0.koreansrs.handsfree.HfAdapters
 import io.github.alexknight0.koreansrs.handsfree.HfState
 import io.github.alexknight0.koreansrs.model.Card
 import io.github.alexknight0.koreansrs.model.DeleteInfo
+import io.github.alexknight0.koreansrs.model.VariantRef
+import io.github.alexknight0.koreansrs.model.WordInfoFull
 import io.github.alexknight0.koreansrs.model.WordRow
 import io.github.alexknight0.koreansrs.ui.withPriority
 import io.github.alexknight0.koreansrs.model.Seg
@@ -567,6 +569,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         wordNotes = wordNotes - lemma
         hideAddedPriority(lemma)
         rev.card?.let { rev = rev.copy(card = Session.withWordState(it, lemma, status)) }
+        patchInfo(lemma) { it.copy(state = status, priority = if (status == "learning") it.priority else null, prioritySource = if (status == "learning") it.prioritySource else null) }
+        patchVariant(lemma) { if (status == "learning") it.copy(status = "learning") else it.copy(status = status, priority = null, prioritySource = null) }
         changed()
         sync()
     }
@@ -576,6 +580,8 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
         if (!session.hasPendingState(r.lemma)) { // (a newer tap is on its way: that one decides)
             session.setWordState(r.lemma, r.state)
             rev.card?.let { rev = rev.copy(card = Session.withWordState(it, r.lemma, r.state)) }
+            patchInfo(r.lemma) { it.copy(state = r.state, priority = if (r.state == "learning") r.priority ?: it.priority else null, prioritySource = if (r.state == "learning") r.prioritySource ?: it.prioritySource else null) }
+            if (r.state == "learning" && r.priority != null) patchVariant(r.lemma) { it.copy(priority = r.priority, prioritySource = r.prioritySource) }
         }
         // The control only after a learning answer that carries a priority (null = old vocab API, writes off, or not learning).
         if (r.state == "learning" && r.priority != null && !session.hasPendingState(r.lemma)) showAddedPriority(r.lemma, r.priority, r.prioritySource ?: "auto")
@@ -1146,11 +1152,80 @@ class Controller(private val app: Context, private val scope: CoroutineScope) {
                     runCatching { withContext(Dispatchers.IO) { store.saveWords(np) } }
                 }
                 if (lemma in addedPriority) showAddedPriority(lemma, r.priority, r.prioritySource)
+                patchInfo(lemma) { it.copy(priority = r.priority, prioritySource = r.prioritySource) }
+                patchVariant(lemma) { it.copy(priority = r.priority, prioritySource = r.prioritySource) }
             } catch (e: ApiError) {
                 if (e.isAuth) authProblem(e)
                 else say(when { e.kind == ErrorKind.NETWORK -> "You need to be online to change the priority."; e.status == 502 -> "Couldn't change the priority (the vocab API refused)."; else -> e.message ?: "Failed." })
             }
         }
+    }
+
+    // ----- Word info by lemma (spelling answers' popup, Learn this meaning) -----
+    /** GET /words/:lemma/info of the words looked at (answer, typed word, a Words row): meanings, state, priority, variants. Kept for the session. */
+    var wordInfo by mutableStateOf<Map<String, WordInfoFull>>(emptyMap())
+        private set
+    private val infoLoading = mutableSetOf<String>()
+
+    /** Fetches [lemma]'s info (again each time: its state may have changed). Offline or failing = nothing, callers fall back to what they have. */
+    fun loadWordInfo(lemma: String) {
+        val a = api ?: return
+        if (lemma.isBlank() || lemma.length > 60 || !infoLoading.add(lemma)) return
+        scope.launch {
+            try { wordInfo = wordInfo + (lemma to a.getWordInfo(lemma)) }
+            catch (e: ApiError) { if (e.isAuth) authProblem(e) }
+            catch (e: Exception) { /* (offline: the popup then shows what the card has) */ }
+            finally { infoLoading.remove(lemma) }
+        }
+    }
+
+    /** Changes the cached info of [lemma] at once (a tap shows before the server answers). */
+    private fun patchInfo(lemma: String, f: (WordInfoFull) -> WordInfoFull) { wordInfo[lemma]?.let { wordInfo = wordInfo + (lemma to f(it)) } }
+
+    /** Changes the variant with key [key] everywhere in the cached infos (its row in a base word's list and the meaning that shows it). */
+    private fun patchVariant(key: String, f: (VariantRef) -> VariantRef) {
+        if ('#' !in key) return
+        wordInfo = wordInfo.mapValues { (_, i) ->
+            if (i.variants.none { it.key == key } && i.meanings.none { it.variant?.key == key }) i
+            else i.copy(variants = i.variants.map { if (it.key == key) f(it) else it }, meanings = i.meanings.map { m -> m.variant?.takeIf { it.key == key }?.let { m.copy(variant = f(it)) } ?: m })
+        }
+    }
+
+    /** The state of each "Learn this meaning" tap, by "<word>|<gloss>": busy | done | failed | offline | off (see [learnMessage]). */
+    var learnState by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    fun learnKey(base: String, gloss: String) = "$base|$gloss"
+
+    /** "Learn this meaning": the Worker makes the variant in the vocab API; the word's info is then read again (the meaning shows Learning and
+     *  its priority). Sentences and cards come from the next sync. A failure changes nothing and shows a message; never blocks anything else. */
+    fun learnMeaning(base: String, gloss: String, pos: String = "", detail: String = "") {
+        val a = api ?: return
+        val k = learnKey(base, gloss)
+        if (learnState[k] == "busy") return
+        learnState = learnState + (k to "busy")
+        scope.launch {
+            try {
+                val r = a.learnMeaning(base, gloss, pos, detail)
+                learnState = learnState + (k to if (r.applied) "done" else "off")
+                if (r.applied) {
+                    // Show it at once (the list is read again below for the server's view).
+                    wordInfo = wordInfo.mapValues { (_, i) ->
+                        if (i.lemma != base && i.base != base) i
+                        else i.copy(meanings = i.meanings.map { m -> if (m.g == gloss && r.variant != null) m.copy(variant = r.variant) else m }, variants = (i.variants.filter { it.key != r.lemma } + listOfNotNull(r.variant)))
+                    }
+                    loadWordInfo(base)
+                }
+            } catch (e: ApiError) {
+                if (e.isAuth) authProblem(e)
+                learnState = learnState + (k to if (e.kind == ErrorKind.NETWORK) "offline" else "failed")
+            }
+        }
+    }
+
+    /** "Stop studying" a meaning (variant [key]): the variant goes to unknown (same queued change as the Unknown button; cards and history are kept). */
+    fun stopMeaning(key: String) {
+        setWordState(key, "unknown")
+        learnState = learnState.filterValues { it != "done" }
     }
 
     fun pickSegment(seg: String?) { wordsSegment = if (seg == null || seg == wordsSegment) null else seg; wordsQuery = "" }

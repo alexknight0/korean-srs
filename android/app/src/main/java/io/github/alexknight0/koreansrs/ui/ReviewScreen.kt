@@ -298,6 +298,14 @@ private fun SpellingView(c: Controller, card: Card) {
     val p = card.prompt
     var text by remember(card.id, card.reps) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
+    // The word whose popup is open (the answer, or the typed word when it is a real word); closed again by "Hide answer".
+    var sel by remember(card.id, card.reps) { mutableStateOf<String?>(null) }
+    // What was typed, when it can be a different real word (1-60 characters, not the answer): looked up as the answer opens; a tap needs `found`.
+    val typedWord = r.typed.let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFC).trim() }.takeIf { r.phase == Phase.ANSWERED && it.isNotEmpty() && it.length <= 60 && it != p.ko && it != card.lemma }
+    LaunchedEffect(card.id, card.reps, r.phase, typedWord) {
+        if (r.phase == Phase.ANSWERED) { c.loadWordInfo(card.lemma); typedWord?.let { c.loadWordInfo(it) } } else sel = null
+    }
+    sel?.let { lemma -> WordSheet(c, null, lemma, null, onPick = { sel = it }, onClose = { sel = null }) }
     // Back from "Hide answer": the typed text fills the field again (it is also kept in [text] itself) and the field has focus.
     LaunchedEffect(card.id, card.reps, r.phase) {
         if (r.phase == Phase.ASK) { if (text.isEmpty() && r.typed.isNotEmpty()) text = r.typed; runCatching { focus.requestFocus() } }
@@ -314,7 +322,7 @@ private fun SpellingView(c: Controller, card: Card) {
             }
             if (r.phase == Phase.ANSWERED) {
                 Section("Korean")
-                AnswerPanel(r.typed, p.ko, r.correct)
+                AnswerPanel(r.typed, p.ko, r.correct, onAnswer = { sel = card.lemma }, onTyped = typedWord?.takeIf { c.wordInfo[it]?.found == true }?.let { w -> { sel = w } })
                 p.origin?.let { Section("Origin"); OriginText(it, center = true) }
             }
         }
@@ -342,7 +350,7 @@ private fun SpellingView(c: Controller, card: Card) {
 /** The checked answer, as in Anki's type-in cards but tidier: right = the word in green with a tick; wrong = what you
  *  typed (wrong letters struck through) above the answer (missing letters marked); nothing typed = just the answer. */
 @Composable
-private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
+private fun AnswerPanel(typed: String, answer: String, correct: Boolean, onAnswer: () -> Unit = {}, onTyped: (() -> Unit)? = null) {
     val ops = TypeIn.diff(typed, answer)
     val dark = isSystemInDarkTheme()
     val good = CountColors.review(dark)
@@ -355,19 +363,22 @@ private fun AnswerPanel(typed: String, answer: String, correct: Boolean) {
     ) {
         if (correct) {
             Text("✓ Correct", color = good, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("verdict"))
-            Text(answer, color = good, fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("diff-answer"))
+            Text(answer, color = good, fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onAnswer).testTag("diff-answer"))
+            Text("Tap the word for its meaning", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("answer-tap-hint"))
             return@Column
         }
         Text(if (typed.isNotEmpty()) "✗ Not quite" else "Answer", color = if (typed.isNotEmpty()) bad else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("verdict"))
         @Composable
-        fun Line(label: String, text: androidx.compose.ui.text.AnnotatedString, size: Int, tag: String) =
+        fun Line(label: String, text: androidx.compose.ui.text.AnnotatedString, size: Int, tag: String, onTap: (() -> Unit)?) =
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(label, Modifier.widthIn(min = 76.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(text, fontSize = size.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag(tag))
+                Text(text, fontSize = size.sp, fontWeight = FontWeight.Bold, modifier = (if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier).testTag(tag))
             }
-        if (typed.isNotEmpty()) Line("You typed", diffText(ops, typedSide = true), 24, "diff-typed")
-        Line("Answer", diffText(ops, typedSide = false), 32, "diff-answer")
+        // The answer always opens its popup; the typed text only when it is a real word (a tap on a non-word does nothing).
+        if (typed.isNotEmpty()) Line("You typed", diffText(ops, typedSide = true), 24, "diff-typed", onTyped)
+        Line("Answer", diffText(ops, typedSide = false), 32, "diff-answer", onAnswer)
+        Text("Tap ${if (onTyped != null) "a word" else "the answer"} for its meaning", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("answer-tap-hint"))
     }
 }
 
@@ -724,10 +735,14 @@ private fun TappableKo(p: Prompt, onWord: (String) -> Unit, onMiss: () -> Unit =
 }
 
 /** Popup for one word (centred, the rest dimmed; a tap outside or Back closes it): meaning, hanja, state and
- *  Known / Learning / Unknown. Online only for changes. */
+ *  Known / Learning / Unknown, the priority of a learning word, and a "Learn this meaning" button per meaning. On a listening answer
+ *  [p] is the sentence (tap another word to switch, Ask AI needs it) and [local] the sentence's data for the word; on a spelling answer both are
+ *  null and the word's data is GET /words/:lemma/info alone. Changes are applied at once and sent in the background. */
 @Composable
-private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, onPick: (String) -> Unit, onClose: () -> Unit) {
+private fun WordSheet(c: Controller, p: Prompt?, lemma: String, local: WordInfo?, onPick: (String) -> Unit, onClose: () -> Unit) {
     val uri = LocalUriHandler.current
+    LaunchedEffect(lemma) { c.loadWordInfo(lemma) }
+    val info = popupData(local, c.wordInfo[lemma])
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
         // A little smaller than the screen, so there is room around it to tap and close.
         Surface(
@@ -736,23 +751,25 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
                 // Fixed at the top: the sentence (tap another word to switch to it), the word and the Dictionary link.
-                TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                if (p != null) {
+                    TappableKo(p, onWord = onPick, selected = lemma, center = true, size = 24)
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(baseOf(lemma), fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("ws-lemma"))
                         if (info.base != null && info.en.isNotEmpty()) Text("separate meaning: ${info.en}", Modifier.testTag("ws-sense"), style = MaterialTheme.typography.bodySmall, color = Pal.sub)
                     }
-                    // Ask AI what the word is doing in this sentence (a chat with Gemini over this popup).
-                    TextButton({ c.openChat(p, lemma) }, Modifier.testTag("ws-ask"), enabled = p.sentenceId != null) {
+                    // Ask AI what the word is doing in this sentence (a chat with Gemini over this popup). Only where there is a sentence (not on spelling answers).
+                    if (p != null) TextButton({ c.openChat(p, lemma) }, Modifier.testTag("ws-ask"), enabled = p.sentenceId != null) {
                         Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFF9B72F2)); Spacer(Modifier.size(6.dp)); Text("Ask AI")
                     }
                     TextButton({ uri.openUri(dictLink(lemma)) }, Modifier.testTag("ws-dict")) { Text("Dictionary ↗") }
                 }
                 // Only the meanings scroll.
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (info.meanings.isEmpty()) Text(info.en.ifEmpty { "No meaning found" }, modifier = Modifier.testTag("ws-en"))
-                    else MeaningList(info.meanings, info.hanja)
+                    if (info.meanings.isEmpty()) Text(info.en.ifEmpty { if (info.remote) "No meaning found" else "No meaning found (offline)" }, modifier = Modifier.testTag("ws-en"))
+                    else MeaningList(c, lemma, info)
                     // Older sentences have no list of meanings: their hanja are shown here, otherwise they are inside the meanings.
                     if (info.meanings.isEmpty()) for (h in info.hanja) HanjaBlock(h)
                 }
@@ -768,8 +785,12 @@ private fun WordSheet(c: Controller, p: Prompt, lemma: String, info: WordInfo, o
                     }
                 }
                 c.wordNotes[lemma]?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp).testTag("ws-note")) }
-                // After adding the word as learning: its priority (the vocab API's default, "auto") with one-tap change; it goes away by itself.
-                c.addedPriority[lemma]?.takeIf { info.state == "learning" }?.let { (v, src) -> PriorityControl(lemma, v, src, { c.wordPriority(lemma, it) }, Modifier.padding(top = 8.dp)) }
+                // Just after adding the word as learning: its priority with all ten chips showing, for a while. Otherwise a learning word always has its
+                // "Priority N" row here (tap Change for the chips). Nothing when the vocab API sends no priorities. A separate meaning has no automatic reset.
+                val added = c.addedPriority[lemma]?.takeIf { info.state == "learning" }
+                val canReset = '#' !in lemma
+                if (added != null) PriorityControl(lemma, added.first, added.second, { c.wordPriority(lemma, it) }, Modifier.padding(top = 8.dp), canReset = canReset)
+                else if (info.state == "learning" && info.priority != null) PriorityControl(lemma, info.priority, info.prioritySource, { c.wordPriority(lemma, it) }, Modifier.padding(top = 8.dp), collapsible = true, canReset = canReset)
             }
         }
     }
@@ -792,12 +813,14 @@ private fun HanjaBlock(h: HanjaSpelling) {
     }
 }
 
-/** The meanings as one numbered list. Tapping a meaning with definitions and/or hanja opens them (one at a time). */
+/** The meanings as one numbered list, each with its definitions and hanja, and (when the info route answered) "Learn this meaning", or
+ *  "Learning · Priority N" with Change and "Stop studying" when a variant already studies it. */
 @Composable
-private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
-    // Every meaning shows its definitions and hanja; nothing to open or close.
+private fun MeaningList(c: Controller, lemma: String, info: PopupData) {
+    var stopping by remember { mutableStateOf<Pair<String, String>?>(null) } // (variant key, gloss) of the confirmation on screen
+    stopping?.let { (key, gloss) -> StopMeaningDialog(c, key, gloss) { stopping = null } }
     Column(Modifier.fillMaxWidth().testTag("ws-meanings"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        meanings.forEachIndexed { i, m ->
+        info.meanings.forEachIndexed { i, m ->
             Column(Modifier.fillMaxWidth().testTag("ws-meaning"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { // (first-line baselines line up, see HanjaTable)
                     Text("${i + 1}.", Modifier.alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -807,10 +830,49 @@ private fun MeaningList(meanings: List<Meaning>, hanja: List<HanjaSpelling>) {
                 Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (d in m.d) Text("• $d", Modifier.testTag("ws-def"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // The hanja of this meaning; a spelling with no character details (a loanword's origin) is plain text.
-                    if (m.h.isNotEmpty()) hanja.firstOrNull { it.sp == m.h }?.let { HanjaBlock(it) }
+                    if (m.h.isNotEmpty()) info.hanja.firstOrNull { it.sp == m.h }?.let { HanjaBlock(it) }
                         ?: Text(m.h, fontFamily = FontFamily.Serif, modifier = Modifier.testTag("ws-hanja"))
+                    MeaningActions(c, lemma, m.g, m.p, m.d.firstOrNull().orEmpty(), meaningAction(m, lemma, info.remote)) { key -> stopping = key to m.g }
                 }
             }
+        }
+    }
+}
+
+/** "Stop studying “gloss”?" with its confirmation (the variant goes to unknown; cards and history are kept). */
+@Composable
+fun StopMeaningDialog(c: Controller, key: String, gloss: String, onDone: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDone, modifier = Modifier.testTag("ws-stop-confirm"),
+        text = { Text(stopConfirmText(gloss)) },
+        confirmButton = { TextButton({ c.stopMeaning(key); onDone() }, Modifier.testTag("ws-stop-yes")) { Text("Stop studying") } },
+        dismissButton = { TextButton(onDone, Modifier.testTag("ws-stop-no")) { Text("Cancel") } },
+    )
+}
+
+/** The Learn / Learning part under one meaning (popup and Words page): a button, or the label with Change and Stop studying, and a line about the last tap. */
+@Composable
+fun MeaningActions(c: Controller, lemma: String, gloss: String, pos: String, detail: String, action: MeaningAction, onStop: (String) -> Unit) {
+    val base = baseOf(lemma)
+    when (action) {
+        MeaningAction.Hidden -> {}
+        MeaningAction.Learn -> {
+            val st = c.learnState[c.learnKey(base, gloss)]
+            FilledTonalButton({ c.learnMeaning(base, gloss, pos, detail) }, Modifier.testTag("ws-learn"), enabled = st != "busy", contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                Text(if (st == "busy") "Adding…" else "Learn this meaning", fontSize = 14.sp)
+            }
+            learnMessage(st).takeIf { it.isNotEmpty() }?.let { Text(it, Modifier.testTag("ws-learn-note"), style = MaterialTheme.typography.bodySmall, color = if (st == "done") Pal.accentText else MaterialTheme.colorScheme.error) }
+        }
+        is MeaningAction.Learning -> {
+            var open by remember(action.key) { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(learningLabel(action.priority), Modifier.testTag("ws-studied"), fontWeight = FontWeight.SemiBold, color = CountColors.learning(isSystemInDarkTheme()), style = MaterialTheme.typography.bodyMedium)
+                Box(Modifier.weight(1f))
+                if (action.priority != null) TextButton({ open = !open }, Modifier.testTag("ws-prio-change")) { Text(if (open) "Done" else "Change") }
+                TextButton({ onStop(action.key) }, Modifier.testTag("ws-stop")) { Text("Stop studying") }
+            }
+            if (open && action.priority != null) PriorityChips(action.key, action.priority) { n -> if (n != null) c.wordPriority(action.key, n) }
+            learnMessage(c.learnState[c.learnKey(base, gloss)]).takeIf { it.isNotEmpty() }?.let { Text(it, Modifier.testTag("ws-learn-note"), style = MaterialTheme.typography.bodySmall, color = Pal.accentText) }
         }
     }
 }
